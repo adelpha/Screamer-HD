@@ -2517,7 +2517,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // the reflections' cube around the player's car (ours): every face every picture, the
                     // track only, to a shorter distance (twice the size and distance with HIGH)
                     static scr::Renderer cube_renderer;
-                    static scr::Framebuffer cube_fb(scr::kCubeFaceW * opt.reflections, scr::kCubeFaceH * opt.reflections);
+                    static scr::Framebuffer cube_fb(scr::kCubeFaceW, scr::kCubeFaceH);
+                    if (cube_fb.width() != scr::kCubeFaceW * opt.reflections)  // (LOW / HIGH, live)
+                        cube_fb = scr::Framebuffer(scr::kCubeFaceW * opt.reflections, scr::kCubeFaceH * opt.reflections);
                     static int next_face = 0;
                     cube_fb.wide = true;
                     cube_renderer.set_threads(std::max(2, int(std::thread::hardware_concurrency()) / 2));
