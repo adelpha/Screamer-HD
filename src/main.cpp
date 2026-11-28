@@ -2855,7 +2855,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     menu->race.reset();
                     running = false;
                     save_menu();
-                    // frontend_start_race's loading screen
+                    // frontend_start_race's loading screen (a whole picture of its own, not over
+                    // the hardware renderer's last scene)
+                    fb.set_layered(false);
                     menu->draw_loading(fb, shared.race->map);
                 }
             } else if (title) {
