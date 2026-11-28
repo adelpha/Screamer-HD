@@ -620,6 +620,14 @@ reasonable range of vision, but you can go nuts if you want.
 A: I'm sure you get it by now but: fill rate. A pixel not drawn is time saved. This is just 
 how the game was built. Fixing it would require remodelling the tracks.
 
+**Q: Why can I sometimes see objects through the track/scenery?**
+
+A: The game has no depth buffer. It divides the world into cells and uses the painter's 
+algorithm within each cell to determine which faces should draw based on 16 lookup tables per cell 
+selected based on which direction direction the camera is facing. This system falls down sometimes
+so they implemented some clever solutions (hacks) to improve the look while maintaining framerate.
+The solutions they came up with are not perfect, but in 320x200 and 640x400 it didn't really matter.
+
 **Q: Why only a software renderer?**
 
 A: I was intrigued by how far performance could be pushed with a software rendering solution.
