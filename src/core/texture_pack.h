@@ -6,7 +6,8 @@
 // every texel of every frame in the track's palette (with the holes of the transparent types).
 // The same picture on two tracks (the cars, mostly) is one texture; the same texels in another
 // palette are another. A replacement is any PNG whose name ends in _<hash>.png (12 hex digits),
-// or _<hash>_f<N>.png for frame N of an animated one, anywhere under the texture folder; the
+// or _<hash>_f<N>.png for frame N of an animated one (and every other frame the game shows the
+// same picture in: the cars' 8 frames are mostly 2 pictures), anywhere under the texture folder; the
 // rest of the name and the folders are free (texextract names and sorts them: cars, tracks,
 // scenery, sky). A replacement may be any whole multiple of the original's size (other sizes
 // are resampled); its alpha marks the holes of the transparent material types. Translucent and
@@ -61,6 +62,11 @@ public:
     const std::string& dir() const { return dir_; }
     // A replacement for the texture's frame (a file for that frame, else one for them all).
     bool has(uint64_t hash) const { return files_.count(hash) != 0; }
+    // A file for just that frame (_f<N>).
+    bool has_frame(uint64_t hash, int frame) const {
+        const auto it = files_.find(hash);
+        return it != files_.end() && it->second.count(frame) != 0;
+    }
     // The material's replacement: by its colours, else by its texels (0: none).
     uint64_t find(uint64_t colour_hash, uint64_t index_hash) const { return has(colour_hash) ? colour_hash : has(index_hash) ? index_hash : 0; }
     std::optional<RgbaImage> load(uint64_t hash, int frame = 0) const;

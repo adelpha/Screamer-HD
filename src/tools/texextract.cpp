@@ -5,7 +5,7 @@
 // found, in this order: the cars, the other objects (smoke, shadows), each track's road and
 // scenery, its sky, then textures nothing on the track uses.
 //
-//   OUT/cars/AUTO00/MAP1_m123_<hash>.png        (animated: one file per frame, _f0 .. _f7)
+//   OUT/cars/AUTO00/m123_<hash>.png             (animated: one file per picture, _f<first frame showing it>)
 //   OUT/objects/SMOKE/...
 //   OUT/tracks/MAP1/road/..., scenery/..., sky/..., unused/...  (MAPnL.DAT: tracks/MAP1/low/...)
 //   OUT/textures.csv                            every texture, where it is used, its type
@@ -161,8 +161,12 @@ int main(int argc, char** argv) {
                 Written w;
                 w.used_by = users[mi];
                 const int frames = scr::texture_frames(m);
+                // one file per picture: frames showing the same pixels (most of the cars' 8) share
+                // the file of the first of them; a picture shown in every frame has no _f
+                std::set<uint32_t> pictures(m.frame_pixels.begin(), m.frame_pixels.end());
                 for (int f = 0; f < frames; ++f) {
-                    const std::string fname = use[mi].label + "_" + scr::hash_name(h) + (frames > 1 ? "_f" + std::to_string(f) : "") + ".png";
+                    if (f > 0 && std::find(m.frame_pixels.begin(), m.frame_pixels.begin() + f, m.frame_pixels[size_t(f)]) != m.frame_pixels.begin() + f) continue;
+                    const std::string fname = use[mi].label + "_" + scr::hash_name(h) + (pictures.size() > 1 ? "_f" + std::to_string(f) : "") + ".png";
                     const fs::path rel = fs::path(use[mi].folder) / fs::path(fname);
                     if (f == 0) w.file = rel.generic_string();
                     const fs::path full = root / rel;

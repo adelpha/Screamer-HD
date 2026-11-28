@@ -496,7 +496,11 @@ struct GlScene::Impl {
                 std::vector<RgbaImage> imgs(static_cast<size_t>(frames));
                 int s = 1;
                 for (int f = 0; f < frames; ++f) {
-                    auto img = pack->load(h, f);
+                    // (a frame without its own file: that of another frame showing the same picture)
+                    int g = f;
+                    for (int k = 0; k < frames && !pack->has_frame(h, g); ++k)
+                        if (k != f && m.frame_pixels[size_t(k)] == m.frame_pixels[size_t(f)] && pack->has_frame(h, k)) g = k;
+                    auto img = pack->load(h, g);
                     if (!img || img->width <= 0 || img->height <= 0) continue;
                     s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
                     imgs[size_t(f)] = std::move(*img);
