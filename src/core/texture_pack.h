@@ -15,6 +15,7 @@
 
 #include "core/framebuffer.h"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -52,6 +53,38 @@ uint64_t texture_hash(const MaterialLibrary& lib, const Material& m, const Palet
 uint64_t texture_hash(const PcxImage& pano, const Palette& palette);
 std::string hash_name(uint64_t hash);  // 12 hex digits
 
+// Tintable car paint (ours). A replacement may come as layers instead of one picture, files
+// named like it with _tint<N> (N = 1..kTintGroups) or _notint after the frame (or after the
+// hash): greyscale tint layers, coloured by their group's colour, and a layer used as it is,
+// each covering its own texels (alpha), put together into the texture. A car's colours are
+// per model (AUTO00 .. AUTO06) and paint scheme (frames 0-3, 4-7: the two cars of the model).
+constexpr int kTintCars = 7, kTintSchemes = 2, kTintGroups = 3;
+struct Rgb8 {
+    uint8_t r = 0, g = 0, b = 0;
+    bool operator==(const Rgb8&) const = default;
+};
+struct TintTable {
+    std::array<std::optional<Rgb8>, size_t(kTintCars * kTintSchemes * kTintGroups)> colour{};
+    // car 0..6, scheme 0..1, group 1..3
+    static size_t at(int car, int scheme, int group) { return size_t((car * kTintSchemes + scheme) * kTintGroups + group - 1); }
+    std::optional<Rgb8> get(int car, int scheme, int group) const;
+    void set(int car, int scheme, int group, std::optional<Rgb8> c);
+    bool operator==(const TintTable&) const = default;
+};
+// tints.txt in the texture folder: lines "AUTO00 1=#c81010 2=#ffffff" (first paint scheme) or
+// "AUTO00/2 3=#1040c0" (second); # starts a comment.
+TintTable parse_tints(const std::string& text);
+// The menu's colours (OPTIONS > VIDEO > PAINT): index 0 STOCK (the pack's tints.txt colour, or
+// the original paint's), then named colours.
+struct TintPreset {
+    const char* name;
+    Rgb8 rgb;
+};
+const std::vector<TintPreset>& tint_presets();
+// A tint layer texel's grey (0..255) in a group whose covered texels average `mean` grey, in
+// colour c: the average grey shows c exactly, darker greys darker, lighter ones towards white.
+Rgb8 tint_texel(int grey, double mean, Rgb8 c);
+
 class TexturePack {
 public:
     // Every replacement under dir (recursively). Empty if the folder is missing.
@@ -61,11 +94,19 @@ public:
     const std::string& dir() const { return dir_; }
     // A replacement for the texture's frame (a file for that frame, else one for them all).
     bool has(uint64_t hash) const { return files_.count(hash) != 0; }
-    // A file for just that frame (_f<N>).
+    // A file (or layers) for just that frame (_f<N>).
     bool has_frame(uint64_t hash, int frame) const {
         const auto it = files_.find(hash);
-        return it != files_.end() && it->second.count(frame) != 0;
+        if (it != files_.end() && it->second.count(frame) != 0) return true;
+        const auto l = layers_.find(hash);
+        return l != layers_.end() && l->second.count(frame) != 0;
     }
+    // Tint layers for the texture's frame (or for them all): they win over a plain file.
+    bool has_layers(uint64_t hash, int frame) const;
+    // group (0: _notint) and picture of each layer
+    std::vector<std::pair<int, RgbaImage>> load_layers(uint64_t hash, int frame) const;
+    // tints.txt
+    const TintTable& tints() const { return tints_; }
     // The material's replacement: by its colours, else by its object key (0: none).
     uint64_t find(uint64_t colour_hash, uint64_t object_key) const {
         return has(colour_hash) ? colour_hash : object_key && has(object_key) ? object_key : 0;
@@ -78,13 +119,17 @@ private:
     std::string dir_;
     // per hash: the file for every frame (key -1: for all frames)
     std::map<uint64_t, std::map<int, std::string>> files_;
+    // per hash and frame: the tint layers (group, file)
+    std::map<uint64_t, std::map<int, std::vector<std::pair<int, std::string>>>> layers_;
+    TintTable tints_;
 };
 
 // The image resampled to w x h: whole multiples of its size larger by repeating texels, smaller
 // by box filtering, else bilinear.
 RgbaImage resample(const RgbaImage& img, int w, int h);
 
-// Parses "name_<hash>[_f<N>][_anything].png": the hash and the frame (-1: none).
-bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame);
+// Parses "name_<hash>[_f<N>][_tint<N>|_notint][_anything].png": the hash, the frame (-1: none)
+// and, if given, the layer (-1: none, 0: _notint, N: _tint<N>).
+bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
 
 } // namespace scr

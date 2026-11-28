@@ -156,6 +156,7 @@ bool MenuAssets::load(const std::string& menu_dat, const std::string& graf_dat, 
     if (!scene.materials) return false;
     scene.palette = palette_from_vga(col->data());
     scene.darken = build_darken_table(col->data(), 0.6f);
+    scene.object_textures = object_textures(*m, *scene.materials);  // (AAUTO00 as AUTO00: the race's names)
     auto model = [&](const std::string& n) -> std::optional<Model> {
         auto b = m->read(n);
         return b ? parse_model(b->data(), b->size()) : std::nullopt;
@@ -268,7 +269,7 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22;                      // the four volumes, music_midi, the VIDEO page (17)
+constexpr size_t kExtValues = 22 + kPaintValues;       // the four volumes, music_midi, the VIDEO page (17), the paint
 }
 
 std::vector<std::pair<int, int>> video_resolutions(bool widescreen) {
@@ -367,7 +368,9 @@ bool ChoiceFile::load(const std::string& path) {
             case 19: video.fog = v != 0; break;
             case 20: video.scaling = std::clamp(v, 0, 2); break;
             case 21: video.textures = v != 0; break;
-            default: break;
+            default:
+                if (i >= 22 && i < 22 + kPaintValues) paint[i - 22] = std::clamp(v, 0, 255);
+                break;
             }
         }
     }
@@ -400,6 +403,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[19] = video.fog;
     ext[20] = video.scaling;
     ext[21] = video.textures;
+    std::copy(paint.begin(), paint.end(), ext.begin() + 22);
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -443,6 +447,7 @@ void Menu::load_choice(const ChoiceFile& c) {
     option_entry(1).value = std::clamp(c.get(0x010), 0, option_entry(1).max);
     option_entry(2).value = std::clamp(c.get(0x014), 0, 3);
     set_video(c.video);
+    paint = c.paint;
     for (size_t i = 0; i < c.volume.size(); ++i) pages[kSoundPage][i].value = std::clamp(c.volume[i], 0, kVolumeMax);
     pages[kSoundPage][kMusicSourceLine].value = c.music_midi ? 1 : 0;
     cars_unlocked = std::clamp(c.get(0x42c), 0, 2);
@@ -469,6 +474,7 @@ ChoiceFile Menu::save_choice() const {
     c.set(0x010, option(1));
     c.set(0x014, option(2));
     c.video = video();
+    c.paint = paint;
     const auto v = volumes();
     std::copy(v.begin(), v.end(), c.volume.begin());
     c.music_midi = music_midi() ? 1 : 0;
@@ -1596,6 +1602,30 @@ void Menu::handle_keys(const MenuKeys& k) {
         notice_ = 0;
         return;
     }
+    if (mode == 2 && paint_enabled && (paint_open_ || key == 1)) {
+        // ours: the car's paint (see Menu::paint)
+        last_key_ = key;
+        const int n = int(tint_presets().size());
+        const size_t base = TintTable::at(car / 2 % kTintCars, car & 1, 1);
+        if (!paint_open_) {
+            paint_open_ = true;
+            paint_line_ = 0;
+            sounds.push_back(2);
+        } else if (key == 0x20 || key == 0x10) {
+            paint_open_ = false;
+            paint_changed = true;
+            sounds.push_back(0);
+        } else if (key == 1 || key == 2) {
+            const int to = std::clamp(paint_line_ + (key == 1 ? -1 : 1), 0, kTintGroups - 1);
+            if (to != paint_line_) sounds.push_back(1);
+            paint_line_ = to;
+        } else if (key == 4 || key == 8) {
+            int32_t& v = paint[base + size_t(paint_line_)];
+            v = ((v + (key == 4 ? -1 : 1)) % n + n) % n;
+            sounds.push_back(6);
+        }
+        return;
+    }
     if (key == 0x20) {
         last_key_ = key;
         switch (mode) {
@@ -1850,6 +1880,21 @@ void Menu::draw_car_select(MenuUi& s) {
     const MenuCar& c = a_.car_info[size_t(car)];
     centre(c.name, h0 * 3, 0, 2);
     centre(text(kAutomatic + c.transmission), h0 * -5 + 200, 0, 2);
+    if (paint_enabled && paint_open_) {
+        // ours: the car's paint, in place of its figures
+        const size_t base = TintTable::at(car / 2 % kTintCars, car & 1, 1);
+        const auto& presets = tint_presets();
+        int y = h1 * -5 + 0xd2;
+        for (int g = 0; g < kTintGroups; ++g) {
+            const int v = std::clamp(int(paint[base + size_t(g)]), 0, int(presets.size()) - 1);
+            std::string line = "TINT " + std::to_string(g + 1) + " " + presets[size_t(v)].name;
+            if (g == paint_line_) line = "< " + line + " >";
+            centre(line, y, 1, 2);
+            y += h1;
+        }
+        return;
+    }
+    if (paint_enabled) centre("UP: PAINT", h0 * 4 + 2, 1, 2);
     const int w = s.measure(a_.fonts, std::string(size_t(std::max({text(kMaxSpeed).size(), text(kGrip).size(), text(kAcceleration).size()})), 'A'), 1);
     const int x = (320 - (w + 0x40)) >> 1;
     int y = h1 * -5 + 0xd2;
@@ -1895,7 +1940,13 @@ void Menu::draw_name_entry(MenuUi& s) {
 void Menu::draw(Framebuffer& fb, Renderer& renderer) {
     cam_.center_y = 100.0f;
     renderer.begin(a_.scene, cam_, fb, 0);
-    if (backdrop_) {
+    if (backdrop_ && renderer.sink()) {
+        // (ours) the hardware renderer: the backdrop behind the 3D view it draws (the picture
+        // here is only what lies over it)
+        renderer.set_backdrop(&*backdrop_);
+        fb.palette() = backdrop_->palette();
+        fb.scene_brightness = brightness;
+    } else if (backdrop_) {
         // the backdrop (nearest-scaled when the framebuffer is not its size)
         // (each source column worked out once; each row that repeats the one above it copied)
         const PcxImage& bg = *backdrop_;
@@ -1944,10 +1995,15 @@ void Menu::draw(Framebuffer& fb, Renderer& renderer) {
         p.ay = float(int(s.ay * kToUnits) & 0x7ff);
         p.az = float(int(s.az * kToUnits) & 0x7ff);
         p.animation = animation;
+        p.paint = paint_car_;
         renderer.draw_model(m, p);
     };
     for (size_t i = 0; i < car_models.size(); ++i)
-        if (i / 2 < a_.cars.size()) shown(car_models[i], a_.cars[i / 2], (i & 1) ? 0xe000 : 0x6000);
+        if (i / 2 < a_.cars.size()) {
+            paint_car_ = int(i) == car;  // (ours) the player's car in its paint (Pose::paint)
+            shown(car_models[i], a_.cars[i / 2], (i & 1) ? 0xe000 : 0x6000);
+        }
+    paint_car_ = false;
     for (size_t i = 0; i < map_models.size(); ++i)
         if (i % 6 < a_.maps.size()) shown(map_models[i], a_.maps[i % 6], 0x6000);
     renderer.finish();

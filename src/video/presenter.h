@@ -17,6 +17,7 @@ namespace scr {
 class WorkerPool;
 class SceneSink;
 class TexturePack;
+struct TintTable;
 }
 
 namespace scr::video {
@@ -63,6 +64,8 @@ public:
     virtual void set_quality(const Quality& q) = 0;
     // Replacement textures for the hardware renderer (null: none); called every frame.
     virtual void set_textures(std::shared_ptr<const TexturePack>) {}
+    // The player's car's paint (TintTable), likewise.
+    virtual void set_tints(const TintTable&) {}
     // The last uploaded picture as shown before scaling (the Framebuffer's size; with a layered
     // one, the scene and what is over it), or null where the picture is the Framebuffer itself.
     virtual SurfacePtr read_picture() { return nullptr; }

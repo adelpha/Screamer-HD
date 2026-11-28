@@ -1179,6 +1179,21 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             texture_pack.reset();
         }
         presenter().set_textures(texture_pack && !texture_pack->empty() ? texture_pack : nullptr);
+        // the player's car's paint: the car select's colours (CHOICE.DAT's without the menu), else the pack's
+        scr::TintTable tints = texture_pack ? texture_pack->tints() : scr::TintTable{};
+        static std::optional<std::array<int32_t, scr::kPaintValues>> file_paint;
+        const std::array<int32_t, scr::kPaintValues>* paint = shared.menu ? &shared.menu->paint : nullptr;
+        if (!paint) {
+            if (!file_paint) {
+                scr::ChoiceFile c;
+                file_paint = !shared.choice_path.empty() && c.load(shared.choice_path) ? c.paint : std::array<int32_t, scr::kPaintValues>{};
+            }
+            paint = &*file_paint;
+        }
+        const auto& presets = scr::tint_presets();
+        for (size_t i = 0; i < paint->size(); ++i)
+            if ((*paint)[i] > 0 && size_t((*paint)[i]) < presets.size()) tints.colour[i] = presets[size_t((*paint)[i])].rgb;
+        presenter().set_tints(tints);
     };
     update_textures();
     // the hardware renderer's textures for the track now, not as a stall at its first frame
@@ -2188,6 +2203,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (not in track edit mode: picking and its markers need the software renderer's depths)
                 scr::SceneSink* const hw_sink = opt.hardware && !(freecam && editing) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
+            fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
                 if (hw_sink) fb.clear_layer();
                 renderer3d.set_sink(hw_sink);
                 renderer3d.begin(*track, view_cam, fb, 0, true);
@@ -2282,6 +2298,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     pose.az = angle_units((c.roll + c.body_roll_ofs));
                     pose.animation = int32_t(c.render_animation());
                     pose.reflection = c.surface_render_flag;
+                    pose.paint = true;  // (the player's car: its tinted paint, where there is one)
                     // car_apply_surface sets the (global) scroll rate from the player's surface.
                     const float env_rate = c.marker_flags == 0 ? 0.002f : 0.03f;
                     pose.env = &player->env;
@@ -2304,6 +2321,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     sh.ax = player->shadow_angles[0];
                     sh.az = player->shadow_angles[1];
                     sh.env = nullptr;
+                    sh.paint = false;
                     sh.depth_bias = kShadowBias;
                     // the tyre smoke (car_sync_debris_objects: instance position and animation word)
                     if (smoke_model && !opt.attract)
@@ -2776,7 +2794,19 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 for (int sfx : menu->sounds) mixer.play(sfx);
                 // (only a picture that will be shown: a slow picture at a large size must not
                 // keep the steps from catching up, or nothing would be shown at all)
+                // (the hardware renderer: the menus' 3D on the graphics card, the car select's car in its paint)
+                scr::SceneSink* const menu_sink = opt.hardware ? presenter().scene_sink() : nullptr;
+                menu->paint_enabled = menu_sink != nullptr;
+                if (menu->paint_changed) {
+                    menu->paint_changed = false;
+                    save_menu();
+                }
+                fb.set_layered(menu_sink != nullptr);
+                if (menu_sink) fb.clear_layer();
+                fb.scene_flip_x = fb.scene_flip_y = false;
+                renderer3d.set_sink(menu_sink);
                 if (!skip_draw) menu->draw(fb, renderer3d);
+                renderer3d.set_sink(nullptr);
                 if (!skip_draw && quit_hold > kQuitHoldShow) {
                     // the hold to quit: a ring in the bottom right corner filling clockwise from the top
                     const scr::Palette& pal = fb.palette();

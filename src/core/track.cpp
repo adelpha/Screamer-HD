@@ -155,7 +155,8 @@ std::vector<ObjectTexture> object_textures(const Archive& archive, const Materia
         if (!bytes) continue;
         const auto m = parse_model(bytes->data(), bytes->size());
         if (!m) continue;
-        const std::string stem = n.substr(0, n.size() - 4);
+        std::string stem = n.substr(0, n.size() - 4);
+        if (stem.compare(0, 5, "AAUTO") == 0) stem.erase(0, 1);  // (the menu's cars, MENU.DAT: the same models)
         for (size_t pi = 0; pi < m->parts.size(); ++pi) {
             for (size_t fi = 0; fi < m->parts[pi].faces.size(); ++fi) {
                 const Material* mat = lib.find(m->parts[pi].faces[fi].material);

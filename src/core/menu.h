@@ -28,6 +28,7 @@
 #include "core/model3d.h"
 #include "core/pcx.h"
 #include "core/render3d.h"
+#include "core/texture_pack.h"
 #include "core/track.h"
 
 #include <array>
@@ -112,11 +113,16 @@ struct VideoSettings {
 // 320x200 and 640x400) and with widescreen also 16:9, 16:10 and wider, up to 8K.
 std::vector<std::pair<int, int>> video_resolutions(bool widescreen);
 
+constexpr size_t kPaintValues = size_t(kTintCars * kTintSchemes * kTintGroups);
+
 struct ChoiceFile {
     std::array<uint8_t, 0x460> raw{};
     std::array<int32_t, 4> volume{kVolumeMax, kVolumeMax, kVolumeMax, kVolumeMax};
     int32_t music_midi = 0;  // 1: the MIDI tunes on the FM synth even with the CD image there
     VideoSettings video;
+    // (ours) the cars' paint (Menu::paint): a colour (tint_presets(), 0: stock) per car model,
+    // paint scheme and tint group, in TintTable::at order
+    std::array<int32_t, kPaintValues> paint{};
     ChoiceFile();  // the defaults read_choice_dat uses without a file
     bool load(const std::string& path);
     bool save(const std::string& path) const;
@@ -255,6 +261,13 @@ public:
     // The texts changed (main): the selected line flips over to show them (as an option's).
     void refresh() { if (flipping_ == 0) flipping_ = 1; }
     int page = 0;                    // DAT_0011fb5c
+    // (ours) Paint, on the car select (hardware renderer, with tint layers: core/texture_pack.h):
+    // Up opens the selected car's three tint groups, Up / Down picks one, Left / Right its colour
+    // (tint_presets(); 0: stock), Esc or Enter closes. Main shows the car in it (Pose::paint).
+    bool paint_enabled = false;
+    std::array<int32_t, kPaintValues> paint{};
+    bool paint_open() const { return paint_open_; }
+    bool paint_changed = false;  // the paint lines were closed (main saves)
     std::array<int, 20> selected{};  // DAT_0011fb04: selected line per page
     std::vector<int> page_stack;     // DAT_0012034c
     int mode = 0;                    // DAT_0011fac0
@@ -361,6 +374,9 @@ private:
     int variant_ = 0;         // DAT_0011fab8
     int flipping_ = 0;        // DAT_0011fabc
     int last_key_ = 0;        // DAT_0011fb64
+    bool paint_open_ = false; // (ours) the paint lines are shown (Menu::paint)
+    int paint_line_ = 0;
+    bool paint_car_ = false;  // (draw) the car being drawn is the player's
     float wave_ = 0;          // DAT_0011d244
     int draw_mode_ = 0;       // DAT_001203b4
     int next_mode_ = 0;       // DAT_0011fac8

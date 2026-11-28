@@ -303,6 +303,7 @@ void Renderer::Geo::clear() {
     stats = {};
     edge_slack = 0;
     painter = false;
+    paint = false;
     bias_test_only = false;
 }
 
@@ -380,6 +381,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
     // (ending in x) 1000, so the wheels come first and the bodywork goes over them.
     const bool painter = model.car && !pose.billboard;
     g.painter = painter;
+    g.paint = pose.paint;
     g.bias_test_only = pose.bias_test_only;
     std::vector<size_t>& part_order = g.part_order;
     part_order.clear();
@@ -624,6 +626,8 @@ RenderStats Renderer::finish() {
         f.mipmaps = mipmaps_;
         f.mip_sharpness = mip_sharpness_;
         f.car_slack = car_slack_;
+    f.backdrop = backdrop_;
+    backdrop_ = nullptr;
         for (size_t k = 0; k < job_count_; ++k) {
             const Geo& o = job_geo_[k];
             if (o.tris.empty()) continue;
@@ -931,6 +935,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.depth_bias = depth_bias;
     fill.painter = g.painter ? 1 : 0;
     fill.part = g.painter ? g.part : 0;
+    fill.paint = g.paint ? 1 : 0;
     fill.bias_test_only = g.bias_test_only ? 1 : 0;
     fill.edge_slack = fill.writes_depth ? g.edge_slack : 0.0f;
     fill.seal_behind = open_edges != 0xff;
