@@ -215,7 +215,10 @@ vec3 car_surface(vec3 col, int rc, float iz) {
         }
     }
     vec2 uv = vec2(0.5 - 0.5 * cf.x / -cf.z, 0.5 - 0.5 * cf.y / -cf.z);
-    vec3 env = texture(u_cube, vec3(uv, float(face))).rgb;
+    // (a fixed level: the coordinates jump where two faces meet, which would pick the smallest one
+    // along the seam; the duller the surface the softer)
+    vec3 env = textureLod(u_cube, vec3(uv, float(face)), rc == 2 ? 0.0 : rc == 1 ? 1.0 : 2.0).rgb;
+    if (rc == 2) col = vec3(0.035, 0.04, 0.045);  // (dark glass: its texture is the original's painted reflection)
     float amount = rc == 1 ? u_refl_amount.x : rc == 2 ? u_refl_amount.y : u_refl_amount.z;
     float facing = clamp(dot(-v, n), 0.0, 1.0);
     // (Schlick: amount head on, more at a glancing angle; paint and wheels held back there, so
@@ -550,9 +553,20 @@ struct GlScene::Impl {
                     const float wz = m.m[0][2] * cx + m.m[1][2] * cy + m.m[2][2] * cz;
                     const float up = wy / std::sqrt(wx * wx + wy * wy + wz * wz);
                     float c;
-                    if (up > 0.75f) c = 1.0f;                                                // the light
-                    else if (up > 0.0f) c = 0.25f + 0.35f * std::pow(1.0f - up / 0.75f, 6.0f);  // the room, the horizon band
-                    else c = 0.08f + 0.12f * std::exp(up * 8.0f);                            // the floor
+                    const auto soft = [](float lo, float hi, float v) {
+                        const float t = std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f);
+                        return t * t * (3.0f - 2.0f * t);
+                    };
+                    if (up > 0.0f) {
+                        // the room with its horizon band, the soft light overhead, and four tall
+                        // softboxes round the car
+                        c = 0.22f + 0.4f * std::pow(1.0f - up, 8.0f);
+                        c = std::max(c, soft(0.55f, 0.8f, up));
+                        const float round = std::fabs(std::sin(2.0f * (std::atan2(wx, wz) + 0.5f)));
+                        c = std::max(c, 0.9f * soft(0.93f, 0.98f, round) * soft(0.12f, 0.2f, up) * (1.0f - soft(0.45f, 0.55f, up)));
+                    } else {
+                        c = 0.08f + 0.12f * std::exp(up * 8.0f);  // the floor
+                    }
                     uint8_t* o = px.data() + ((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 4;
                     for (int k = 0; k < 3; ++k) {
                         const float t = up > 0.75f ? 1.0f : 0.6f + 0.8f * tint[k];
@@ -1412,7 +1426,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
                 std::memcpy(faces + i * 9, &fv.m[0][0], sizeof(float) * 9);
             }
             gl::UniformMatrix3fv(d.u_face, 6, GL_TRUE, faces);
-            gl::Uniform3f(d.u_refl_amount, 0.09f, 0.25f, 0.03f);
+            gl::Uniform3f(d.u_refl_amount, 0.09f, 0.4f, 0.03f);
             gl::Uniform3f(d.u_sun, d.sun[0], d.sun[1], d.sun[2]);
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCubeUnit));
             glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
@@ -1553,8 +1567,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
     }
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
-        glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
-        gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        if (d.cube_face == 5) {  // (once a picture: they are all six faces')
+            glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
+            gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        }
         return;
     }
     d.drawn = true;
