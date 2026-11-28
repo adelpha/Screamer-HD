@@ -90,10 +90,10 @@ See README.md.
     @"
 Replacement textures for the hardware renderer (OPTIONS > VIDEO > RENDER HARDWARE,
 ADVANCED > TEXTURES CUSTOM). Run texextract.exe once: it writes every texture of the
-game here as a PNG (cars, objects, tracks with their road, scenery and sky). Edit or
-replace any of them, at any whole multiple of the size, keeping the end of the file
-name (_<12 hex digits>.png, or _f<N> for an animation frame); delete the rest. See
-README.md.
+game to textures_original as PNGs (cars, objects, tracks with their road, scenery and
+sky). Copy the ones you want to change into this folder (any subfolders) and edit them,
+at any whole multiple of the size, keeping the _<12 hex digits> part of the file name
+(and _f<N> after it for an animation frame); anything after that is free. See README.md.
 "@ | Set-Content -Encoding ascii "$stage\textures\README.txt"
 
     # Only what we put there
