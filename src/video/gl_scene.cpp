@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace scr::video {
@@ -700,8 +701,10 @@ struct GlScene::Impl {
         }
     }
 
-    // the track's sky panorama (and its replacement, in the palette the track gives it)
+    // the track's sky panorama: its palette indices, and in full colour (a replacement, or the
+    // panorama in the track's palette) for filtering
     bool pano_pack_changed = false;
+    bool pano_replaced = false;
     void ensure_panorama(const Track& t) {
         const PcxImage* bck = t.background ? &*t.background : nullptr;
         if (bck == pano_of && (pano_tex || !bck) && !pano_pack_changed) return;
@@ -712,19 +715,19 @@ struct GlScene::Impl {
         pano_of = bck;
         if (!bck || bck->width <= 0 || bck->height <= 0) return;
         pano_tex = make_texture_2d(GL_R8, bck->width, bck->height, GL_RED, GL_UNSIGNED_BYTE, bck->pixels.data());
-        if (!pack || pack->empty()) return;
-        const uint64_t hash = texture_hash(*bck, t.palette);
-        if (!pack->has(hash)) return;
-        auto img = pack->load(hash);
-        if (!img) return;
+        std::optional<RgbaImage> img;
+        if (pack && !pack->empty())
+            if (const uint64_t hash = texture_hash(*bck, t.palette); pack->has(hash)) img = pack->load(hash);
+        pano_replaced = img.has_value();
+        if (pano_replaced) SDL_Log("hardware renderer: sky replaced (%dx%d)", img->width, img->height);
+        else img = panorama_rgba(*bck, t.palette);
         pano_rgb_tex = make_texture_2d(GL_RGBA8, img->width, img->height, GL_RGBA, GL_UNSIGNED_BYTE, img->pixels.data());
         glBindTexture(GL_TEXTURE_2D, pano_rgb_tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        SDL_Log("hardware renderer: sky replaced (%dx%d)", img->width, img->height);
+        pano_filter = -1;
     }
+    int pano_filter = -1;  // what the full-colour panorama's filter is set to
 
     // The sky's uniforms (for the program in use, by its locations).
     void sky_uniforms(const SceneFrame& f, const SkyLoc& s_) {
@@ -733,7 +736,18 @@ struct GlScene::Impl {
         gl::Uniform1i(s_sky, f.sky);
         const PcxImage* bck = f.track->background ? &*f.track->background : nullptr;
         gl::Uniform1i(s_has_pano, pano_tex ? 1 : 0);
-        gl::Uniform1i(s_.has_rgb, pano_rgb_tex ? 1 : 0);
+        // (the panorama by its palette indices, exactly as the software renderer, unless it is
+        // replaced or FILTER filters it; the replacement as FILTER says)
+        const bool linear = quality.filter > 0;
+        gl::Uniform1i(s_.has_rgb, pano_rgb_tex && (pano_replaced || linear) ? 1 : 0);
+        if (pano_rgb_tex && pano_filter != int(linear)) {
+            pano_filter = int(linear);
+            gl::ActiveTexture(GL_TEXTURE2);  // (its unit: the others stay as they are)
+            glBindTexture(GL_TEXTURE_2D, pano_rgb_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+            gl::ActiveTexture(GL_TEXTURE0);
+        }
         if (pano_tex && bck) {
             const float scale = float(f.height) / 200.0f;
             const float horizon = (cam.center_y + cam.focal * std::sin(cam.pitch * kAngle)) * scale;
