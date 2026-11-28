@@ -548,6 +548,13 @@ struct GlScene::Impl {
                     int g = f;
                     for (int k = 0; k < frames && !pack->has_frame(h, g); ++k)
                         if (k != f && m.frame_pixels[size_t(k)] == m.frame_pixels[size_t(f)] && pack->has_frame(h, k)) g = k;
+                    // (still none: a car's frame takes its paint scheme's first frame's file. The
+                    // menus' copy of a car (MENU.DAT) shows other pictures in frames 1-3 / 5-7 than
+                    // the tracks' copies, which texextract names the files after)
+                    if (car && !pack->has_frame(h, g)) {
+                        const int first = frames == 8 && f >= 4 ? 4 : 0;
+                        if (pack->has_frame(h, first)) g = first;
+                    }
                     if (car && pack->has_layers(h, g)) {
                         // tint layers: the stock picture for the others, the layers for the player
                         lay[size_t(f)] = pack->load_layers(h, g);
