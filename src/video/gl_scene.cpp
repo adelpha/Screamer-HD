@@ -472,13 +472,16 @@ struct GlScene::Impl {
 
     // The track's materials as texture arrays, one per size, every animation frame a layer, in
     // the track's palette; and the tables the translucent and darkening materials use.
-    void ensure_textures(const Track& t) {
+    // (other_pal: another palette than the track's: a menu's, its backdrop's, which the menus' objects
+    // are drawn in)
+    void ensure_textures(const Track& t, const Palette* other_pal = nullptr) {
+        const Palette& pal_in = other_pal ? *other_pal : t.palette;
         const MaterialLibrary* l = t.materials ? &*t.materials : nullptr;
-        if (l == lib && t.palette == palette && t.shade_table == shade_of && palette_tex && !pack_changed) return;
+        if (l == lib && pal_in == palette && t.shade_table == shade_of && palette_tex && !pack_changed) return;
         pack_changed = false;
         free_textures();
         lib = l;
-        palette = t.palette;
+        palette = pal_in;
         shade_of = t.shade_table;
         std::array<uint8_t, 256 * 4> pal{};
         for (size_t i = 0; i < 256; ++i) {
@@ -1125,7 +1128,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
     Impl& d = *d_;
     const int ns = d.quality.msaa > 0 ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
     if (!f.track || !f.cam || f.width <= 0 || f.height <= 0 || !d.ensure_target(f.width, f.height, ns)) return;
-    d.ensure_textures(*f.track);
+    const Palette backdrop_pal = f.backdrop ? f.backdrop->palette() : Palette{};
+    d.ensure_textures(*f.track, f.backdrop ? &backdrop_pal : nullptr);
     d.ensure_panorama(*f.track);
     d.retint();
     d.set_sampling(f.mipmaps);
