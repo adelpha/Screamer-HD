@@ -529,8 +529,9 @@ struct GlScene::Impl {
     // a pale horizon band and a dark floor, tinted with the backdrop's average colour.
     const PcxImage* studio_of = nullptr;
     void make_studio(const PcxImage& bck) {
-        if (studio_of == &bck && cube_tex) return;
-        if (!ensure_cube(kCubeFaceW, kCubeFaceH)) return;
+        const int k = std::clamp(quality.reflections, 1, 2);  // (LOW / HIGH, as the races')
+        if (studio_of == &bck && cube_tex && cube_w == kCubeFaceW * k) return;
+        if (!ensure_cube(kCubeFaceW * k, kCubeFaceH * k)) return;
         studio_of = &bck;
         const Palette pal = bck.palette();
         double tr = 0, tg = 0, tb = 0;
@@ -557,20 +558,26 @@ struct GlScene::Impl {
                         const float t = std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f);
                         return t * t * (3.0f - 2.0f * t);
                     };
+                    // the light's share of the texel: it is white, the rest takes the backdrop's tint
+                    float light = 0.0f;
                     if (up > 0.0f) {
-                        // the room with its horizon band, the soft light overhead, and four tall
-                        // softboxes round the car
-                        c = 0.22f + 0.4f * std::pow(1.0f - up, 8.0f);
-                        c = std::max(c, soft(0.55f, 0.8f, up));
-                        const float round = std::fabs(std::sin(2.0f * (std::atan2(wx, wz) + 0.5f)));
-                        c = std::max(c, 0.9f * soft(0.93f, 0.98f, round) * soft(0.12f, 0.2f, up) * (1.0f - soft(0.45f, 0.55f, up)));
+                        // the room, darker upwards from its horizon, the soft light overhead, and
+                        // four tall strips round the car, each brightest in the middle
+                        c = 0.2f + 0.32f * std::pow(1.0f - up, 6.0f);
+                        light = soft(0.6f, 0.95f, up);
+                        const float off = std::fabs(std::remainder(std::atan2(wx, wz) - 0.6f, 1.5707963f));  // from the nearest strip
+                        const float across = 1.0f - soft(0.03f, 0.26f, off);
+                        const float along = soft(0.02f, 0.25f, up) * (1.0f - soft(0.45f, 0.8f, up));
+                        light = std::max(light, 0.85f * across * along);
                     } else {
-                        c = 0.08f + 0.12f * std::exp(up * 8.0f);  // the floor
+                        // a soft grey floor, lightest under the car and at the horizon
+                        c = 0.2f + 0.14f * soft(0.3f, 1.0f, -up) + 0.32f * std::exp(up * 14.0f);
                     }
+                    c += (1.0f - c) * light;
                     uint8_t* o = px.data() + ((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 4;
-                    for (int k = 0; k < 3; ++k) {
-                        const float t = up > 0.75f ? 1.0f : 0.6f + 0.8f * tint[k];
-                        o[k] = uint8_t(std::clamp(c * t * 255.0f, 0.0f, 255.0f));
+                    for (int ch = 0; ch < 3; ++ch) {
+                        const float hue = std::min(1.0f, 0.6f + 0.8f * tint[ch]);
+                        o[ch] = uint8_t(std::clamp(c * (hue + (1.0f - hue) * light) * 255.0f, 0.0f, 255.0f));
                     }
                     o[3] = 255;
                 }
