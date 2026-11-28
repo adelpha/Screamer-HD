@@ -84,6 +84,9 @@ struct Pose {
     // placements: record +0x3c): picks the frame of material types 10/11, the car windows'
     // reflections (frames * value >> 16): 0 open sky, 0x8000 / 0xff00 tunnels and the like.
     int32_t reflection = 0;
+    // (ours) The player's car: drawn with its tinted paint, where the hardware renderer has it
+    // (core/texture_pack.h, tint layers); the software renderer ignores it.
+    bool paint = false;
     // object_transform_float: parts flagged 0x2000 get reflection UVs every frame for their
     // type 10/11 faces (the car glass). env keeps the scroll between frames; env_rate is how fast
     // movement scrolls it (0.002 on the road, 0.03 off it, set by car_apply_surface; 0.008
@@ -163,6 +166,7 @@ struct SceneFrame {
     bool mipmaps;
     float mip_sharpness;
     float car_slack;  // Renderer::set_car_slack (Painter batches)
+    const PcxImage* backdrop;  // Renderer::set_backdrop (null: the sky)
     std::vector<SceneBatch> batches;
 };
 class SceneSink {
@@ -239,6 +243,9 @@ public:
     // Where finish() sends the frame instead of filling the Framebuffer (null: fill it here).
     // The Framebuffer passed to begin() then only gives the picture's size and shape.
     void set_sink(SceneSink* sink) { sink_ = sink; }
+    // (with a sink) a picture behind the 3D view, stretched over it, in its own palette (the
+    // menus' backdrops); for the next finish() only
+    void set_backdrop(const PcxImage* b) { backdrop_ = b; }
     SceneSink* sink() const { return sink_; }
 
     // Clears, draws the background panorama and every placement of the track.
@@ -304,6 +311,7 @@ private:
         // polygon's depths negated, which marks the car's own pixels (anything is in front of
         // a negative depth); finish() puts them right when the car is done.
         bool painter = false;
+    bool paint = false;           // (Pose::paint) the job's model has its tinted paint (Fill::paint)
         uint8_t part = 0;             // (painter) the car's part being drawn (Fill::part)
         bool bias_test_only = false;  // Pose::bias_test_only of the model being drawn
         std::vector<size_t> part_order;
@@ -370,6 +378,7 @@ private:
     float fade_start_ = 0, fade_range_ = 1;
     int32_t anim_counter_ = 0;
     SceneSink* sink_ = nullptr;
+    const PcxImage* backdrop_ = nullptr;
 };
 
 } // namespace scr

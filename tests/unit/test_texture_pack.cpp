@@ -9,6 +9,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <set>
 
 TEST_CASE("textures: replacement file names") {
@@ -127,4 +128,73 @@ TEST_CASE("textures: a car's textures have the same names on every track") {
             colours.insert(scr::texture_hash(*t2->materials, m, t2->palette));
         }
     CHECK(colours.size() * 10 >= n * 8);
+}
+TEST_CASE("textures: tint layers in replacement names") {
+    uint64_t h = 0;
+    int f = 0, layer = 0;
+    CHECK(scr::parse_texture_name("MV_mauto_21_paint2_08693aaa1e6d_f4_tint3.png", h, f, &layer));
+    CHECK(h == 0x08693aaa1e6dull);
+    CHECK(f == 4);
+    CHECK(layer == 3);
+    CHECK(scr::parse_texture_name("MV_mauto_00_42bd6ae8d27d_f0_tint2_number.png", h, f, &layer));
+    CHECK(layer == 2);
+    CHECK(scr::parse_texture_name("x_42bd6ae8d27d_notint.png", h, f, &layer));
+    CHECK(f == -1);
+    CHECK(layer == 0);
+    CHECK(scr::parse_texture_name("x_42bd6ae8d27d_f0_tint9.png", h, f, &layer));  // (no group 9)
+    CHECK(layer == -1);
+    CHECK(scr::parse_texture_name("x_42bd6ae8d27d_f0_edit.png", h, f, &layer));
+    CHECK(layer == -1);
+}
+
+TEST_CASE("textures: tints.txt and the tint of a grey") {
+    const scr::TintTable t = scr::parse_tints("# the player's paint\nAUTO00 1=#1040e0 2=#FFD000\nauto03/2 3=#00ff00  # green\nAUTO09 1=#ffffff\nAUTO01 4=#ffffff 1=#12345\n");
+    CHECK((t.get(0, 0, 1) == scr::Rgb8{0x10, 0x40, 0xe0}));
+    CHECK((t.get(0, 0, 2) == scr::Rgb8{0xff, 0xd0, 0x00}));
+    CHECK(!t.get(0, 1, 1).has_value());
+    CHECK((t.get(3, 1, 3) == scr::Rgb8{0, 0xff, 0}));
+    CHECK(!t.get(1, 0, 1).has_value());  // (a short colour, and no group 4)
+    // the group's average grey is the colour; darker darker; white white
+    const scr::Rgb8 c{200, 100, 50};
+    CHECK(scr::tint_texel(80, 80.0, c) == c);
+    CHECK((scr::tint_texel(40, 80.0, c) == scr::Rgb8{100, 50, 25}));
+    CHECK((scr::tint_texel(255, 80.0, c) == scr::Rgb8{255, 255, 255}));
+    CHECK((scr::tint_texel(0, 80.0, c) == scr::Rgb8{0, 0, 0}));
+    CHECK(scr::tint_presets().size() > 20);
+    CHECK(std::string(scr::tint_presets()[0].name) == "STOCK");
+}
+
+TEST_CASE("textures: tint layers win over a plain file for their frame") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "scr_texture_tint_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto write = [&](const fs::path& p, uint8_t v, uint8_t a) {
+        scr::SurfacePtr s(SDL_CreateSurface(4, 2, SDL_PIXELFORMAT_RGBA32));
+        for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 4; ++x) {
+                uint8_t* o = static_cast<uint8_t*>(s->pixels) + y * s->pitch + x * 4;
+                o[0] = o[1] = o[2] = v;
+                o[3] = x < 2 ? a : uint8_t(255 - a);
+            }
+        REQUIRE(scr::save_image(s.get(), p.string()));
+    };
+    write(dir / "a_00000000000a_f0.png", 10, 255);
+    write(dir / "a_00000000000a_f0_tint1.png", 100, 255);
+    write(dir / "a_00000000000a_f0_notint.png", 200, 0);
+    write(dir / "a_00000000000a_f4.png", 30, 255);
+    {
+        std::ofstream(dir / "tints.txt") << "AUTO02 1=#ff0000\n";
+    }
+    const scr::TexturePack p = scr::TexturePack::scan(dir.string());
+    CHECK(p.has(0xa));
+    CHECK(p.has_layers(0xa, 0));
+    CHECK(!p.has_layers(0xa, 4));
+    CHECK(p.has_frame(0xa, 0));
+    CHECK(p.path(0xa, 0).find("_f0.png") == std::string::npos);  // (the plain file for frame 0 is not used)
+    CHECK(!p.path(0xa, 4).empty());
+    const auto layers = p.load_layers(0xa, 0);
+    REQUIRE(layers.size() == 2);
+    CHECK((p.tints().get(2, 0, 1) == scr::Rgb8{255, 0, 0}));
+    fs::remove_all(dir);
 }

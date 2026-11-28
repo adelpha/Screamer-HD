@@ -17,6 +17,7 @@
 
 namespace scr {
 class TexturePack;
+struct TintTable;
 }
 
 namespace scr::video {
@@ -33,6 +34,8 @@ public:
     void set_quality(const Quality& q);
     // Replacement textures (null: none); the track's textures are made again when they change.
     void set_textures(std::shared_ptr<const TexturePack> pack);
+    // The colours of the player's car's tint layers (applied at the next scene, a few ms).
+    void set_tints(const TintTable& tints);
     // The last scene drawn (RGBA, width x height, top row first), or 0.
     GLuint texture() const;
     int width() const;

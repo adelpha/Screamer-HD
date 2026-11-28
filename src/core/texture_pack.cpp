@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <system_error>
 
 namespace scr {
@@ -102,7 +104,8 @@ std::string hash_name(uint64_t hash) {
     return buf;
 }
 
-bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame) {
+bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer) {
+    if (layer) *layer = -1;
     std::string s = file_name;
     for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
     if (s.size() < 4 || s.compare(s.size() - 4, 4, ".png") != 0) return false;
@@ -125,10 +128,18 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
         for (char c : words[k]) h = (h << 4) | uint64_t(c <= '9' ? c - '0' : c - 'a' + 10);
         hash = h;
         frame = -1;
-        if (k + 1 < words.size()) {
-            const std::string& w = words[k + 1];
-            if (w.size() >= 2 && w.size() <= 5 && w[0] == 'f' && std::all_of(w.begin() + 1, w.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        size_t next = k + 1;
+        if (next < words.size()) {
+            const std::string& w = words[next];
+            if (w.size() >= 2 && w.size() <= 5 && w[0] == 'f' && std::all_of(w.begin() + 1, w.end(), [](char c) { return c >= '0' && c <= '9'; })) {
                 frame = std::atoi(w.c_str() + 1);
+                ++next;
+            }
+        }
+        if (layer && next < words.size()) {
+            const std::string& w = words[next];
+            if (w == "notint") *layer = 0;
+            else if (w.size() == 5 && w.compare(0, 4, "tint") == 0 && w[4] >= '1' && w[4] < char('1' + kTintGroups)) *layer = w[4] - '0';
         }
         return true;
     }
@@ -147,9 +158,20 @@ TexturePack TexturePack::scan(const std::string& dir) {
     }
     std::sort(found.begin(), found.end());
     for (const fs::path& f : found) {
+        std::string lower = f.filename().string();
+        for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (lower == "tints.txt" && f.parent_path() == fs::path(dir)) {
+            std::ifstream in(f, std::ios::binary);
+            p.tints_ = parse_tints(std::string(std::istreambuf_iterator<char>(in), {}));
+            continue;
+        }
         uint64_t hash;
-        int frame;
-        if (!parse_texture_name(f.filename().string(), hash, frame)) continue;
+        int frame, layer;
+        if (!parse_texture_name(f.filename().string(), hash, frame, &layer)) continue;
+        if (layer >= 0) {
+            p.layers_[hash][frame].emplace_back(layer, f.string());
+            continue;
+        }
         auto& frames = p.files_[hash];
         if (frames.count(frame)) {
             SDL_Log("textures: %s is another file for %s, not used", f.string().c_str(), frames[frame].c_str());
@@ -157,7 +179,132 @@ TexturePack TexturePack::scan(const std::string& dir) {
         }
         frames[frame] = f.string();
     }
+    // (layers win over a plain file for the same frame)
+    for (const auto& [hash, frames] : p.layers_) {
+        auto it = p.files_.find(hash);
+        if (it == p.files_.end()) continue;
+        for (const auto& fr : frames)
+            if (auto f = it->second.find(fr.first); f != it->second.end()) {
+                SDL_Log("textures: %s has tint layers, not used", f->second.c_str());
+                it->second.erase(f);
+            }
+        if (it->second.empty()) p.files_.erase(it);
+    }
+    for (const auto& l : p.layers_) p.files_.try_emplace(l.first);  // (has(): there is something)
     return p;
+}
+
+bool TexturePack::has_layers(uint64_t hash, int frame) const {
+    const auto it = layers_.find(hash);
+    return it != layers_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+std::vector<std::pair<int, RgbaImage>> TexturePack::load_layers(uint64_t hash, int frame) const {
+    std::vector<std::pair<int, RgbaImage>> out;
+    const auto it = layers_.find(hash);
+    if (it == layers_.end()) return out;
+    auto f = it->second.find(frame);
+    if (f == it->second.end()) f = it->second.find(-1);
+    if (f == it->second.end()) return out;
+    for (const auto& [group, file] : f->second) {
+        SurfacePtr s = load_image_rgba(file);
+        if (!s) {
+            SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
+            continue;
+        }
+        RgbaImage img;
+        img.width = s->w;
+        img.height = s->h;
+        img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
+        for (int y = 0; y < s->h; ++y)
+            std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
+                        size_t(s->w) * 4);
+        out.emplace_back(group, std::move(img));
+    }
+    return out;
+}
+
+std::optional<Rgb8> TintTable::get(int car, int scheme, int group) const {
+    if (car < 0 || car >= kTintCars || scheme < 0 || scheme >= kTintSchemes || group < 1 || group > kTintGroups) return std::nullopt;
+    return colour[at(car, scheme, group)];
+}
+
+void TintTable::set(int car, int scheme, int group, std::optional<Rgb8> c) {
+    if (car < 0 || car >= kTintCars || scheme < 0 || scheme >= kTintSchemes || group < 1 || group > kTintGroups) return;
+    colour[at(car, scheme, group)] = c;
+}
+
+TintTable parse_tints(const std::string& text) {
+    TintTable t;
+    size_t a = 0;
+    while (a < text.size()) {
+        size_t b = text.find('\n', a);
+        if (b == std::string::npos) b = text.size();
+        std::string line = text.substr(a, b - a);
+        a = b + 1;
+        if (const size_t hash = line.find('#'); hash != std::string::npos) {
+            // a comment, unless it is a colour (=#)
+            size_t c = hash;
+            while (c != std::string::npos && c > 0 && line[c - 1] == '=') c = line.find('#', c + 1);
+            if (c != std::string::npos) line.resize(c);
+        }
+        std::vector<std::string> words;
+        for (size_t i = 0; i < line.size();) {
+            while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+            size_t j = i;
+            while (j < line.size() && !std::isspace(static_cast<unsigned char>(line[j]))) ++j;
+            if (j > i) words.push_back(line.substr(i, j - i));
+            i = j;
+        }
+        if (words.empty()) continue;
+        std::string car = words[0];
+        for (char& c : car) c = char(std::toupper(static_cast<unsigned char>(c)));
+        int scheme = 0;
+        if (car.size() == 8 && car[6] == '/' && (car[7] == '1' || car[7] == '2')) {
+            scheme = car[7] - '1';
+            car.resize(6);
+        }
+        if (car.size() != 6 || car.compare(0, 5, "AUTO0") != 0 || car[5] < '0' || car[5] >= char('0' + kTintCars)) continue;
+        const int ci = car[5] - '0';
+        for (size_t w = 1; w < words.size(); ++w) {
+            const std::string& s = words[w];
+            if (s.size() != 9 || s[1] != '=' || s[2] != '#' || s[0] < '1' || s[0] >= char('1' + kTintGroups)) continue;
+            char* end = nullptr;
+            const unsigned long v = std::strtoul(s.c_str() + 3, &end, 16);
+            if (end != s.c_str() + 9) continue;
+            t.set(ci, scheme, s[0] - '0', Rgb8{uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)});
+        }
+    }
+    return t;
+}
+
+const std::vector<TintPreset>& tint_presets() {
+    static const std::vector<TintPreset> k{
+        {"STOCK", {}},
+        {"RED", {200, 16, 16}},         {"SCARLET", {230, 40, 30}},     {"MAROON", {110, 10, 20}},
+        {"ORANGE", {240, 110, 10}},     {"GOLD", {220, 170, 30}},       {"YELLOW", {245, 215, 20}},
+        {"LIME", {150, 220, 30}},       {"GREEN", {20, 150, 40}},       {"RACING GREEN", {10, 70, 35}},
+        {"TEAL", {10, 140, 140}},       {"CYAN", {30, 200, 230}},       {"SKY BLUE", {90, 160, 235}},
+        {"BLUE", {20, 70, 210}},        {"NAVY", {15, 30, 100}},        {"PURPLE", {110, 40, 170}},
+        {"VIOLET", {160, 90, 220}},     {"PINK", {240, 110, 170}},      {"MAGENTA", {210, 30, 150}},
+        {"BROWN", {110, 65, 30}},       {"TAN", {200, 165, 115}},       {"CREAM", {240, 230, 200}},
+        {"WHITE", {245, 245, 245}},     {"SILVER", {185, 190, 195}},    {"GREY", {120, 122, 125}},
+        {"GUNMETAL", {60, 65, 72}},     {"BLACK", {22, 22, 24}},
+    };
+    return k;
+}
+
+Rgb8 tint_texel(int grey, double mean, Rgb8 c) {
+    mean = std::clamp(mean, 1.0, 254.0);
+    const double k = grey / mean;
+    const auto ch = [&](uint8_t v) {
+        const double cv = v / 255.0;
+        double o;
+        if (k <= 1.0) o = cv * k;
+        else o = cv + (1.0 - cv) * std::min(1.0, (k - 1.0) / (255.0 / mean - 1.0));
+        return uint8_t(std::clamp(std::lround(o * 255.0), 0l, 255l));
+    };
+    return {ch(c.r), ch(c.g), ch(c.b)};
 }
 
 std::string TexturePack::path(uint64_t hash, int frame) const {

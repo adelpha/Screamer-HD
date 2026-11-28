@@ -206,6 +206,10 @@ public:
         if (scene_) scene_->set_quality(q);
     }
 
+    void set_tints(const TintTable& t) override {
+        if (scene_) scene_->set_tints(t);
+    }
+
     void set_textures(std::shared_ptr<const TexturePack> pack) override {
         if (scene_) scene_->set_textures(std::move(pack));
     }
