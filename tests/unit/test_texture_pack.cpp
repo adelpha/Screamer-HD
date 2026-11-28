@@ -96,35 +96,29 @@ TEST_CASE("textures: a folder of replacements") {
     fs::remove_all(dir);
 }
 
-TEST_CASE("textures: a car's texture is the same texels on every track, in each track's colours") {
+TEST_CASE("textures: a car's textures have the same names on every track") {
     auto dir = scr::find_game_dir();
     if (!dir) SKIP("original game data not present");
-    auto p1 = scr::resolve_game_file(*dir, "GFX/MAP1H.DAT");
+    std::vector<std::set<uint64_t>> keys;
+    for (const char* n : {"MAP1", "MAP2", "MAP3", "MAP6"}) {
+        auto p = scr::resolve_game_file(*dir, std::string("GFX/") + n + "H.DAT");
+        if (!p) SKIP("track files not present");
+        auto t = scr::load_track(*p, n);
+        REQUIRE(t.has_value());
+        REQUIRE(t->object_textures.size() == t->materials->materials().size());
+        std::set<uint64_t> k;
+        for (size_t mi = 0; mi < t->object_textures.size(); ++mi)
+            if (t->object_textures[mi].object == "AUTO00" && scr::texture_replaceable(t->materials->materials()[mi]))
+                k.insert(t->object_textures[mi].key);
+        CHECK(k.size() > 10);
+        keys.push_back(k);
+    }
+    // (their texels are not: AUTO00's side panel has a stray texel that differs from track to
+    // track, MAP1H m217 / MAP3H m230)
+    for (const auto& k : keys) CHECK(k == keys[0]);
+    // and every texture's colour hash tells the materials apart about as well as their offsets
     auto p2 = scr::resolve_game_file(*dir, "GFX/MAP2H.DAT");
-    if (!p1 || !p2) SKIP("MAP1H.DAT / MAP2H.DAT not present");
-    auto t1 = scr::load_track(*p1, "MAP1");
     auto t2 = scr::load_track(*p2, "MAP2");
-    REQUIRE(t1.has_value());
-    REQUIRE(t2.has_value());
-    auto car1 = scr::load_object(*p1, "AUTO00.3DX");
-    auto car2 = scr::load_object(*p2, "AUTO00.3DX");
-    REQUIRE(car1.has_value());
-    REQUIRE(car2.has_value());
-    // the car's materials by their texels: the same set on both tracks
-    const auto index_hashes = [](const scr::Track& t, const scr::Model& m) {
-        std::set<uint64_t> s;
-        for (const auto& part : m.parts)
-            for (const auto& f : part.faces)
-                if (const scr::Material* mat = t.materials->find(f.material); mat && scr::texture_replaceable(*mat))
-                    s.insert(scr::texture_index_hash(*t.materials, *mat));
-        return s;
-    };
-    const auto a = index_hashes(*t1, *car1), b = index_hashes(*t2, *car2);
-    CHECK(a.size() > 10);
-    size_t common = 0;
-    for (uint64_t h : a) common += b.count(h);
-    CHECK(common * 4 >= a.size() * 3);  // (AUTO00: 15 of 19; a few texels differ from track to track)
-    // and every texture's two hashes tell the materials apart about as well as their offsets
     std::set<uint64_t> colours;
     size_t n = 0;
     for (const auto& m : t2->materials->materials())

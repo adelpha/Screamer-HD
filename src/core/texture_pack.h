@@ -45,12 +45,11 @@ RgbaImage material_rgba(const MaterialLibrary& lib, const Material& m, int frame
 RgbaImage panorama_rgba(const PcxImage& pano, const Palette& palette);
 
 // What the material (every frame) or panorama looks like, 48 bits.
-// texture_index_hash: the material's texels whatever the palette (the cars and objects the
-// game loads onto every track, in each track's palette): a replacement under that hash serves
-// every track; one under the colour hash only the tracks where it looks just so, and wins.
+// The cars' and objects' textures are named by ObjectTexture::key instead (core/track.h): which
+// object and face use them, the same on every track though their texels differ a little. A
+// replacement under the colour hash serves only the tracks where it looks just so, and wins.
 uint64_t texture_hash(const MaterialLibrary& lib, const Material& m, const Palette& palette);
 uint64_t texture_hash(const PcxImage& pano, const Palette& palette);
-uint64_t texture_index_hash(const MaterialLibrary& lib, const Material& m);
 std::string hash_name(uint64_t hash);  // 12 hex digits
 
 class TexturePack {
@@ -67,8 +66,10 @@ public:
         const auto it = files_.find(hash);
         return it != files_.end() && it->second.count(frame) != 0;
     }
-    // The material's replacement: by its colours, else by its texels (0: none).
-    uint64_t find(uint64_t colour_hash, uint64_t index_hash) const { return has(colour_hash) ? colour_hash : has(index_hash) ? index_hash : 0; }
+    // The material's replacement: by its colours, else by its object key (0: none).
+    uint64_t find(uint64_t colour_hash, uint64_t object_key) const {
+        return has(colour_hash) ? colour_hash : object_key && has(object_key) ? object_key : 0;
+    }
     std::optional<RgbaImage> load(uint64_t hash, int frame = 0) const;
     // The file a replacement would come from (empty if none).
     std::string path(uint64_t hash, int frame = 0) const;

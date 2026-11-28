@@ -490,7 +490,7 @@ struct GlScene::Impl {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
                 if (!texture_replaceable(m)) return;
-                const uint64_t h = pack->find(texture_hash(*lib, m, palette), texture_index_hash(*lib, m));
+                const uint64_t h = pack->find(texture_hash(*lib, m, palette), mi < t.object_textures.size() ? t.object_textures[mi].key : 0);
                 if (!h) return;
                 const int frames = texture_frames(m);
                 std::vector<RgbaImage> imgs(static_cast<size_t>(frames));

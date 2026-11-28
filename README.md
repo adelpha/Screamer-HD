@@ -315,9 +315,9 @@ the original size or any whole multiple of it (4x, 8x ...):
    turns them off. Turning them on again reads the folder again, so edits show without a
    restart.
 
-The name comes from the picture itself. A car's or object's texture is the same on every
-track, so one file changes it everywhere. A track's texture is known by its colours, which
-are the track's own. Transparent textures take their holes from the PNG's alpha. The
+A car's or object's texture is named after the part of the model that uses it, so one file
+changes it on every track (each track's copy differs by a stray texel or so). A track's
+texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha. The
 translucent and darkening materials (glass, shadows, smoke) work through the palette's
 tables and cannot be replaced. The software renderer always draws the originals.
 `--textures DIR` reads another folder, `--textures off` none.

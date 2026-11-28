@@ -42,7 +42,7 @@ namespace {
 struct Use {
     std::string folder;  // under OUT
     std::string label;   // file name before the hash
-    bool by_texels = false;  // named by texture_index_hash (the cars and objects: one file for every track)
+    bool by_texels = false;  // named by ObjectTexture::key (the cars and objects: one file for every track)
 };
 
 struct Written {
@@ -152,7 +152,8 @@ int main(int argc, char** argv) {
             for (size_t mi = 0; mi < mats.size(); ++mi) {
                 const scr::Material& m = mats[mi];
                 if (!scr::texture_replaceable(m)) continue;
-                const uint64_t h = use[mi].by_texels ? scr::texture_index_hash(lib, m) : scr::texture_hash(lib, m, track->palette);
+                const uint64_t key = mi < track->object_textures.size() ? track->object_textures[mi].key : 0;
+                const uint64_t h = use[mi].by_texels && key ? key : scr::texture_hash(lib, m, track->palette);
                 const auto it = done.find(h);
                 if (it != done.end()) {
                     it->second.used_by.insert(users[mi].begin(), users[mi].end());

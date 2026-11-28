@@ -86,19 +86,6 @@ uint64_t texture_hash(const MaterialLibrary& lib, const Material& m, const Palet
     return f.value();
 }
 
-uint64_t texture_index_hash(const MaterialLibrary& lib, const Material& m) {
-    Fnv f;
-    f.u32(0x696478);  // "idx"
-    f.u32(uint32_t(m.width));
-    f.u32(uint32_t(m.height));
-    const int frames = texture_frames(m);
-    f.u32(uint32_t(frames));
-    for (int fr = 0; fr < frames; ++fr)
-        for (int v = 0; v < m.height; ++v)
-            for (int u = 0; u < m.width; ++u) f.byte(lib.texel(m, u, v, fr));
-    return f.value();
-}
-
 uint64_t texture_hash(const PcxImage& pano, const Palette& palette) {
     Fnv f;
     f.u32(uint32_t(pano.width));
