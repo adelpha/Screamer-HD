@@ -178,7 +178,16 @@ int main(int argc, char** argv) {
                 std::set<uint32_t> pictures(m.frame_pixels.begin(), m.frame_pixels.end());
                 for (int f = 0; f < frames; ++f) {
                     if (f > 0 && std::find(m.frame_pixels.begin(), m.frame_pixels.begin() + f, m.frame_pixels[size_t(f)]) != m.frame_pixels.begin() + f) continue;
-                    const std::string fname = use[mi].label + "_" + scr::hash_name(h) + (pictures.size() > 1 ? "_f" + std::to_string(f) : "") + ".png";
+                    // (a car's 8 frames: 0-3 its first paint scheme, 4-7 the second (Pose::animation
+                    // 0x8000); a picture only one of them shows is labelled with it)
+                    std::string paint;
+                    if (frames == 8 && use[mi].folder.rfind("cars/", 0) == 0) {
+                        bool first = false, second = false;
+                        for (int g = 0; g < frames; ++g)
+                            if (m.frame_pixels[size_t(g)] == m.frame_pixels[size_t(f)]) (g < 4 ? first : second) = true;
+                        if (first != second) paint = first ? "_paint1" : "_paint2";
+                    }
+                    const std::string fname = use[mi].label + paint + "_" + scr::hash_name(h) + (pictures.size() > 1 ? "_f" + std::to_string(f) : "") + ".png";
                     const fs::path rel = fs::path(use[mi].folder) / fs::path(fname);
                     if (f == 0) w.file = rel.generic_string();
                     const fs::path full = root / rel;
