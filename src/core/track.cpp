@@ -156,7 +156,7 @@ std::vector<ObjectTexture> object_textures(const Archive& archive, const Materia
         const auto m = parse_model(bytes->data(), bytes->size());
         if (!m) continue;
         const std::string stem = n.substr(0, n.size() - 4);
-        for (size_t pi = 0; pi < m->parts.size(); ++pi)
+        for (size_t pi = 0; pi < m->parts.size(); ++pi) {
             for (size_t fi = 0; fi < m->parts[pi].faces.size(); ++fi) {
                 const Material* mat = lib.find(m->parts[pi].faces[fi].material);
                 if (!mat) continue;
@@ -172,7 +172,10 @@ std::vector<ObjectTexture> object_textures(const Archive& archive, const Materia
                 mix(fi);
                 o.key = ((h ^ (h >> 48)) & 0xffffffffffffull) | 1;  // (never 0)
                 o.object = stem;
+                o.part = m->parts[pi].name;
+                o.face = int(fi);
             }
+        }
     }
     return out;
 }

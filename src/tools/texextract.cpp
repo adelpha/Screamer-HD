@@ -5,7 +5,7 @@
 // found, in this order: the cars, the other objects (smoke, shadows), each track's road and
 // scenery, its sky, then textures nothing on the track uses.
 //
-//   OUT/cars/AUTO00/m123_<hash>.png             (animated: one file per picture, _f<first frame showing it>)
+//   OUT/cars/AUTO00/MV_mauto_03_<hash>.png      (the model part and the face using it; animated: one file per picture, _f<first frame showing it>)
 //   OUT/objects/SMOKE/...
 //   OUT/tracks/MAP1/road/..., scenery/..., sky/..., unused/...  (MAPnL.DAT: tracks/MAP1/low/...)
 //   OUT/textures.csv                            every texture, where it is used, its type
@@ -26,6 +26,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -114,13 +115,23 @@ int main(int argc, char** argv) {
             // where each material is used first: the cars, other objects, road, scenery
             std::vector<Use> use(mats.size());
             std::vector<std::set<std::string>> users(mats.size());
+            // a car's or object's texture: the model part and face using it first (MV_mauto_03)
+            const auto part_label = [&](size_t mi) {
+                if (mi >= track->object_textures.size() || track->object_textures[mi].part.empty()) return "m" + std::to_string(mi);
+                std::string s = track->object_textures[mi].part;
+                for (char& c : s)
+                    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-') c = '_';
+                char num[8];
+                std::snprintf(num, sizeof num, "_%02d", track->object_textures[mi].face);
+                return s + num;
+            };
             const auto mark = [&](const scr::Model& m, const std::string& folder, const std::string& who, bool by_texels = false) {
                 for (const scr::Part& part : m.parts)
                     for (const scr::Face& f : part.faces) {
                         const scr::Material* mat = lib.find(f.material);
                         if (!mat) continue;
                         const size_t mi = size_t(mat - mats.data());
-                        if (use[mi].folder.empty()) use[mi] = {folder, (by_texels ? "" : name + "_") + "m" + std::to_string(mi), by_texels};
+                        if (use[mi].folder.empty()) use[mi] = {folder, by_texels ? part_label(mi) : name + "_m" + std::to_string(mi), by_texels};
                         users[mi].insert(who);
                     }
             };

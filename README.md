@@ -304,7 +304,7 @@ With the hardware renderer, any texture of the game can be replaced by a full-co
 the original size or any whole multiple of it (4x, 8x ...):
 
 1. Run `texextract.exe` once. It writes every texture of the game to `textures_original`
-   beside the program, sorted into `cars\AUTO00` ..., `objects\...` (smoke, shadows, the
+   beside the program, sorted into `cars\AUTO00` ... (named after the model part and face using them: `MV_mauto` is the body, `fauto` / `rauto` the front and back, the short ones the wheels), `objects\...` (smoke, shadows, the
    moving scenery) and `tracks\MAP1` ... with `road`, `scenery`, `sky`, `other` and `unused`
    folders (`low` holds what the low-detail tracks have of their own), plus `textures.csv`
    listing each texture's size, type and what uses it.

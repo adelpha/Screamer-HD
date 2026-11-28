@@ -99,6 +99,8 @@ class Archive;
 struct ObjectTexture {
     uint64_t key = 0;    // 48 bits; 0: no object uses the material
     std::string object;  // e.g. "AUTO00"
+    std::string part;    // the part's name (e.g. "MV_mauto", the body) and the face (the key's)
+    int face = 0;
 };
 std::vector<ObjectTexture> object_textures(const Archive& archive, const MaterialLibrary& lib);
 
