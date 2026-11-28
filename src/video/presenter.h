@@ -31,6 +31,8 @@ struct Quality {
     int msaa = 0;       // multisampling: 0 off, 1..3: 2x, 4x, 8x (and alpha to coverage)
     bool fog = false;   // the view distance's fade as fog towards the sky (off: the dither)
     int scaling = 0;    // the picture scaled up to the window: 0 sharp, 1 pixel, 2 smooth (3: nearest)
+    int reflections = 2;  // the cars' reflections: 0 off, 1 low, 2 high (main draws the cube)
+    bool specular = true;  // the sun's highlights on the cars
     bool operator==(const Quality&) const = default;
 };
 const char* api_name(Api api);                 // "sdl", "opengl"

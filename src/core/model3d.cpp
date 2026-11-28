@@ -210,6 +210,45 @@ CarParts find_car_parts(const Model& car) {
 constexpr double kStripWidth = 200.0;
 
 void compute_bounds(Model& model) {
+    // (ours) the faces' corners' smooth normals (Face::smooth)
+    for (Part& part : model.parts) {
+        const size_t nf = part.faces.size();
+        std::vector<std::array<float, 3>> out(nf);
+        for (size_t fi = 0; fi < nf; ++fi) {
+            const Face& f = part.faces[fi];
+            const float x = -float(f.normal[0]), y = -float(f.normal[1]), z = -float(f.normal[2]);
+            const float len = std::sqrt(x * x + y * y + z * z);
+            out[fi] = len > 0 ? std::array<float, 3>{x / len, y / len, z / len} : std::array<float, 3>{0, 1, 0};
+        }
+        std::map<std::array<int16_t, 3>, std::vector<size_t>> at;  // corner position -> faces
+        for (size_t fi = 0; fi < nf; ++fi)
+            for (int c = 0; c < part.faces[fi].count && c < 6; ++c) {
+                const size_t vi = part.faces[fi].vtx[size_t(c)];
+                if (vi >= part.vertices.size()) continue;
+                const Vec3i16& v = part.vertices[vi];
+                at[{v.x, v.y, v.z}].push_back(fi);
+            }
+        constexpr float kCrease = 0.7071f;  // cos 45 degrees
+        for (size_t fi = 0; fi < nf; ++fi) {
+            Face& f = part.faces[fi];
+            for (int c = 0; c < f.count && c < 6; ++c) {
+                std::array<float, 3> s = out[fi];
+                const size_t vi = f.vtx[size_t(c)];
+                if (vi < part.vertices.size()) {
+                    const Vec3i16& v = part.vertices[vi];
+                    s = {0, 0, 0};
+                    for (size_t o : at[{v.x, v.y, v.z}]) {
+                        const auto& n = out[o];
+                        if (n[0] * out[fi][0] + n[1] * out[fi][1] + n[2] * out[fi][2] < kCrease) continue;
+                        for (int k = 0; k < 3; ++k) s[size_t(k)] += n[size_t(k)];
+                    }
+                    const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+                    s = len > 0 ? std::array<float, 3>{s[0] / len, s[1] / len, s[2] / len} : out[fi];
+                }
+                f.smooth[size_t(c)] = s;
+            }
+        }
+    }
     model.radius = 0;
     model.has_strips = false;
     model.flat = false;

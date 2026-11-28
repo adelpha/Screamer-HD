@@ -22,7 +22,8 @@ namespace {
 
 constexpr float kAngle = 6.28318530718f / 2048.0f;
 // Texture arrays (one per texture size) the fragment shader can sample from.
-constexpr int kMaxGroups = 12;
+constexpr int kMaxGroups = 11;
+constexpr int kCubeUnit = 15;  // the reflections' cube (after the groups' units)
 constexpr int kFirstGroupUnit = 4;
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
@@ -38,10 +39,11 @@ struct Vertex {
     // The pixels the filler looks at for the triangle (its own bounding box, in whole pixels):
     // a sealed sliver's moved-out edges meet far beyond its corners, and are cut off there.
     float x0, y0, x1, y1;
+    float nxz, nyz, nzz;  // (ours) the smooth normal (camera space) times 1/z: interpolated like u/z
 };
-static_assert(sizeof(Vertex) == 80);
+static_assert(sizeof(Vertex) == 92);
 
-enum Flags : int16_t { kClampUv = 1, kSealBehind = 2, kTexels = 4, kTrueDepth = 8 };
+enum Flags : int16_t { kClampUv = 1, kSealBehind = 2, kTexels = 4, kTrueDepth = 8, kReflectShift = 5 };  // (bits 5-6: Fill::reflect)
 
 constexpr const char* kSceneVs = R"(#version 330 core
 layout(location = 0) in vec2 a_pos;
@@ -51,6 +53,8 @@ layout(location = 3) in ivec4 a_fill;   // group, layer, mode, flags
 layout(location = 4) in vec4 a_fill2;   // texture width, height, depth bias, flat colour
 layout(location = 5) in vec2 a_layer;   // the layer's width and height
 layout(location = 6) in vec4 a_box;     // the pixels the triangle may cover: x0, y0, x1, y1 (inclusive)
+layout(location = 7) in vec3 a_nz;      // the normal / z
+noperspective out vec3 v_nz;
 uniform vec2 u_size;
 noperspective out float v_iz;
 noperspective out vec2 v_uvz;
@@ -68,6 +72,7 @@ void main() {
     v_fill2 = a_fill2;
     v_layer = a_layer;
     v_box = a_box;
+    v_nz = a_nz;
 }
 )";
 
@@ -133,9 +138,19 @@ flat in ivec4 v_fill;
 flat in vec4 v_fill2;
 flat in vec2 v_layer;
 flat in vec4 v_box;
+noperspective in vec3 v_nz;
 uniform sampler2D u_shade;    // 64 x 2: multiply, add (the translucency table, fitted)
+// (ours) the cars' reflections and highlights
+uniform sampler2DArray u_cube;   // the cube's faces (cube_face_camera)
+uniform int u_refl;              // 0: off
+uniform vec3 u_refl_amount;      // paint, glass, wheels
+uniform vec4 u_proj;             // the camera's projection: cx, cy, fx, fy
+uniform mat3 u_cam_to_world;
+uniform mat3 u_face[6];          // world -> each face's camera
+uniform vec3 u_sun;              // towards the sun, world space
+uniform float u_spec;            // the highlights' strength (0: none)
 uniform vec3 u_darken_mul, u_darken_add;
-uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10, u_tex11;
+uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10;
 uniform vec4 u_fade;          // on, 1/z where it starts, start depth, range
 uniform int u_true_depth;     // the second pass of a BiasTest batch: the real depth
 uniform float u_bias_add;     // added to every polygon's depth bias (a car's parts over its earlier ones)
@@ -160,8 +175,7 @@ vec4 sample_group(int g, vec3 c, vec2 dx, vec2 dy) {
     if (g == 7) return textureGrad(u_tex7, c, dx, dy);
     if (g == 8) return textureGrad(u_tex8, c, dx, dy);
     if (g == 9) return textureGrad(u_tex9, c, dx, dy);
-    if (g == 10) return textureGrad(u_tex10, c, dx, dy);
-    return textureGrad(u_tex11, c, dx, dy);
+    return textureGrad(u_tex10, c, dx, dy);
 }
 vec4 fetch_group(int g, ivec3 c) {
     if (g == 0) return texelFetch(u_tex0, c, 0);
@@ -174,8 +188,46 @@ vec4 fetch_group(int g, ivec3 c) {
     if (g == 7) return texelFetch(u_tex7, c, 0);
     if (g == 8) return texelFetch(u_tex8, c, 0);
     if (g == 9) return texelFetch(u_tex9, c, 0);
-    if (g == 10) return texelFetch(u_tex10, c, 0);
-    return texelFetch(u_tex11, c, 0);
+    return texelFetch(u_tex10, c, 0);
+}
+
+// A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
+// cube) and the sun's highlight, by the angle it is seen at (Fresnel).
+vec3 car_surface(vec3 col, int rc, float iz) {
+    if (u_refl == 0 || rc == 0) return col;
+    float d = 1.0 / iz;
+    vec3 p = vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, -d);
+    vec3 v = normalize(p);
+    vec3 n = v_nz / iz;
+    if (dot(n, n) < 1e-8) return col;
+    n = normalize(n);
+    if (dot(n, v) > 0.0) n = -n;  // (seen from behind: the side towards the eye)
+    vec3 r = u_cam_to_world * reflect(v, n);
+    int face = 0;
+    float best = 1e9;
+    vec3 cf = vec3(0.0, 0.0, -1.0);
+    for (int i = 0; i < 6; ++i) {
+        vec3 c = u_face[i] * r;
+        if (c.z < best) {
+            best = c.z;
+            face = i;
+            cf = c;
+        }
+    }
+    vec2 uv = vec2(0.5 - 0.5 * cf.x / -cf.z, 0.5 - 0.5 * cf.y / -cf.z);
+    vec3 env = texture(u_cube, vec3(uv, float(face))).rgb;
+    float amount = rc == 1 ? u_refl_amount.x : rc == 2 ? u_refl_amount.y : u_refl_amount.z;
+    float facing = clamp(dot(-v, n), 0.0, 1.0);
+    // (Schlick: amount head on, more at a glancing angle; paint and wheels held back there, so
+    // that a car seen from behind keeps its colour)
+    float graze = pow(1.0 - facing, 5.0);
+    float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : 0.55);
+    vec3 outc = mix(col, env, clamp(fresnel, 0.0, 1.0));
+    if (u_spec > 0.0) {
+        float s = pow(max(dot(r, u_sun), 0.0), rc == 2 ? 256.0 : 64.0) * u_spec * (rc == 3 ? 0.2 : 1.0);
+        outc += vec3(1.0, 0.97, 0.9) * s;
+    }
+    return outc;
 }
 
 // The filler lets a pixel be drawn over one up to 0.05% nearer (tz * 1.0005 >= the depth
@@ -223,8 +275,9 @@ void main() {
         o_mul = vec4(mix(u_darken_mul, vec3(1.0), fog), 1.0);
         return;
     }
+    int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        o_add = vec4(mix(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, fog_rgb, fog), 1.0);
+        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, rc, iz), fog_rgb, fog), 1.0);
         return;
     }
     // wrapped to the material (or kept on it), in the layer it repeats across (filtered: kept
@@ -249,7 +302,7 @@ void main() {
             discard;
         }
     }
-    o_add = vec4(mix(c.rgb, fog_rgb, fog), alpha);
+    o_add = vec4(mix(car_surface(c.rgb, rc, iz), fog_rgb, fog), alpha);
 }
 )";
 
@@ -326,6 +379,9 @@ struct GlScene::Impl {
     const PcxImage* backdrop_of = nullptr;
     GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
     GLint u_linear = -1, u_fog = -1, u_a2c = -1;
+    GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
+    float sun[3] = {0.45f, 0.75f, 0.48f};  // towards the sun (world; set_sun)
+    float sun_strength = 1.0f;
     // the sky's uniforms in each program (sky pass, scene)
     struct SkyLoc {
         GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1;
@@ -399,6 +455,7 @@ struct GlScene::Impl {
         if (backdrop_tex) glDeleteTextures(1, &backdrop_tex);
         if (backdrop_prog) gl::DeleteProgram(backdrop_prog);
         free_target();
+        free_cube();
         if (vbo) gl::DeleteBuffers(1, &vbo);
         if (vao) gl::DeleteVertexArrays(1, &vao);
         if (sky_vao) gl::DeleteVertexArrays(1, &sky_vao);
@@ -429,6 +486,96 @@ struct GlScene::Impl {
         fbo = color = depth = ms_fbo = ms_color = ms_depth = 0;
         w = h = samples = 0;
         drawn = false;
+    }
+
+    // The reflections' cube (ours): six faces of the scene around the player's car, drawn a
+    // face or two a frame (set_cube_face), layers of a texture array; the shader finds the face
+    // and texel of a direction with the faces' view matrices (cube_view).
+    GLuint cube_tex = 0, cube_fbo = 0, cube_depth = 0;
+    int cube_w = 0, cube_h = 0, cube_face = -1;
+    bool cube_drawn[6]{};
+    bool ensure_cube(int nw, int nh) {
+        if (cube_fbo && cube_w == nw && cube_h == nh) return true;
+        free_cube();
+        glGenTextures(1, &cube_tex);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, cube_tex);
+        gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, nw, nh, 6, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        gl::GenRenderbuffers(1, &cube_depth);
+        gl::BindRenderbuffer(GL_RENDERBUFFER, cube_depth);
+        gl::RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH32F_STENCIL8, nw, nh);
+        gl::GenFramebuffers(1, &cube_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, cube_fbo);
+        gl::FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, cube_tex, 0, 0);
+        gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, cube_depth);
+        const bool ok = gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (!ok) {
+            free_cube();
+            return false;
+        }
+        cube_w = nw;
+        cube_h = nh;
+        return true;
+    }
+    // The menus' cube (ours): no world to reflect, so a studio's: a bright soft light overhead,
+    // a pale horizon band and a dark floor, tinted with the backdrop's average colour.
+    const PcxImage* studio_of = nullptr;
+    void make_studio(const PcxImage& bck) {
+        if (studio_of == &bck && cube_tex) return;
+        if (!ensure_cube(kCubeFaceW, kCubeFaceH)) return;
+        studio_of = &bck;
+        const Palette pal = bck.palette();
+        double tr = 0, tg = 0, tb = 0;
+        for (uint8_t i : bck.pixels) {
+            tr += pal[i].r;
+            tg += pal[i].g;
+            tb += pal[i].b;
+        }
+        const double n = std::max<double>(1, double(bck.pixels.size()));
+        const float tint[3] = {float(tr / n / 255.0), float(tg / n / 255.0), float(tb / n / 255.0)};
+        std::vector<uint8_t> px(size_t(cube_w) * size_t(cube_h) * 6 * 4);
+        for (int face = 0; face < 6; ++face) {
+            const Mat3 m = view_matrix(cube_face_camera(0, 0, 0, face, 1.0f));
+            for (int y = 0; y < cube_h; ++y)
+                for (int x = 0; x < cube_w; ++x) {
+                    // the texel's direction: camera space, then the transpose to the world
+                    const float cx = (0.5f - (x + 0.5f) / float(cube_w)) * 2.0f, cy = (0.5f - (y + 0.5f) / float(cube_h)) * 2.0f, cz = -1.0f;
+                    const float wy = m.m[0][1] * cx + m.m[1][1] * cy + m.m[2][1] * cz;
+                    const float wx = m.m[0][0] * cx + m.m[1][0] * cy + m.m[2][0] * cz;
+                    const float wz = m.m[0][2] * cx + m.m[1][2] * cy + m.m[2][2] * cz;
+                    const float up = wy / std::sqrt(wx * wx + wy * wy + wz * wz);
+                    float c;
+                    if (up > 0.75f) c = 1.0f;                                                // the light
+                    else if (up > 0.0f) c = 0.25f + 0.35f * std::pow(1.0f - up / 0.75f, 6.0f);  // the room, the horizon band
+                    else c = 0.08f + 0.12f * std::exp(up * 8.0f);                            // the floor
+                    uint8_t* o = px.data() + ((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 4;
+                    for (int k = 0; k < 3; ++k) {
+                        const float t = up > 0.75f ? 1.0f : 0.6f + 0.8f * tint[k];
+                        o[k] = uint8_t(std::clamp(c * t * 255.0f, 0.0f, 255.0f));
+                    }
+                    o[3] = 255;
+                }
+        }
+        glBindTexture(GL_TEXTURE_2D_ARRAY, cube_tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        gl::TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, cube_w, cube_h, 6, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        for (bool& b : cube_drawn) b = true;
+    }
+
+    void free_cube() {
+        studio_of = nullptr;
+        if (cube_fbo) gl::DeleteFramebuffers(1, &cube_fbo);
+        if (cube_tex) glDeleteTextures(1, &cube_tex);
+        if (cube_depth) gl::DeleteRenderbuffers(1, &cube_depth);
+        cube_fbo = cube_tex = cube_depth = 0;
+        cube_w = cube_h = 0;
+        for (bool& b : cube_drawn) b = false;
     }
 
     // The picture's target, multisampled with ns samples (0: none).
@@ -982,7 +1129,7 @@ struct GlScene::Impl {
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    void add_tri(const detail::Tri& t, const detail::Fill& fl) {
+    void add_tri(const detail::Tri& t, const detail::Fill& fl, const std::array<float, 9>* normals) {
         Vertex base{};
         int16_t group = -1, layer = 0;
         const int mi = fl.mat && lib ? int(fl.mat - lib->materials().data()) : -1;
@@ -995,6 +1142,7 @@ struct GlScene::Impl {
         int16_t flags = 0;
         if (fl.clamp_uv) flags |= kClampUv;
         if (fl.seal_behind) flags |= kSealBehind;
+        flags |= int16_t((fl.reflect & 3) << kReflectShift);
         if (fl.use_texels && group >= 0) flags |= kTexels;
         if (group < 0 && (mode == int(detail::FillMode::Textured) || mode == int(detail::FillMode::Transparent) ||
                           mode == int(detail::FillMode::Translucent))) {
@@ -1036,6 +1184,12 @@ struct GlScene::Impl {
             v.w0 = wt[0];
             v.w1 = wt[1];
             v.w2 = wt[2];
+            if (normals) {
+                const auto& n = *normals;
+                v.nxz = wt[0] * n[0] * a.iz + wt[1] * n[3] * b.iz + wt[2] * n[6] * c.iz;
+                v.nyz = wt[0] * n[1] * a.iz + wt[1] * n[4] * b.iz + wt[2] * n[7] * c.iz;
+                v.nzz = wt[0] * n[2] * a.iz + wt[1] * n[5] * b.iz + wt[2] * n[8] * c.iz;
+            }
             verts.push_back(v);
         }
     }
@@ -1067,6 +1221,14 @@ bool GlScene::init() {
     d.u_linear = gl::GetUniformLocation(d.scene_prog, "u_linear");
     d.u_fog = gl::GetUniformLocation(d.scene_prog, "u_fog");
     d.u_a2c = gl::GetUniformLocation(d.scene_prog, "u_a2c");
+    d.u_refl = gl::GetUniformLocation(d.scene_prog, "u_refl");
+    d.u_refl_amount = gl::GetUniformLocation(d.scene_prog, "u_refl_amount");
+    d.u_proj = gl::GetUniformLocation(d.scene_prog, "u_proj");
+    d.u_cam_to_world = gl::GetUniformLocation(d.scene_prog, "u_cam_to_world");
+    d.u_face = gl::GetUniformLocation(d.scene_prog, "u_face");
+    d.u_sun = gl::GetUniformLocation(d.scene_prog, "u_sun");
+    d.u_spec = gl::GetUniformLocation(d.scene_prog, "u_spec");
+    gl::Uniform1i(gl::GetUniformLocation(d.scene_prog, "u_cube"), kCubeUnit);
     d.scene_sky_loc.find(d.scene_prog);
     gl::Uniform1i(gl::GetUniformLocation(d.scene_prog, "u_pano"), 3);
     gl::Uniform1i(gl::GetUniformLocation(d.scene_prog, "u_palette"), 0);
@@ -1108,6 +1270,8 @@ bool GlScene::init() {
     gl::VertexAttribPointer(5, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, lw)));
     gl::EnableVertexAttribArray(6);
     gl::VertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, x0)));
+    gl::EnableVertexAttribArray(7);
+    gl::VertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, nxz)));
     gl::BindVertexArray(0);
     return glGetError() == GL_NO_ERROR;
 }
@@ -1118,6 +1282,35 @@ void GlScene::prepare(const Track& track) {
 }
 
 void GlScene::set_tints(const TintTable& tints) { d_->tints = tints; }
+
+void GlScene::set_cube_face(int face) {
+    d_->cube_face = face >= 0 && face < 6 ? face : -1;
+    if (d_->cube_face >= 0) d_->cube_drawn[d_->cube_face] = true;
+}
+
+GLuint GlScene::cube_texture() const { return d_->cube_tex; }
+
+void GlScene::set_sun(float x, float y, float z, float strength) {
+    const float len = std::max(1e-6f, std::sqrt(x * x + y * y + z * z));
+    d_->sun[0] = x / len;
+    d_->sun[1] = y / len;
+    d_->sun[2] = z / len;
+    d_->sun_strength = strength;
+}
+
+bool GlScene::read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& h) {
+    Impl& d = *d_;
+    if (!d.cube_tex || face < 0 || face >= 6) return false;
+    std::vector<uint8_t> all(size_t(d.cube_w) * size_t(d.cube_h) * 6 * 4);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glGetTexImage(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA, GL_UNSIGNED_BYTE, all.data());
+    w = d.cube_w;
+    h = d.cube_h;
+    const size_t n = size_t(w) * size_t(h) * 4;
+    rgba.assign(all.begin() + ptrdiff_t(n * size_t(face)), all.begin() + ptrdiff_t(n * size_t(face + 1)));
+    return true;
+}
 
 void GlScene::set_textures(std::shared_ptr<const TexturePack> pack) {
     if (pack == d_->pack) return;
@@ -1134,12 +1327,17 @@ int GlScene::height() const { return d_->h; }
 void GlScene::draw_scene(const SceneFrame& f) {
     Impl& d = *d_;
     const int ns = d.quality.msaa > 0 ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
-    if (!f.track || !f.cam || f.width <= 0 || f.height <= 0 || !d.ensure_target(f.width, f.height, ns)) return;
+    const bool cube = d.cube_face >= 0;  // (a face of the reflections' cube: set_cube_face)
+    if (!f.track || !f.cam || f.width <= 0 || f.height <= 0) return;
+    if (cube ? !d.ensure_cube(f.width, f.height) : !d.ensure_target(f.width, f.height, ns)) return;
+    const int samples = cube ? 0 : d.samples;
     const Palette backdrop_pal = f.backdrop ? f.backdrop->palette() : Palette{};
     d.ensure_textures(*f.track, f.backdrop ? &backdrop_pal : nullptr);
     d.ensure_panorama(*f.track);
     d.retint();
     d.set_sampling(f.mipmaps);
+    if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio(*f.backdrop);
+    else if (!f.backdrop) d.studio_of = nullptr;  // (a race: its cube is drawn again)
 
     // the vertices of every batch, one after another
     d.verts.clear();
@@ -1155,7 +1353,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
         for (size_t i = 0; i < b.tri_count; ++i) {
             const detail::Fill& fl = b.fills[b.tris[i].fill];
             const size_t at = d.verts.size();
-            d.add_tri(b.tris[i], fl);
+            d.add_tri(b.tris[i], fl, b.normals ? &b.normals[i] : nullptr);
             if (b.kind != SceneBatch::Painter || d.verts.size() == at) continue;
             auto& runs = part_runs[bi];
             if (runs.empty() || runs.back().part != fl.part) runs.push_back({at, 0, fl.part});
@@ -1164,7 +1362,12 @@ void GlScene::draw_scene(const SceneFrame& f) {
         ranges.emplace_back(first, d.verts.size() - first);
     }
 
-    gl::BindFramebuffer(GL_FRAMEBUFFER, d.samples ? d.ms_fbo : d.fbo);
+    if (cube) {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, d.cube_fbo);
+        gl::FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, d.cube_tex, 0, d.cube_face);
+    } else {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+    }
     glViewport(0, 0, f.width, f.height);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
@@ -1191,7 +1394,31 @@ void GlScene::draw_scene(const SceneFrame& f) {
     gl::Uniform1f(d.u_grad_scale, linear ? 1.0f : std::exp2(std::log2(std::max(0.01f, f.mip_sharpness)) - 0.5f));
     gl::Uniform1i(d.u_linear, linear ? 1 : 0);
     gl::Uniform1i(d.u_fog, d.quality.fog ? 1 : 0);
-    gl::Uniform1i(d.u_a2c, d.samples ? 1 : 0);
+    gl::Uniform1i(d.u_a2c, samples ? 1 : 0);
+    {
+        // the cars' reflections (not in the cube's own faces) and highlights
+        const bool refl = !cube && d.quality.reflections > 0 && d.cube_tex && d.cube_drawn[5];
+        gl::Uniform1i(d.u_refl, refl ? 1 : 0);
+        gl::Uniform1f(d.u_spec, refl && d.quality.specular ? 1.6f * d.sun_strength : 0.0f);
+        if (refl) {
+            const Camera& cam = *f.cam;
+            const float scale = float(f.height) / 200.0f;
+            gl::Uniform4f(d.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+            const Mat3 view = view_matrix(cam);
+            gl::UniformMatrix3fv(d.u_cam_to_world, 1, GL_FALSE, &view.m[0][0]);  // (read as columns: the transpose)
+            float faces[6 * 9];
+            for (int i = 0; i < 6; ++i) {
+                const Mat3 fv = view_matrix(cube_face_camera(0, 0, 0, i, 1.0f));
+                std::memcpy(faces + i * 9, &fv.m[0][0], sizeof(float) * 9);
+            }
+            gl::UniformMatrix3fv(d.u_face, 6, GL_TRUE, faces);
+            gl::Uniform3f(d.u_refl_amount, 0.09f, 0.25f, 0.03f);
+            gl::Uniform3f(d.u_sun, d.sun[0], d.sun[1], d.sun[2]);
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCubeUnit));
+            glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
+            gl::ActiveTexture(GL_TEXTURE0);
+        }
+    }
     d.sky_uniforms(f, d.scene_sky_loc);
     gl::ActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, d.pano_tex);
@@ -1214,7 +1441,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
     glDepthFunc(GL_GEQUAL);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_SRC1_COLOR);
-    if (d.samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    if (samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     // consecutive Normal batches in one draw
     for (size_t bi = 0; bi < f.batches.size();) {
         const SceneBatch::Kind kind = f.batches[bi].kind;
@@ -1318,13 +1545,18 @@ void GlScene::draw_scene(const SceneFrame& f) {
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     glDepthMask(GL_TRUE);
     gl::BindVertexArray(0);
-    if (d.samples) {
+    if (samples) {
         // the samples averaged into the picture
         gl::BindFramebuffer(GL_READ_FRAMEBUFFER, d.ms_fbo);
         gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.fbo);
         gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (cube) {
+        glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
+        gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        return;
+    }
     d.drawn = true;
 }
 

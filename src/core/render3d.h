@@ -66,6 +66,16 @@ inline bool project_point(const Camera& cam, const Framebuffer& fb, float x, flo
     return ScreenProjection(cam, fb)(x, y, z, sx, sy, iz);
 }
 
+// World -> camera space for the camera: c = M * (v - eye); the camera looks down -z, camera +x
+// is screen left, +y screen up (Renderer::begin).
+Mat3 view_matrix(const Camera& cam);
+
+// (ours) The reflections' cube: six cameras at a point, 90 degrees across each way, for a
+// picture 5/6 as wide as high with Framebuffer::wide set (kCubeFaceW x kCubeFaceH, or any of that
+// shape). The hardware renderer finds a direction's face and texel with their view matrices.
+constexpr int kCubeFaceW = 160, kCubeFaceH = 192;
+Camera cube_face_camera(float x, float y, float z, int face, float far_depth);
+
 struct EnvScroll {
     float acc[3]{};
     int prev[3]{};
@@ -152,6 +162,7 @@ struct SceneBatch {
     const detail::Tri* tris;
     size_t tri_count;
     const detail::Fill* fills;  // Tri::fill indexes these
+    const std::array<float, 9>* normals = nullptr;  // (ours) per Tri, its corners' camera-space normals
 };
 struct SceneFrame {
     const Track* track;
@@ -175,6 +186,13 @@ public:
     virtual void draw_scene(const SceneFrame& frame) = 0;
     // What the track needs drawn made ready (while it loads, not at its first frame).
     virtual void prepare(const Track&) {}
+    // (ours) The next frames go into a face (0..5) of the reflections' cube (cube_face_camera),
+    // -1 the picture again.
+    virtual void set_cube_face(int) {}
+    // (ours) The sun for the cars' highlights: towards it (world, y up), and how strong (0: none).
+    virtual void set_sun(float, float, float, float) {}
+    // (testing) a face of the cube as drawn: RGBA, top row first
+    virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };
 
 // Objects and parts whose bounding sphere lies wholly outside the view are skipped. The draw
@@ -277,6 +295,7 @@ private:
     struct ClipVert {
         float x, y, z;  // camera space
         float u, v;     // texels
+        float nx = 0, ny = 0, nz = 0;  // (ours) the smooth normal, camera space (Face::smooth; the hardware renderer's)
     };
     struct Deferred {
         uint32_t first, count;  // in deferred_verts_
@@ -301,6 +320,7 @@ private:
         std::vector<ClipVert> deferred_verts;
         std::vector<Fill> fills;
         std::vector<Tri> tris;
+        std::vector<std::array<float, 9>> tri_normals;  // (with a sink) each Tri's corners' normals (ClipVert::nx ..)
         std::vector<std::array<int, 2>> tri_rows;  // each triangle's first and last row (for the fill threads to pick theirs)
         std::vector<float> wx, wy, wz;
         std::vector<std::array<int, 2>> env_uv;
