@@ -54,6 +54,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <array>
 #include <cstring>
 #include <vector>
@@ -2513,17 +2514,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_sun(s.x, s.y, s.z, s.strength);
                 }
                 if (hw_sink && opt.reflections > 0) {
-                    // the reflections' cube around the player's car (ours): a face or two a frame,
-                    // the track only, to a shorter distance
+                    // the reflections' cube around the player's car (ours): every face every picture, the
+                    // track only, to a shorter distance (twice the size and distance with HIGH)
                     static scr::Renderer cube_renderer;
                     static scr::Framebuffer cube_fb(scr::kCubeFaceW * opt.reflections, scr::kCubeFaceH * opt.reflections);
                     static int next_face = 0;
                     cube_fb.wide = true;
-                    cube_renderer.set_threads(2);
+                    cube_renderer.set_threads(std::max(2, int(std::thread::hardware_concurrency()) / 2));
                     const float cx = player ? float(draw_player.pos_x) : view_cam.x;
                     const float cy = player ? float(draw_player.pos_y) + 250.0f : view_cam.y;
                     const float cz = player ? float(draw_player.pos_z) : view_cam.z;
-                    const int faces = opt.dump_cube.empty() ? opt.reflections : 6;
+                    constexpr int faces = 6;  // (all of them every picture: cheap enough, and no lag)
                     for (int k = 0; k < faces; ++k) {
                         const int face = next_face++ % 6;
                         const scr::Camera cc = scr::cube_face_camera(cx, cy, cz, face, 30000.0f * float(opt.reflections));

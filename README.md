@@ -325,7 +325,7 @@ tables and cannot be replaced. The software renderer always draws the originals.
 #### Reflections and highlights
 
 With the hardware renderer the cars reflect the world: a cube of the track around the player's
-car is drawn on the graphics card (one face a frame with REFLECTIONS LOW, two with HIGH) and every
+car is drawn on the graphics card (all six faces every picture; larger with HIGH) and every
 car samples it, strongest in the glass, less in the paint and least in the wheels; the car select
 shows a studio's light instead. HIGHLIGHTS adds the sun's on top. No sky shows where its sun is:
 in photo mode (F8) **N** puts it where the camera looks (so it can be matched to the shadows
