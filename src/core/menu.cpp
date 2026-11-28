@@ -1602,11 +1602,13 @@ void Menu::handle_keys(const MenuKeys& k) {
         notice_ = 0;
         return;
     }
-    if (mode == 2 && paint_enabled && (paint_open_ || key == 1)) {
+    if (mode == 2 && paint_enabled && (paint_open_ || key == 1) && !paint_lines().empty()) {
         // ours: the car's paint (see Menu::paint)
         last_key_ = key;
         const int n = int(tint_presets().size());
         const size_t base = TintTable::at(car / 2 % kTintCars, car & 1, 1);
+        const std::vector<int> lines = paint_lines();
+        paint_line_ = std::clamp(paint_line_, 0, int(lines.size()) - 1);
         if (!paint_open_) {
             paint_open_ = true;
             paint_line_ = 0;
@@ -1616,11 +1618,11 @@ void Menu::handle_keys(const MenuKeys& k) {
             paint_changed = true;
             sounds.push_back(0);
         } else if (key == 1 || key == 2) {
-            const int to = std::clamp(paint_line_ + (key == 1 ? -1 : 1), 0, kTintGroups - 1);
+            const int to = std::clamp(paint_line_ + (key == 1 ? -1 : 1), 0, int(lines.size()) - 1);
             if (to != paint_line_) sounds.push_back(1);
             paint_line_ = to;
         } else if (key == 4 || key == 8) {
-            int32_t& v = paint[base + size_t(paint_line_)];
+            int32_t& v = paint[base + size_t(lines[size_t(paint_line_)] - 1)];
             v = ((v + (key == 4 ? -1 : 1)) % n + n) % n;
             sounds.push_back(6);
         }
@@ -1880,21 +1882,23 @@ void Menu::draw_car_select(MenuUi& s) {
     const MenuCar& c = a_.car_info[size_t(car)];
     centre(c.name, h0 * 3, 0, 2);
     centre(text(kAutomatic + c.transmission), h0 * -5 + 200, 0, 2);
-    if (paint_enabled && paint_open_) {
-        // ours: the car's paint, in place of its figures
+    const std::vector<int> lines = paint_enabled ? paint_lines() : std::vector<int>{};
+    if (paint_open_ && !lines.empty()) {
+        // ours: the car's paint, in place of its figures (its tint groups only)
         const size_t base = TintTable::at(car / 2 % kTintCars, car & 1, 1);
         const auto& presets = tint_presets();
         int y = h1 * -5 + 0xd2;
-        for (int g = 0; g < kTintGroups; ++g) {
-            const int v = std::clamp(int(paint[base + size_t(g)]), 0, int(presets.size()) - 1);
-            std::string line = "TINT " + std::to_string(g + 1) + " " + presets[size_t(v)].name;
-            if (g == paint_line_) line = "< " + line + " >";
+        for (size_t li = 0; li < lines.size(); ++li) {
+            const int g = lines[li];
+            const int v = std::clamp(int(paint[base + size_t(g - 1)]), 0, int(presets.size()) - 1);
+            std::string line = "TINT " + std::to_string(g) + " " + presets[size_t(v)].name;  // (the group, as the files name it)
+            if (int(li) == paint_line_) line = "< " + line + " >";
             centre(line, y, 1, 2);
             y += h1;
         }
         return;
     }
-    if (paint_enabled) centre("UP: PAINT", h0 * 4 + 2, 1, 2);
+    if (!lines.empty()) centre("UP: PAINT", h0 * 4 + 2, 1, 2);
     const int w = s.measure(a_.fonts, std::string(size_t(std::max({text(kMaxSpeed).size(), text(kGrip).size(), text(kAcceleration).size()})), 'A'), 1);
     const int x = (320 - (w + 0x40)) >> 1;
     int y = h1 * -5 + 0xd2;
@@ -1911,6 +1915,14 @@ void Menu::draw_car_select(MenuUi& s) {
     // the arrows, lit while the camera moves that way
     if (car != 0) s.sprite(a_.sprites, (to_[0] <= from_[0] || cam_t_ <= 0.5f) ? 0 : 2, 8, 100);
     if (0xb + cars_unlocked != car) s.sprite(a_.sprites, (from_[0] <= to_[0] || cam_t_ <= 0.5f) ? 1 : 3, 0xee, 100);
+}
+
+std::vector<int> Menu::paint_lines() const {
+    std::vector<int> out;
+    const size_t i = size_t((car / 2 % kTintCars) * kTintSchemes + (car & 1));
+    for (int g = 1; g <= kTintGroups; ++g)
+        if (i < paint_groups.size() && (paint_groups[i] >> (g - 1) & 1)) out.push_back(g);
+    return out;
 }
 
 void Menu::draw_track_select(MenuUi& s) {

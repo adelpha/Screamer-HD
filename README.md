@@ -332,8 +332,8 @@ covers its own texels (the rest transparent); tint layers take their group's col
 average grey shows exactly the chosen colour; darker greys come out darker, lighter ones
 towards white, so the shading and highlights stay.
 
-On the car select (RENDER HARDWARE), **Up** opens the selected car's paint: Up/Down picks
-TINT 1-3, Left/Right steps through the colours (STOCK, then RED ... BLACK), Esc or Enter
+On the car select (RENDER HARDWARE), **Up** opens the selected car's paint (shown for a car and
+paint scheme with tint layers, one line per tint group they have): Up/Down picks a TINT, Left/Right steps through the colours (STOCK, then RED ... BLACK), Esc or Enter
 closes and saves. The car on the screen shows it as you go, and in a race only your car wears
 it; the other cars keep the stock paint. STOCK is the original's colour, or the colour a
 `tints.txt` in the `textures` folder gives, e.g. `AUTO00 1=#1040e0 2=#ffd000` (first paint

@@ -268,6 +268,10 @@ public:
     std::array<int32_t, kPaintValues> paint{};
     bool paint_open() const { return paint_open_; }
     bool paint_changed = false;  // the paint lines were closed (main saves)
+    // per car model and paint scheme (TintTable::at's car * kTintSchemes + scheme): bit g - 1 set
+    // where the textures have tint layers of group g (main); only those lines are shown, and
+    // no paint at all for a car without any
+    std::array<uint8_t, size_t(kTintCars * kTintSchemes)> paint_groups{};
     std::array<int, 20> selected{};  // DAT_0011fb04: selected line per page
     std::vector<int> page_stack;     // DAT_0012034c
     int mode = 0;                    // DAT_0011fac0
@@ -377,6 +381,7 @@ private:
     bool paint_open_ = false; // (ours) the paint lines are shown (Menu::paint)
     int paint_line_ = 0;
     bool paint_car_ = false;  // (draw) the car being drawn is the player's
+    std::vector<int> paint_lines() const;  // the selected car's tint groups (paint_groups)
     float wave_ = 0;          // DAT_0011d244
     int draw_mode_ = 0;       // DAT_001203b4
     int next_mode_ = 0;       // DAT_0011fac8
