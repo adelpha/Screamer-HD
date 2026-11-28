@@ -120,29 +120,33 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
     for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
     if (s.size() < 4 || s.compare(s.size() - 4, 4, ".png") != 0) return false;
     s.resize(s.size() - 4);
-    frame = -1;
-    // a frame suffix: _f<digits>
-    const size_t us = s.rfind('_');
-    if (us != std::string::npos && s.size() > us + 2 && s[us + 1] == 'f' &&
-        std::all_of(s.begin() + ptrdiff_t(us + 2), s.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-        if (s.size() - us - 2 > 4) return false;
-        frame = std::atoi(s.c_str() + us + 2);
-        s.resize(us);
+    // the words between underscores: the last one of 12 hex digits is the hash, a word f<N>
+    // right after it the frame; anything before or after is free (MAP1_sky_<hash>_edit.png)
+    std::vector<std::string> words;
+    for (size_t a = 0;;) {
+        const size_t b = s.find('_', a);
+        words.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
+        if (b == std::string::npos) break;
+        a = b + 1;
     }
-    if (s.size() < 13 || s[s.size() - 13] != '_') return false;
-    uint64_t h = 0;
-    for (size_t i = s.size() - 12; i < s.size(); ++i) {
-        const char c = s[i];
-        int d;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
-        else return false;
-        h = (h << 4) | uint64_t(d);
+    const auto is_hash = [](const std::string& w) {
+        return w.size() == 12 && std::all_of(w.begin(), w.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    };
+    for (size_t k = words.size(); k-- > 1;) {  // (not the first word: the hash follows an underscore)
+        if (!is_hash(words[k])) continue;
+        uint64_t h = 0;
+        for (char c : words[k]) h = (h << 4) | uint64_t(c <= '9' ? c - '0' : c - 'a' + 10);
+        hash = h;
+        frame = -1;
+        if (k + 1 < words.size()) {
+            const std::string& w = words[k + 1];
+            if (w.size() >= 2 && w.size() <= 5 && w[0] == 'f' && std::all_of(w.begin() + 1, w.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                frame = std::atoi(w.c_str() + 1);
+        }
+        return true;
     }
-    hash = h;
-    return true;
+    return false;
 }
-
 TexturePack TexturePack::scan(const std::string& dir) {
     TexturePack p;
     p.dir_ = dir;

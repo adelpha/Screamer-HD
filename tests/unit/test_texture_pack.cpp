@@ -25,6 +25,13 @@ TEST_CASE("textures: replacement file names") {
     CHECK(!scr::parse_texture_name("MAP2_m12_0123456789a.png", h, f));    // 11 digits
     CHECK(!scr::parse_texture_name("MAP2_m12_0123456789ag.png", h, f));   // not hex
     CHECK(!scr::parse_texture_name("MAP2_m120123456789ab.png", h, f));    // no underscore
+    // anything after the hash (and the frame) is free
+    CHECK(scr::parse_texture_name("MAP1_sky_7c2dd7b0efcd_edit.png", h, f));
+    CHECK(h == 0x7c2dd7b0efcdull);
+    CHECK(f == -1);
+    CHECK(scr::parse_texture_name("m169_aea6d602d3f5_f4_v2_final.png", h, f));
+    CHECK(h == 0xaea6d602d3f5ull);
+    CHECK(f == 4);
     CHECK(scr::hash_name(0x0123456789abull) == "0123456789ab");
 }
 

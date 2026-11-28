@@ -83,7 +83,7 @@ private:
 // by box filtering, else bilinear.
 RgbaImage resample(const RgbaImage& img, int w, int h);
 
-// Parses "name_<hash>.png" / "name_<hash>_f<N>.png": the hash and the frame (-1: none).
+// Parses "name_<hash>[_f<N>][_anything].png": the hash and the frame (-1: none).
 bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame);
 
 } // namespace scr

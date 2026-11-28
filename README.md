@@ -309,8 +309,8 @@ the original size or any whole multiple of it (4x, 8x ...):
    folders (`low` holds what the low-detail tracks have of their own), plus `textures.csv`
    listing each texture's size, type and what uses it.
 2. Copy the ones you want to change into a `textures` folder beside the program (any
-   subfolders) and edit them. Keep the end of the file name: `_<12 hex digits>.png` names the
-   texture, `_f<N>` a frame of an animated one and every frame showing the same picture (a car's 8 frames are mostly two pictures, one per paint scheme; a file without `_f` serves every frame).
+   subfolders) and edit them. Keep the `_<12 hex digits>` part of the file name: it names the
+   texture, and `_f<N>` right after it a frame of an animated one and every frame showing the same picture (a car's 8 frames are mostly two pictures, one per paint scheme; a file without `_f` serves every frame). Anything before or after is free: `MAP1_sky_<hash>_edit.png` works.
 3. OPTIONS > VIDEO > ADVANCED > TEXTURES CUSTOM uses them (the default); TEXTURES ORIGINAL
    turns them off. Turning them on again reads the folder again, so edits show without a
    restart.
