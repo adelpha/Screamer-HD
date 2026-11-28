@@ -105,6 +105,8 @@ public:
     bool has_layers(uint64_t hash, int frame) const;
     // group (0: _notint) and picture of each layer
     std::vector<std::pair<int, RgbaImage>> load_layers(uint64_t hash, int frame) const;
+    // the tint groups (1..kTintGroups) of each frame's layers (frame -1: every frame)
+    std::vector<std::pair<int, int>> layer_groups(uint64_t hash) const;
     // tints.txt
     const TintTable& tints() const { return tints_; }
     // The material's replacement: by its colours, else by its object key (0: none).

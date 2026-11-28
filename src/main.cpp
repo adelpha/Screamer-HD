@@ -1194,6 +1194,27 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         for (size_t i = 0; i < paint->size(); ++i)
             if ((*paint)[i] > 0 && size_t((*paint)[i]) < presets.size()) tints.colour[i] = presets[size_t((*paint)[i])].rgb;
         presenter().set_tints(tints);
+        // the car select's paint lines: the tint groups the textures have for each car and scheme
+        static const void* groups_for = nullptr;
+        static const void* groups_menu = nullptr;
+        if (shared.menu && shared.menu_assets && (groups_for != texture_pack.get() || groups_menu != &*shared.menu)) {
+            groups_for = texture_pack.get();
+            groups_menu = &*shared.menu;
+            auto& groups = shared.menu->paint_groups;
+            groups.fill(0);
+            const scr::Track& scene = shared.menu_assets->scene;
+            if (texture_pack)
+                for (const scr::ObjectTexture& ot : scene.object_textures) {
+                    const std::string& o = ot.object;
+                    if (!ot.key || o.size() != 6 || o.compare(0, 5, "AUTO0") != 0 || o[5] < '0' || o[5] >= char('0' + scr::kTintCars)) continue;
+                    const size_t car = size_t(o[5] - '0');
+                    for (const auto& [frame, group] : texture_pack->layer_groups(ot.key)) {
+                        const uint8_t bit = uint8_t(1u << (group - 1));
+                        if (frame < 4) groups[car * scr::kTintSchemes] |= bit;  // (frame -1: every frame)
+                        if (frame < 0 || frame >= 4) groups[car * scr::kTintSchemes + 1] |= bit;
+                    }
+                }
+        }
     };
     update_textures();
     // the hardware renderer's textures for the track now, not as a stall at its first frame

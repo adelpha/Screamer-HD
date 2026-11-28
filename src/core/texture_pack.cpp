@@ -224,6 +224,16 @@ std::vector<std::pair<int, RgbaImage>> TexturePack::load_layers(uint64_t hash, i
     return out;
 }
 
+std::vector<std::pair<int, int>> TexturePack::layer_groups(uint64_t hash) const {
+    std::vector<std::pair<int, int>> out;
+    const auto it = layers_.find(hash);
+    if (it == layers_.end()) return out;
+    for (const auto& [frame, files] : it->second)
+        for (const auto& [group, file] : files)
+            if (group >= 1) out.emplace_back(frame, group);
+    return out;
+}
+
 std::optional<Rgb8> TintTable::get(int car, int scheme, int group) const {
     if (car < 0 || car >= kTintCars || scheme < 0 || scheme >= kTintSchemes || group < 1 || group > kTintGroups) return std::nullopt;
     return colour[at(car, scheme, group)];
