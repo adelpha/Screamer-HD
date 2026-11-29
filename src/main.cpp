@@ -2203,8 +2203,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     SDL_GetRelativeMouseState(&mx, &my);
                     if (opt.headless || (editing && !edit_look)) mx = my = 0;  // (edit mode: the mouse points)
                     const float turn = 600.0f * dt;  // 2048 units per turn
-                    fc_yaw -= mx * 1.5f;
-                    fc_pitch -= my * 1.5f;
+                    fc_yaw -= mx * 0.5f;
+                    fc_pitch -= my * 0.5f;
                     if (!editing) {  // (edit mode: the arrows nudge)
                         if (keys[SDL_SCANCODE_LEFT]) fc_yaw += turn;
                         if (keys[SDL_SCANCODE_RIGHT]) fc_yaw -= turn;
