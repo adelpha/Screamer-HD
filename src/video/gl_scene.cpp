@@ -432,6 +432,17 @@ struct GlScene::Impl {
         int tint_layer = -1;   // its frames tinted (tint layers: the player's car), after the others
     };
     std::vector<Entry> entries;  // by material index
+    // What a change of palette alone needs (repalette): per material, the palette indices its
+    // texels use, its replacement (TexturePack::find, 0: none), the scale it is stored at, and
+    // which of its frames are the original picture (not a replacement's file).
+    struct Made {
+        std::array<uint64_t, 4> uses{};
+        uint64_t hash = 0;
+        int scale = 1;
+        std::vector<char> stock;
+    };
+    std::vector<Made> mades;
+    bool tints_stale = false;  // the tinted frames' originals have changed (retint)
     // The tinted frames (TexturePack tint layers) of the cars' materials: made again when the
     // colours change, into their layers (Entry::tint_layer + frame).
     struct TintedFrame {
@@ -471,6 +482,7 @@ struct GlScene::Impl {
             if (g.tex) glDeleteTextures(1, &g.tex);
         groups.clear();
         entries.clear();
+        mades.clear();
         tinted.clear();
         tint_stats.clear();
         if (palette_tex) glDeleteTextures(1, &palette_tex);
@@ -543,9 +555,12 @@ struct GlScene::Impl {
         const double n = std::max<double>(1, double(bck.pixels.size()));
         const float tint[3] = {float(tr / n / 255.0), float(tg / n / 255.0), float(tb / n / 255.0)};
         std::vector<uint8_t> px(size_t(cube_w) * size_t(cube_h) * 6 * 4);
-        for (int face = 0; face < 6; ++face) {
-            const Mat3 m = view_matrix(cube_face_camera(0, 0, 0, face, 1.0f));
-            for (int y = 0; y < cube_h; ++y)
+        Mat3 views[6];
+        for (int face = 0; face < 6; ++face) views[face] = view_matrix(cube_face_camera(0, 0, 0, face, 1.0f));
+        parallel(size_t(cube_h) * 6, [&](size_t row) {
+            const int face = int(row) / cube_h, y = int(row) % cube_h;
+            const Mat3& m = views[face];
+            {
                 for (int x = 0; x < cube_w; ++x) {
                     // the texel's direction: camera space, then the transpose to the world
                     const float cx = (0.5f - (x + 0.5f) / float(cube_w)) * 2.0f, cy = (0.5f - (y + 0.5f) / float(cube_h)) * 2.0f, cz = -1.0f;
@@ -581,7 +596,8 @@ struct GlScene::Impl {
                     }
                     o[3] = 255;
                 }
-        }
+            }
+        });
         glBindTexture(GL_TEXTURE_2D_ARRAY, cube_tex);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         gl::TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, cube_w, cube_h, 6, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
@@ -646,11 +662,26 @@ struct GlScene::Impl {
         const Palette& pal_in = other_pal ? *other_pal : t.palette;
         const MaterialLibrary* l = t.materials ? &*t.materials : nullptr;
         if (l == lib && pal_in == palette && t.shade_table == shade_of && palette_tex && !pack_changed) return;
+        if (l && l == lib && t.shade_table == shade_of && palette_tex && !pack_changed && repalette(t, pal_in)) return;
         pack_changed = false;
         free_textures();
         lib = l;
         palette = pal_in;
         shade_of = t.shade_table;
+        make_tables(t);
+        if (!lib) return;
+
+        const uint64_t t0 = SDL_GetTicksNS();
+        const auto& mats = lib->materials();
+        entries.assign(mats.size(), Entry{});
+        mades.assign(mats.size(), Made{});
+        build_textures(t, t0);
+    }
+
+    // The palette itself, and the tables the translucent and darkening materials use in it.
+    void make_tables(const Track& t) {
+        if (palette_tex) glDeleteTextures(1, &palette_tex);
+        if (shade_tex) glDeleteTextures(1, &shade_tex);
         std::array<uint8_t, 256 * 4> pal{};
         for (size_t i = 0; i < 256; ++i) {
             pal[i * 4 + 0] = palette[i].r;
@@ -679,11 +710,143 @@ struct GlScene::Impl {
         }
         shade_tex = make_texture_2d(GL_RGBA32F, 64, 2, GL_RGBA, GL_FLOAT, shade.data());
         fit_table(palette, t.darken.data(), weight.data(), darken_mul, darken_add);
-        if (!lib) return;
+    }
 
+    // Frame f of the material as it is stored without a replacement, s times its size.
+    RgbaImage stock_frame(const Material& m, int f, int s) const {
+        RgbaImage img = material_rgba(*lib, m, f, palette);
+        if ((m.type >> 1) == 7)  // (translucent: the palette index in alpha)
+            for (int v = 0; v < m.height; ++v)
+                for (int u = 0; u < m.width; ++u) img.pixels[(size_t(v) * size_t(m.width) + size_t(u)) * 4 + 3] = lib->texel(m, u, v, f);
+        if (s > 1) img = resample(img, m.width * s, m.height * s);
+        return img;
+    }
+
+    // The same textures in another palette (the menus' pages differ in a few colours): only the
+    // layers that use a colour that changed are made again. False: something else changes with
+    // it (another replacement), everything has to be.
+    bool repalette(const Track& t, const Palette& to) {
         const uint64_t t0 = SDL_GetTicksNS();
         const auto& mats = lib->materials();
-        entries.assign(mats.size(), Entry{});
+        if (mades.size() != mats.size()) return false;
+        std::array<uint64_t, 4> changed{};
+        for (size_t i = 0; i < 256; ++i)
+            if (!(palette[i] == to[i])) changed[i >> 6] |= uint64_t(1) << (i & 63);
+        std::vector<char> hit(mats.size(), 0);
+        std::atomic<bool> same{true};
+        parallel(mats.size(), [&](size_t mi) {
+            for (size_t k = 0; k < 4; ++k) hit[mi] |= (mades[mi].uses[k] & changed[k]) ? 1 : 0;
+            if (!hit[mi] || !pack || pack->empty() || !texture_replaceable(mats[mi])) return;
+            if (pack->find(texture_hash(*lib, mats[mi], to), mi < t.object_textures.size() ? t.object_textures[mi].key : 0) != mades[mi].hash) same = false;
+        });
+        if (!same) return false;
+        palette = to;
+        make_tables(t);
+        struct Job {
+            size_t mi;
+            int frame;
+        };
+        std::vector<Job> jobs;
+        for (size_t mi = 0; mi < mats.size(); ++mi)
+            if (hit[mi] && entries[mi].group >= 0)
+                for (int f = 0; f < entries[mi].frames; ++f)
+                    if (size_t(f) < mades[mi].stock.size() && mades[mi].stock[size_t(f)]) jobs.push_back({mi, f});
+        std::vector<LayerImage> made(jobs.size());
+        parallel(jobs.size(), [&](size_t i) {
+            const Material& m = mats[jobs[i].mi];
+            const Entry& e = entries[jobs[i].mi];
+            RgbaImage img = stock_frame(m, jobs[i].frame, mades[jobs[i].mi].scale);
+            if (texture_has_holes(m)) dilate(img.pixels.data(), img.width, img.height);
+            made[i] = layer_image(e.group, e.layer + jobs[i].frame, img);
+        });
+        upload_layers(made);
+        // the tinted frames over their originals (made again by retint())
+        bool any = false;
+        for (TintedFrame& tf : tinted) {
+            if (!hit[tf.mi]) continue;
+            tf.stock = stock_frame(mats[tf.mi], tf.frame, mades[tf.mi].scale);
+            any = true;
+        }
+        if (any) {
+            tint_stats.clear();
+            for (const TintedFrame& tf : tinted) add_tint_stats(tf);
+            tints_stale = true;
+        }
+        SDL_Log("hardware renderer: another palette, %zu layers again (%.1f ms)", jobs.size(), double(SDL_GetTicksNS() - t0) / 1e6);
+        return true;
+    }
+
+    // A layer of a group as it is uploaded: the picture repeated across it, and its mipmaps (made
+    // here for the layers that changed; GenerateMipmap goes over every layer of the array, and
+    // that takes the graphics card about a tenth of a second for the menus').
+    struct LayerImage {
+        int group = 0, layer = 0;
+        std::vector<std::vector<uint8_t>> levels;
+    };
+    LayerImage layer_image(int group, int layer, const RgbaImage& img) const {
+        const Group& g = groups[size_t(group)];
+        LayerImage out;
+        out.group = group;
+        out.layer = layer;
+        out.levels.emplace_back(size_t(g.w) * size_t(g.h) * 4);
+        tile(out.levels[0].data(), g, img.pixels.data(), img.width, img.height);
+        for (int lw = g.w, lh = g.h; lw > 1 || lh > 1;) {
+            const int nw = std::max(1, lw / 2), nh = std::max(1, lh / 2);
+            const std::vector<uint8_t>& from = out.levels.back();
+            std::vector<uint8_t> to(size_t(nw) * size_t(nh) * 4);
+            for (int y = 0; y < nh; ++y)
+                for (int x = 0; x < nw; ++x) {
+                    const int x0 = std::min(lw - 1, x * 2), x1 = std::min(lw - 1, x * 2 + 1);
+                    const int y0 = std::min(lh - 1, y * 2), y1 = std::min(lh - 1, y * 2 + 1);
+                    for (int c = 0; c < 4; ++c) {
+                        const auto at = [&](int px, int py) { return int(from[(size_t(py) * size_t(lw) + size_t(px)) * 4 + size_t(c)]); };
+                        to[(size_t(y) * size_t(nw) + size_t(x)) * 4 + size_t(c)] = uint8_t((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + (c == 3 ? 0 : 2)) / 4);  // (a half-covered texel stays a hole, as GenerateMipmap has it)
+                    }
+                }
+            out.levels.push_back(std::move(to));
+            lw = nw;
+            lh = nh;
+        }
+        return out;
+    }
+    // (neighbouring layers in one call)
+    void upload_layers(std::vector<LayerImage>& images) {
+        std::sort(images.begin(), images.end(), [](const LayerImage& a, const LayerImage& b) { return a.group != b.group ? a.group < b.group : a.layer < b.layer; });
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        std::vector<uint8_t> run;
+        for (size_t i = 0; i < images.size();) {
+            size_t e = i + 1;
+            while (e < images.size() && images[e].group == images[i].group && images[e].layer == images[e - 1].layer + 1) ++e;
+            const Group& g = groups[size_t(images[i].group)];
+            glBindTexture(GL_TEXTURE_2D_ARRAY, g.tex);
+            for (size_t l = 0; l < images[i].levels.size(); ++l) {
+                run.clear();
+                for (size_t k = i; k < e; ++k) run.insert(run.end(), images[k].levels[l].begin(), images[k].levels[l].end());
+                gl::TexSubImage3D(GL_TEXTURE_2D_ARRAY, GLint(l), 0, 0, images[i].layer, std::max(1, g.w >> l), std::max(1, g.h >> l), GLsizei(e - i),
+                                  GL_RGBA, GL_UNSIGNED_BYTE, run.data());
+            }
+            i = e;
+        }
+    }
+
+    // A tinted frame's layers into its groups' average grey and original colour.
+    void add_tint_stats(const TintedFrame& tf) {
+        for (const auto& [group, img] : tf.layers) {
+            if (group < 1) continue;
+            TintStat& st = tint_stats[TintTable::at(tf.car, tf.scheme, group)];
+            for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < tf.stock.pixels.size(); i += 4) {
+                if (img.pixels[i + 3] < 128) continue;
+                st.grey += (img.pixels[i] + img.pixels[i + 1] + img.pixels[i + 2]) / 3.0;
+                st.r += tf.stock.pixels[i];
+                st.g += tf.stock.pixels[i + 1];
+                st.b += tf.stock.pixels[i + 2];
+                st.n += 1;
+            }
+        }
+    }
+
+    void build_textures(const Track& t, uint64_t t0) {
+        const auto& mats = lib->materials();
         // Each material goes into a layer of the smallest power-of-two size that holds it,
         // repeated across the layer (so that a mipmap's texels at the material's edge average
         // with its other side, as wrapping wants); the shader wraps u and v to the material.
@@ -704,6 +867,7 @@ struct GlScene::Impl {
                 const Material& m = mats[mi];
                 if (!texture_replaceable(m)) return;
                 const uint64_t h = pack->find(texture_hash(*lib, m, palette), mi < t.object_textures.size() ? t.object_textures[mi].key : 0);
+                mades[mi].hash = h;
                 if (!h) return;
                 const int frames = texture_frames(m);
                 const bool car = car_of(mi) >= 0;
@@ -738,8 +902,10 @@ struct GlScene::Impl {
                 }
                 if (!any && !any_layers) return;
                 const bool holes = texture_has_holes(m);
+                mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
                     RgbaImage& img = imgs[size_t(f)];
+                    if (!img.pixels.empty()) mades[mi].stock[size_t(f)] = 0;
                     if (img.pixels.empty()) img = resample(material_rgba(*lib, m, f, palette), m.width * s, m.height * s);  // (nearest: whole multiples)
                     else img = resample(img, m.width * s, m.height * s);
                     if (!holes)
@@ -764,22 +930,9 @@ struct GlScene::Impl {
                 tf.frame = f;
                 tf.car = car_of(mi);
                 tf.scheme = frames == 8 && f >= 4 ? 1 : 0;
-                tf.stock = resample(material_rgba(*lib, m, f, palette), m.width * s, m.height * s);
-                if (!texture_has_holes(m))
-                    for (size_t i = 3; i < tf.stock.pixels.size(); i += 4) tf.stock.pixels[i] = 255;
-                for (const auto& [group, img] : lay) {
-                    if (group < 1) continue;
-                    TintStat& st = tint_stats[TintTable::at(tf.car, tf.scheme, group)];
-                    for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < tf.stock.pixels.size(); i += 4) {
-                        if (img.pixels[i + 3] < 128) continue;
-                        st.grey += (img.pixels[i] + img.pixels[i + 1] + img.pixels[i + 2]) / 3.0;
-                        st.r += tf.stock.pixels[i];
-                        st.g += tf.stock.pixels[i + 1];
-                        st.b += tf.stock.pixels[i + 2];
-                        st.n += 1;
-                    }
-                }
+                tf.stock = stock_frame(m, f, s);
                 tf.layers = std::move(lay);
+                add_tint_stats(tf);
                 tinted.push_back(std::move(tf));
             }
         }
@@ -853,6 +1006,15 @@ struct GlScene::Impl {
             const size_t layer_bytes = size_t(g.w) * size_t(g.h) * 4;
             const int mw = m.width * scale[mi], mh = m.height * scale[mi];
             std::vector<uint8_t> one(size_t(mw) * size_t(mh) * 4);
+            Made& md = mades[mi];
+            md.scale = scale[mi];
+            if (md.stock.empty()) md.stock.assign(size_t(e.frames), 1);
+            for (int f = 0; f < e.frames; ++f)
+                for (int v = 0; v < m.height; ++v)
+                    for (int u = 0; u < m.width; ++u) {
+                        const uint8_t idx = lib->texel(m, u, v, f);
+                        md.uses[idx >> 6] |= uint64_t(1) << (idx & 63);
+                    }
             for (int f = 0; f < e.frames; ++f) {
                 if (!repl[mi].empty()) {
                     one = repl[mi][size_t(f)].pixels;
@@ -881,6 +1043,7 @@ struct GlScene::Impl {
             tile(pixels[size_t(e.group)].data() + size_t(e.tint_layer + tf.frame) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
         });
         tints_made = tints;
+        tints_stale = false;
         const uint64_t t1 = SDL_GetTicksNS();
         for (size_t gi = 0; gi < groups.size(); ++gi) {
             Group& g = groups[gi];
@@ -952,29 +1115,16 @@ struct GlScene::Impl {
 
     // The tinted frames again in the colours now wanted (the menu's paint, live).
     void retint() {
-        if (tints == tints_made || tinted.empty()) return;
+        if ((tints == tints_made && !tints_stale) || tinted.empty()) return;
         tints_made = tints;
-        std::vector<std::vector<uint8_t>> made(tinted.size());
+        tints_stale = false;
+        std::vector<LayerImage> made(tinted.size());
         parallel(tinted.size(), [&](size_t i) {
             const TintedFrame& tf = tinted[i];
-            const Group& g = groups[size_t(entries[tf.mi].group)];
-            const RgbaImage img = compose(tf);
-            made[i].resize(size_t(g.w) * size_t(g.h) * 4);
-            tile(made[i].data(), g, img.pixels.data(), img.width, img.height);
+            const Entry& e = entries[tf.mi];
+            made[i] = layer_image(e.group, e.tint_layer + tf.frame, compose(tf));
         });
-        std::set<int> touched;
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        for (size_t i = 0; i < tinted.size(); ++i) {
-            const Entry& e = entries[tinted[i].mi];
-            const Group& g = groups[size_t(e.group)];
-            glBindTexture(GL_TEXTURE_2D_ARRAY, g.tex);
-            gl::TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, e.tint_layer + tinted[i].frame, g.w, g.h, 1, GL_RGBA, GL_UNSIGNED_BYTE, made[i].data());
-            touched.insert(e.group);
-        }
-        for (int gi : touched) {
-            glBindTexture(GL_TEXTURE_2D_ARRAY, groups[size_t(gi)].tex);
-            gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
-        }
+        upload_layers(made);
     }
 
     // fn(0 .. n - 1) on all CPU threads
