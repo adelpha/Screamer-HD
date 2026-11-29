@@ -20,6 +20,7 @@
 #include "core/opponent.h"
 #include "core/fm_synth.h"
 #include "core/framebuffer.h"
+#include "core/depth_patch.h"
 #include "core/gamedata.h"
 #include "core/hud.h"
 #include "core/menu.h"
@@ -107,6 +108,7 @@ struct Options {
     bool car_cards = true;          // --car-cards off: Renderer::set_car_cards
     bool textures = true;           // --textures: replacement textures (core/texture_pack.h; hardware renderer)
     int reflections = 2;            // --reflections off|low|high: the cars' reflections cube (hardware renderer)
+    bool pure_depth = false;        // --depth pure: depth alone decides what covers what (tracks with a depth patch)
     std::string dump_cube;          // --dump-cube PREFIX: the reflections cube's faces at the last frame (PNG)
     std::string textures_dir;       // --textures DIR; empty: "textures" beside the program
     std::string aspect = "4:3";     // 4:3 | stretch | square | wide
@@ -227,6 +229,7 @@ void print_usage() {
         "  --msaa 0|2|4|8       multisampling, with alpha to coverage (hardware renderer)\n"
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
         "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
+        "  --depth original|pure  pure: depth alone decides what covers what, on tracks patched for it\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
@@ -408,6 +411,7 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.reflections = v == "high" ? 2 : v == "low" ? 1 : 0;
             o.quality.reflections = o.reflections;
         }
+        else if (a == "--depth") o.pure_depth = std::string(next("--depth")) == "pure";
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
         else if (a == "--textures") {
@@ -556,6 +560,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.textures = o.textures;
     v.reflections = o.reflections;
     v.specular = o.quality.specular;
+    v.pure_depth = o.pure_depth;
     return v;
 }
 
@@ -588,6 +593,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--textures")) o.textures = v.textures;
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
     if (take("--specular")) o.quality.specular = v.specular;
+    if (take("--depth")) o.pure_depth = v.pure_depth;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
 }
@@ -868,6 +874,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             return 1;
         }
         SDL_Log("track %s: %zu objects, %zu placements", opt.track.c_str(), track->objects.size(), track->placements.size());
+        if (const std::string text = scr::builtin_depth_patch(opt.track + opt.detail); !text.empty()) {
+            scr::DepthPatch patch;
+            if (patch.parse(text)) scr::apply_depth_patch(*track, patch);
+        }
         // The corners moved by hand in photo mode's edit mode (core/track_edit.h): drawing only.
         weld_base = track->welds;
         track_edits.track = opt.track + opt.detail;
@@ -1264,6 +1274,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     renderer3d.set_sky_tilt(opt.sky_tilt);
     renderer3d.set_face_lists(opt.face_lists);
     renderer3d.set_folded_faces(opt.folded_faces);
+    renderer3d.set_pure_depth(opt.pure_depth && track && !track->depth_objects.empty());
     renderer3d.set_car_slack(opt.car_slack);
     renderer3d.set_car_cards(opt.car_cards);
 
@@ -1775,6 +1786,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     (ev.key.key == SDLK_F8 || (freecam && ev.key.key == SDLK_ESCAPE))) {
                     set_freecam(!freecam);
                     break;
+                }
+                if (freecam && !editing && ev.key.key == SDLK_G && !ev.key.repeat && track && !track->depth_objects.empty()) {
+                    // photo mode: the track drawn the original's way or by depth alone
+                    opt.pure_depth = !opt.pure_depth;
+                    renderer3d.set_pure_depth(opt.pure_depth);
                 }
                 if (freecam && !editing && ev.key.key == SDLK_N && !ev.key.repeat) {
                     // photo mode: the sun where the camera looks (see suns)
@@ -2853,6 +2869,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     now.textures = mv.textures;
                     now.reflections = mv.reflections;
                     now.specular = mv.specular;
+                    now.pure_depth = mv.pure_depth;
                     const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                     now.widescreen = mv.widescreen;
                     now.view_distance = mv.view_distance;

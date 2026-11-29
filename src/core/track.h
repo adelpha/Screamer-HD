@@ -118,6 +118,10 @@ struct Track {
     // Per placement (or empty): the corners of road pieces moved to meet the neighbouring
     // piece's (weld_road_joints). For drawing only; the game's own sums use the file's vertices.
     std::vector<std::vector<VertexShift>> welds;
+    // (ours) The models drawn instead by depth alone (core/depth_patch.h), and per placement which
+    // of them (-1 or empty: its own object).
+    std::vector<Model> depth_objects;
+    std::vector<int> depth_object;
     std::optional<PcxImage> background;
     Palette palette{};
     std::vector<uint8_t> shade_table;          // MAPn.SMG, 64 x 256 (empty if missing)

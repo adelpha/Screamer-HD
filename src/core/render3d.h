@@ -219,6 +219,9 @@ public:
     void set_textures(bool on) { textures_ = on; }
     // The original's distant versions of objects (off: always the full detail).
     void set_lod(bool on) { lod_ = on; }
+    // (ours) Depth alone decides what covers what on the track (with Track::depth_objects); off:
+    // the pieces the original draws early count as further away.
+    void set_pure_depth(bool on) { pure_depth_ = on; }
     // Squeezed textures drawn from their smaller versions (Track::mips; ours). sharpness: a
     // version is used once a pixel covers 1 / sharpness of its texels (1: only when a whole
     // texel would be skipped; 2: as soon as texels are smaller than pixels).
@@ -395,6 +398,7 @@ private:
     detail::FillRowsFn fill_rows_ = nullptr;  // null: not chosen yet (Auto)
     bool textures_ = true;
     bool lod_ = false;
+    bool pure_depth_ = false;
     bool mipmaps_ = false;
     bool clamp_edges_ = true;
     bool seal_all_edges_ = false;

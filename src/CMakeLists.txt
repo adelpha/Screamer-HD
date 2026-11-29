@@ -13,6 +13,7 @@ add_library(screamer_core STATIC
   core/archive.cpp
   core/car.cpp
   core/controls.cpp
+  core/depth_patch.cpp
   core/dtr.cpp
   core/framebuffer.cpp
   core/hud.cpp
@@ -48,6 +49,21 @@ if(MSVC)
 else()
   set_source_files_properties(core/render3d_fill_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
 endif()
+# The tracks' depth patches, built in (core/depth_patch.cpp).
+file(GLOB DEPTH_PATCHES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/depth/*.txt)
+set(DEPTH_INC "")
+set(DEPTH_LIST "")
+foreach(f IN LISTS DEPTH_PATCHES)
+  get_filename_component(n ${f} NAME_WE)
+  file(READ ${f} HEX_BYTES HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," HEX_BYTES "${HEX_BYTES}")
+  string(APPEND DEPTH_INC "const unsigned char k${n}[] = {${HEX_BYTES}};\n")
+  string(APPEND DEPTH_LIST "{\"${n}\", k${n}, sizeof k${n}}, ")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${f})
+endforeach()
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/depth_patches.inc
+  CONTENT "@DEPTH_INC@struct BuiltinPatch { const char* name; const unsigned char* bytes; size_t size; };\nconst BuiltinPatch kPatches[] = {@DEPTH_LIST@{\"\", nullptr, 0}};\n" @ONLY)
+target_include_directories(screamer_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_include_directories(screamer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(screamer_core PUBLIC SDL3::SDL3 nuked_opl3)
 target_link_libraries(screamer_core PRIVATE audio_decoders)
