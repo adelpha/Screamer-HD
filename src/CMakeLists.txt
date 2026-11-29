@@ -13,7 +13,6 @@ add_library(screamer_core STATIC
   core/archive.cpp
   core/car.cpp
   core/controls.cpp
-  core/depth_patch.cpp
   core/dtr.cpp
   core/framebuffer.cpp
   core/hud.cpp
@@ -49,7 +48,7 @@ if(MSVC)
 else()
   set_source_files_properties(core/render3d_fill_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
 endif()
-# The tracks' depth patches, built in (core/depth_patch.cpp).
+# The tracks' geometry edits for drawing by depth alone, built in (builtin_pure_edits).
 file(GLOB DEPTH_PATCHES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/depth/*.txt)
 set(DEPTH_INC "")
 set(DEPTH_LIST "")

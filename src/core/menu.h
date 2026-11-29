@@ -109,7 +109,7 @@ struct VideoSettings {
     bool textures = true;        // replacement textures (core/texture_pack.h), where there are any
     int reflections = 2;         // the cars' reflections (hardware renderer): off, low, high
     bool specular = true;        // the sun's highlights on them
-    bool pure_depth = false;     // depth alone decides what covers what on the tracks patched for it (core/depth_patch.h)
+    bool pure_depth = false;     // depth alone decides what covers what on the tracks
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's

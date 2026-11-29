@@ -247,7 +247,7 @@ void Renderer::draw_placement_range(Geo& g, size_t i0, size_t i1) {
         if (!pure_depth_ && m.draw_class >= 1 && m.draw_class <= 4) pose.depth_bias = std::min(pose.depth_bias, -kClassBias[m.draw_class]);
         // (road pieces; some stretches of road are listed with the scenery)
         pose.seal_edges = p.slot == 0 || (m.has_strips && !seal_all_edges_);
-        if (instead < 0 && weld_joints_ && i < track_->welds.size() && !track_->welds[i].empty()) pose.shifts = &track_->welds[i];
+        if ((weld_joints_ || instead >= 0) && i < track_->welds.size() && !track_->welds[i].empty()) pose.shifts = &track_->welds[i];
         g.source.placement = int32_t(i);
         draw_model_into(g, m, pose, nullptr);
         g.source.placement = -1;

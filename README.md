@@ -201,6 +201,14 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | --- | --- |
 | Click / Shift+click | Pick a corner / add one to the picked (click it again to take it out) |
 | Ctrl+click | Pick an edge (both its corners); Ctrl+Shift+click adds one |
+| F / Shift+F | Pick the face under the mouse (all its corners) / add one |
+| K | Pick all of the piece something is picked of |
+| Drag | Move what is picked across the screen (Shift: up and down; Ctrl: along the ground) |
+| B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
+| V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
+| H | Hide the picked faces (DEPTH PURE only) |
+| P | Swap DEPTH ORIGINAL and PURE, which have edits of their own |
+| X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |
 | M | Two corners (or two edges, end to end) meet half way; more than two: all meet in their middle |
 | J | The second corner (or edge) is moved onto the first |
 | Arrows, Page Up / Down | Nudge the picked corners 1 unit (Shift: 8, Ctrl: a quarter) away from you, sideways, up or down |
@@ -210,7 +218,8 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | Esc | Drop the picked corners (with none picked: leave photo mode) |
 | Tab | Leave the edit mode |
 
-Every change is saved at once to `TRACKS\MAPnH.TXT` next to your saves
+Every change is saved at once to `TRACKS\MAPnH.TXT` (with DEPTH PURE: `MAPnH_PURE.TXT`, which is
+only used with it, on top of the other) next to your saves
 (`%APPDATA%\ScreamerHD`; one file per track and detail level) and used every time the track is
 drawn. The game's files are not changed, and the edits only change the picture: the car drives on
 the track's own surface whatever you move, so races stay exactly as in the original. Delete the

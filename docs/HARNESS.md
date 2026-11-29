@@ -235,7 +235,8 @@ and pictures of the worst views: tricks, depth / the original's order, the pixel
 green wrong, yellow unclear, blue: only the original's order differs). `--rank-order` picks the
 views by the last kind. Translucent polygons, cars and moving objects are left out.
 
-`--pure` / `--patch FILE` compare what `--depth pure` draws instead of plain depth, and `--fix FILE` works out a track's depth
-patch (`core/depth_patch.h`): ground sheets dented below the feet of what stands on them, cliff walls cut off under
-their road. The patches built in are `src/core/depth/*.txt` (`depthcheck MAP2 --step 4500 --rounds 3 --fix src\core\depth\MAP2H.txt`);
-`--depth pure`, ADVANCED > DEPTH or G in photo mode use them.
+`--pure` / `--patch FILE` compare what `--depth pure` draws (with the pure edits in FILE, `core/track_edit.h`) instead of
+plain depth; `--fix FILE` writes edits that end a track's cliff walls under their road. The pure edits built in are
+`src/core/depth/*.txt`, used while there is no `TRACKS\<track>_PURE.TXT` (`--pure-edits-file F`: that file instead).
+`--depth pure`, ADVANCED > DEPTH or G in photo mode draw by depth alone; `--hold wire` / `wireonly` with `--camera` is
+photo mode's wireframe at frame 150.

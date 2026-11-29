@@ -191,3 +191,89 @@ TEST_CASE("track edits: corners are picked where the renderer draws them") {
     // behind the eye: not on screen
     CHECK(!scr::project_point(cam, fb, 0.0f, 300.0f, 3100.0f, sx, sy, iz));
 }
+
+TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours following") {
+    // one piece of two squares side by side, used twice
+    scr::Track t;
+    scr::Model m;
+    scr::Part part;
+    part.vertices = {{0, 0, 0}, {1000, 0, 0}, {1000, 0, 1000}, {0, 0, 1000}, {2000, 0, 0}, {2000, 0, 1000}};
+    part.uvs = {{0, 0}, {100, 0}, {100, 100}, {0, 100}, {200, 0}, {200, 100}};
+    scr::Face f;
+    f.count = 4;
+    f.vtx = {0, 1, 2, 3, 0, 0};
+    f.normal = {0, -16384, 0};
+    scr::Face g = f;
+    g.vtx = {1, 4, 5, 2, 0, 0};
+    part.faces = {f, g};
+    m.parts.push_back(part);
+    scr::compute_bounds(m);
+    t.objects.push_back(m);
+    scr::Placement a, b;
+    b.z = 5000;
+    t.placements = {a, b};
+    t.welds.assign(2, {});
+    const auto base = t.welds;
+    {
+        scr::TrackEditor e(t, base, {});
+        e.select_face({0, 0, 0}, false);
+        CHECK(!e.split_faces());  // only the pure edits cut faces up
+    }
+    scr::TrackEditor e(t, base, {}, true);
+    e.select_face({0, 0, 0}, false);
+    REQUIRE(e.selection().size() == 1);
+    CHECK(e.selection()[0].size() == 4);
+    REQUIRE(e.split_faces());
+    CHECK(e.selected_faces().size() == 4);
+    REQUIRE(t.depth_object.size() == 2);
+    CHECK(t.depth_object[0] == 0);
+    CHECK(t.depth_object[1] == -1);  // the other placement keeps the object
+    const scr::Part& p = scr::drawn_model(t, 0).parts[0];
+    CHECK(p.faces.size() == 5);
+    CHECK(p.faces[1].count == 5);  // the neighbour has the new corner of their edge
+    CHECK(t.objects[0].parts[0].faces.size() == 2);  // the game's own is as it was
+    // both faces' vertices at that corner move together
+    const int mid = corner(e, 0, 1000, 500);
+    REQUIRE(mid >= 0);
+    CHECK(e.corners()[size_t(mid)].vertices.size() == 2);
+    e.select({mid}, false);
+    REQUIRE(e.nudge(0, -50, 0));
+    CHECK(t.welds[0].size() == 2);
+    CHECK(scr::drawn_model(t, 0).parts[0].faces[1].folded);
+    // a split of a moved edge starts on it
+    e.select_face({0, 0, 1}, false);
+    CHECK(e.selection()[0].size() == 5);
+    REQUIRE(e.split_faces());
+    REQUIRE(corner(e, 0, 1000, 500) >= 0);
+    CHECK(e.position(corner(e, 0, 1000, 500))[1] == -50.0f);
+    // dragging is one step
+    const int c = corner(e, 0, 500, 500);
+    REQUIRE(c >= 0);
+    e.select({c}, false);
+    e.begin_drag();
+    e.drag(0, 10, 0);
+    e.drag(0, 20, 0);
+    e.end_drag();
+    CHECK(e.position(corner(e, 0, 500, 500))[1] == 20.0f);
+    // the file reads back the same
+    scr::TrackEdits back;
+    REQUIRE(back.parse([&] {
+        scr::TrackEdits w = e.edits();
+        w.track = "X";
+        return w.serialize();
+    }()));
+    CHECK(back.ops == e.edits().ops);
+    CHECK(back.corners == e.edits().corners);
+    REQUIRE(e.undo());
+    CHECK(e.position(corner(e, 0, 500, 500))[1] == 0.0f);
+    REQUIRE(e.undo());
+    REQUIRE(e.undo());
+    REQUIRE(e.undo());
+    CHECK(t.depth_objects.empty());
+    REQUIRE(e.redo());
+    CHECK(scr::drawn_model(t, 0).parts[0].faces.size() == 5);
+    // hidden
+    e.select_face({0, 0, 2}, false);
+    REQUIRE(e.hide_faces());
+    CHECK(scr::drawn_model(t, 0).parts[0].faces[2].count == 0);
+}
