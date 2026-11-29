@@ -331,6 +331,10 @@ shows a studio instead (a `studio.png` in the textures folder replaces it: all r
 in photo mode (F8) **N** puts it where the camera looks (so it can be matched to the shadows
 painted on the buildings); it is kept per track in SUNS.TXT beside CHOICE.DAT.
 
+A car's texture may come with a gloss map, a greyscale picture named like it with `_gloss` after the
+frame (`MV_mauto_21_paint1_<hash>_f0_gloss.png`): white reflects the most, mid grey about what
+paint does without one, black not at all. It replaces nothing by itself.
+
 #### Paint: tintable cars
 
 A car texture can also come as layers, so that the player's car can be repainted:

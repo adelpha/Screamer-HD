@@ -48,7 +48,7 @@ struct Vertex {
 };
 static_assert(sizeof(Vertex) == 92);
 
-enum Flags : int16_t { kClampUv = 1, kSealBehind = 2, kTexels = 4, kTrueDepth = 8, kReflectShift = 5 };  // (bits 5-6: Fill::reflect)
+enum Flags : int16_t { kClampUv = 1, kSealBehind = 2, kTexels = 4, kTrueDepth = 8, kReflectShift = 5, kGloss = 128 };  // (bits 5-6: Fill::reflect)
 
 constexpr const char* kSceneVs = R"(#version 330 core
 layout(location = 0) in vec2 a_pos;
@@ -198,7 +198,9 @@ vec4 fetch_group(int g, ivec3 c) {
 
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
 // cube) and the sun's highlight, by the angle it is seen at (Fresnel).
-vec3 car_surface(vec3 col, int rc, float iz) {
+// gloss: how much of it the texture's gloss map lets through (white the most there is, black
+// nothing), or -1 without one.
+vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     if (u_refl == 0 || rc == 0) return col;
     float d = 1.0 / iz;
     vec3 p = vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, -d);
@@ -225,14 +227,17 @@ vec3 car_surface(vec3 col, int rc, float iz) {
     vec3 env = textureLod(u_cube, vec3(uv, float(face)), rc == 2 ? 0.0 : rc == 1 ? 1.0 : 2.0).rgb;
     if (rc == 2) col = vec3(0.035, 0.04, 0.045);  // (dark glass: its texture is the original's painted reflection)
     float amount = rc == 1 ? u_refl_amount.x : rc == 2 ? u_refl_amount.y : u_refl_amount.z;
+    // (squared: mid grey is about the paint's own amount, white the glass's)
+    if (gloss >= 0.0) amount = u_refl_amount.y * gloss * gloss;
+    float shine = gloss >= 0.0 ? clamp(gloss * 2.0, 0.0, 1.0) : 1.0;  // (the glancing angle's and the sun's share)
     float facing = clamp(dot(-v, n), 0.0, 1.0);
     // (Schlick: amount head on, more at a glancing angle; paint and wheels held back there, so
     // that a car seen from behind keeps its colour)
     float graze = pow(1.0 - facing, 5.0);
-    float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : 0.55);
+    float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : 0.55) * shine;
     vec3 outc = mix(col, env, clamp(fresnel, 0.0, 1.0));
     if (u_spec > 0.0) {
-        float s = pow(max(dot(r, u_sun), 0.0), rc == 2 ? 256.0 : 64.0) * u_spec * (rc == 3 ? 0.2 : 1.0);
+        float s = pow(max(dot(r, u_sun), 0.0), rc == 2 ? 256.0 : 64.0) * u_spec * shine * (rc == 3 ? 0.2 : 1.0);
         outc += vec3(1.0, 0.97, 0.9) * s;
     }
     return outc;
@@ -285,7 +290,7 @@ void main() {
     }
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, rc, iz), fog_rgb, fog), 1.0);
+        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, rc, iz, -1.0), fog_rgb, fog), 1.0);
         return;
     }
     // wrapped to the material (or kept on it), in the layer it repeats across (filtered: kept
@@ -310,7 +315,8 @@ void main() {
             discard;
         }
     }
-    o_add = vec4(mix(car_surface(c.rgb, rc, iz), fog_rgb, fog), alpha);
+    float gloss = (flags & 128) != 0 ? sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r : -1.0;  // (its layer, where a flat polygon has its colour)
+    o_add = vec4(mix(car_surface(c.rgb, rc, iz, gloss), fog_rgb, fog), alpha);
 }
 )";
 
@@ -435,6 +441,7 @@ struct GlScene::Impl {
         int group = -1, layer = 0, frames = 1;
         float lw = 1, lh = 1;  // the layer's size in the material's texels (a replacement may have more)
         int tint_layer = -1;   // its frames tinted (tint layers: the player's car), after the others
+        int gloss_layer = -1;  // its frames' gloss maps (TexturePack::load_gloss), after those
     };
     std::vector<Entry> entries;  // by material index
     // What a change of palette alone needs (repalette): per material, the palette indices its
@@ -445,6 +452,7 @@ struct GlScene::Impl {
         uint64_t hash = 0;
         int scale = 1;
         std::vector<char> stock;
+        std::vector<char> gloss;  // which of its frames have a gloss map
     };
     std::vector<Made> mades;
     bool tints_stale = false;  // the tinted frames' originals have changed (retint)
@@ -862,6 +870,7 @@ struct GlScene::Impl {
             return o.size() == 6 && o.compare(0, 5, "AUTO0") == 0 && o[5] >= '0' && o[5] < char('0' + kTintCars) ? o[5] - '0' : -1;
         };
         std::vector<std::vector<std::vector<std::pair<int, RgbaImage>>>> layers(mats.size());
+        std::vector<std::vector<RgbaImage>> gloss(mats.size());  // (empty images: frames without one)
         if (pack && !pack->empty()) {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
@@ -874,8 +883,22 @@ struct GlScene::Impl {
                 std::vector<RgbaImage> imgs(static_cast<size_t>(frames));
                 std::vector<std::vector<std::pair<int, RgbaImage>>> lay(static_cast<size_t>(frames));
                 int s = 1;
-                bool any = false, any_layers = false;
+                bool any = false, any_layers = false, any_gloss = false;
+                std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames));
                 for (int f = 0; f < frames; ++f) {
+                    // its gloss map: its own, one of another frame showing the same picture, or (a
+                    // car) its paint scheme's first frame's
+                    if (car) {
+                        int q = f;
+                        for (int k = 0; k < frames && !pack->has_gloss(h, q); ++k)
+                            if (m.frame_pixels[size_t(k)] == m.frame_pixels[size_t(f)] && pack->has_gloss(h, k)) q = k;
+                        if (!pack->has_gloss(h, q)) q = frames == 8 && f >= 4 ? 4 : 0;
+                        if (auto img = pack->load_gloss(h, q); img && img->width > 0 && img->height > 0) {
+                            s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
+                            gl_imgs[size_t(f)] = std::move(*img);
+                            any_gloss = true;
+                        }
+                    }
                     // (a frame without its own file: that of another frame showing the same picture)
                     int g = f;
                     for (int k = 0; k < frames && !pack->has_frame(h, g); ++k)
@@ -900,7 +923,7 @@ struct GlScene::Impl {
                     imgs[size_t(f)] = std::move(*img);
                     any = true;
                 }
-                if (!any && !any_layers) return;
+                if (!any && !any_layers && !any_gloss) return;
                 const bool holes = texture_has_holes(m);
                 mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
@@ -911,6 +934,11 @@ struct GlScene::Impl {
                     if (!holes)
                         for (size_t i = 3; i < img.pixels.size(); i += 4) img.pixels[i] = 255;
                     for (auto& l : lay[size_t(f)]) l.second = resample(l.second, m.width * s, m.height * s);
+                }
+                if (any_gloss) {
+                    for (RgbaImage& img : gl_imgs)
+                        if (!img.pixels.empty()) img = resample(img, m.width * s, m.height * s);
+                    gloss[mi] = std::move(gl_imgs);
                 }
                 repl[mi] = std::move(imgs);
                 if (any_layers) layers[mi] = std::move(lay);
@@ -992,6 +1020,10 @@ struct GlScene::Impl {
                 entries[mi].tint_layer = g.layers;
                 g.layers += frames;
             }
+            if (!gloss[mi].empty()) {
+                entries[mi].gloss_layer = g.layers;
+                g.layers += frames;
+            }
         }
         std::vector<std::vector<uint8_t>> pixels(groups.size());  // per group, all layers
         for (size_t gi = 0; gi < groups.size(); ++gi)
@@ -1034,6 +1066,19 @@ struct GlScene::Impl {
             }
         };
         parallel(mats.size(), make);
+        parallel(mats.size(), [&](size_t mi) {
+            if (gloss[mi].empty()) return;
+            const Entry& e = entries[mi];
+            const Group& g = groups[size_t(e.group)];
+            mades[mi].gloss.assign(gloss[mi].size(), 0);
+            for (size_t f = 0; f < gloss[mi].size(); ++f) {
+                RgbaImage& img = gloss[mi][f];
+                if (img.pixels.empty()) continue;
+                mades[mi].gloss[f] = 1;
+                dilate(img.pixels.data(), img.width, img.height);  // (over the parts that are not there)
+                tile(pixels[size_t(e.group)].data() + size_t(e.gloss_layer + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
+            }
+        });
         // the tinted frames, in the colours wanted
         parallel(tinted.size(), [&](size_t i) {
             const TintedFrame& tf = tinted[i];
@@ -1328,6 +1373,14 @@ struct GlScene::Impl {
         base.th = float(std::max(1, fl.mat ? fl.mat->height : 1));
         base.bias = fl.depth_bias;
         base.flat = float(fl.flat);
+        if (fl.reflect && (flags & kTexels) && mode != int(detail::FillMode::Flat) && entries[size_t(mi)].gloss_layer >= 0) {
+            const Entry& e = entries[size_t(mi)];
+            const int f = ((fl.frame % e.frames) + e.frames) % e.frames;
+            if (size_t(f) < mades[size_t(mi)].gloss.size() && mades[size_t(mi)].gloss[size_t(f)]) {
+                base.flags = int16_t(base.flags | kGloss);
+                base.flat = float(e.gloss_layer + f);
+            }
+        }
         base.lw = group >= 0 ? entries[size_t(mi)].lw : 1.0f;
         base.lh = group >= 0 ? entries[size_t(mi)].lh : 1.0f;
         base.x0 = float(t.x0);
