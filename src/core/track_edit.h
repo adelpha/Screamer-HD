@@ -26,6 +26,9 @@
 //   tile <placement>                             its texture goes on where corners are moved (repeated
 //                                                or cut off) instead of stretching, or stretches again;
 //                                                the ground sheets and cliffs (Model::draw_class) do to begin with
+//   turn <placement> <x> <y> <z>                 all of it was turned (axis times thousandths of a degree,
+//                                                world axes; the corners' moves say where to): its
+//                                                texture turns with it
 
 #include "core/framebuffer.h"
 #include "core/render3d.h"
@@ -50,7 +53,7 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide, Copy, Tile };
+    enum Kind { Split, Point, Hide, Copy, Tile, Turn };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
@@ -156,6 +159,8 @@ public:
     bool meet() { return snap(false); }
     bool join() { return snap(true); }
     bool nudge(float dx, float dy, float dz);  // every selected corner, world axes
+    // What is picked turned about its middle: axis (world, any length but nought) and degrees.
+    bool rotate(const std::array<float, 3>& axis, float degrees);
     bool reset_selected();                     // back to the file's (or the weld's) position
     bool undo();
     bool redo();

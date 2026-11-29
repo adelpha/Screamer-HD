@@ -326,6 +326,26 @@ TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours foll
         REQUIRE(e.undo());
         REQUIRE(e.undo());
     }
+    // turned: a quarter about the middle and back; the texture turns along
+    {
+        e.select_face({1, 0, 0}, false);
+        bool tiles = false;
+        REQUIRE(e.toggle_tiling(tiles));
+        e.select_piece();
+        REQUIRE(e.rotate({0, 1, 0}, 45.0f));
+        REQUIRE(e.rotate({0, 2, 0}, 45.0f));
+        const auto p0 = e.position(corner(e, 1, 0, 0));  // (middle: 1000, 0, 5500)
+        CHECK((distance(p0, {500.0f, 0.0f, 6500.0f}) < 1.0f));
+        CHECK(e.edits().ops.back().kind == scr::MeshOp::Turn);
+        CHECK((e.edits().ops.back().at == std::array<int, 3>{0, 90000, 0}));
+        for (size_t v = 0; v < 6; ++v) {
+            CHECK(std::abs(scr::drawn_model(t, 1).parts[0].uvs[v][0] - part.uvs[v][0]) <= 1);
+            CHECK(std::abs(scr::drawn_model(t, 1).parts[0].uvs[v][1] - part.uvs[v][1]) <= 1);
+        }
+        REQUIRE(e.undo());
+        REQUIRE(e.undo());
+        REQUIRE(e.undo());
+    }
     // hidden
     e.select_face({0, 0, 2}, false);
     REQUIRE(e.hide_faces());

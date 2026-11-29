@@ -94,6 +94,12 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
             if (!(ls >> op.placement)) return fail("expected: tile <placement>");
             if (op.placement < 0 || (placements && size_t(op.placement) >= placements + copies)) return fail("no such placement");
             ops.push_back(op);
+        } else if (word == "turn") {
+            MeshOp op;
+            op.kind = MeshOp::Turn;
+            if (!(ls >> op.placement >> op.at[0] >> op.at[1] >> op.at[2])) return fail("expected: turn <placement> <x> <y> <z>");
+            if (op.placement < 0 || (placements && size_t(op.placement) >= placements + copies)) return fail("no such placement");
+            ops.push_back(op);
         } else if (word == "copy") {
             MeshOp op;
             op.kind = MeshOp::Copy;
@@ -126,8 +132,8 @@ std::string TrackEdits::serialize() const {
             s += "tile " + std::to_string(op.placement) + "\n";
             continue;
         }
-        if (op.kind == MeshOp::Copy) {
-            std::snprintf(buf, sizeof buf, "copy %d %d %d %d\n", op.placement, op.at[0], op.at[1], op.at[2]);
+        if (op.kind == MeshOp::Copy || op.kind == MeshOp::Turn) {
+            std::snprintf(buf, sizeof buf, "%s %d %d %d %d\n", op.kind == MeshOp::Copy ? "copy" : "turn", op.placement, op.at[0], op.at[1], op.at[2]);
             s += buf;
             continue;
         }
@@ -202,7 +208,7 @@ double dot3(const double* a, const double* b) { return a[0] * b[0] + a[1] * b[1]
 
 // One operation on a model; what it added. False when there is no such face (or no room).
 bool apply_op(Model& m, const MeshOp& op, Born& born, std::vector<int>* made = nullptr) {
-    if (op.kind == MeshOp::Copy || op.kind == MeshOp::Tile || size_t(op.part) >= m.parts.size()) return false;
+    if (op.kind >= MeshOp::Copy || size_t(op.part) >= m.parts.size()) return false;
     Part& part = m.parts[size_t(op.part)];
     if (!still_part(part) || size_t(op.face) >= part.faces.size() || part.vertices.size() > 60000) return false;
     const Face f = part.faces[size_t(op.face)];
@@ -382,10 +388,30 @@ bool tiled(const Model& m, const std::vector<MeshOp>& ops, int placement) {
     return t;
 }
 
+// Turning about the origin by a vector: axis times thousandths of a degree.
+Mat3 turn_matrix(const std::array<int, 3>& v) {
+    double x = v[0], y = v[1], z = v[2];
+    const double len = std::sqrt(x * x + y * y + z * z);
+    Mat3 m{};
+    if (len <= 0) {
+        m.m[0][0] = m.m[1][1] = m.m[2][2] = 1;
+        return m;
+    }
+    x /= len;
+    y /= len;
+    z /= len;
+    const double a = len / 1000.0 * 3.14159265358979 / 180.0, c = std::cos(a), s = std::sin(a), t = 1 - c;
+    const double r[3][3] = {{t * x * x + c, t * x * y - s * z, t * x * z + s * y}, {t * x * y + s * z, t * y * y + c, t * y * z - s * x}, {t * x * z - s * y, t * y * z + s * x, t * z * z + c}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) m.m[i][j] = float(r[i][j]);
+    return m;
+}
+
 // The texture coordinates of moved corners as the texture goes on over the faces, so that it
 // repeats (or is cut off) instead of stretching. moves: per vertex, in the object's axes. What
 // all of the piece is moved by moves the texture along.
-void tile_moved(Part& part, const std::vector<std::array<float, 3>>& moves) {
+// turned: the moves are what is left with the piece's turning taken back.
+void tile_moved(Part& part, const std::vector<std::array<float, 3>>& moves, bool turned) {
     std::vector<char> used(part.vertices.size());
     for (const Face& f : part.faces)
         for (size_t i = 0; i < f.count; ++i) used[f.vtx[i]] = 1;
@@ -394,6 +420,20 @@ void tile_moved(Part& part, const std::vector<std::array<float, 3>>& moves) {
     for (size_t v = 0; v < moves.size(); ++v)
         if (used[v] && (!rest || size2(moves[v]) < size2(*rest))) rest = &moves[v];
     if (!rest) return;
+    if (turned) {
+        // (a turning taken back leaves all corners moved alike: what most of them are moved by)
+        size_t most = 0;
+        for (size_t v = 0; v < moves.size(); ++v) {
+            if (!used[v]) continue;
+            size_t n = 0;
+            for (size_t o = 0; o < moves.size(); ++o)
+                if (used[o] && dist2(moves[v], moves[o]) < 9.0f) ++n;
+            if (n > most) {
+                most = n;
+                rest = &moves[v];
+            }
+        }
+    }
     const auto uvs = part.uvs;
     std::vector<double> best(part.vertices.size(), 0.0);
     for (const Face& f : part.faces) {
@@ -460,13 +500,23 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
         compute_bounds(m);
         if (far > 0 && tiled(m, edits.ops, pl)) {
             const Mat3 r = rotation_of(p);
+            std::vector<Mat3> turns;
+            for (const MeshOp& op : edits.ops)
+                if (op.kind == MeshOp::Turn && op.placement == pl) turns.push_back(turn_matrix(op.at));
             for (Part& part : m.parts) {
                 if (!still_part(part)) continue;
                 std::vector<std::array<float, 3>> moves(part.vertices.size());
-                for (size_t v = 0; v < moves.size(); ++v)
-                    if (const auto it = edits.corners.find({pl, spot_of(part, part.vertices[v])}); it != edits.corners.end())
-                        moves[v] = turn_back(r, it->second[0], it->second[1], it->second[2]);
-                tile_moved(part, moves);
+                for (size_t v = 0; v < moves.size(); ++v) {
+                    const auto s = spot_of(part, part.vertices[v]);
+                    const auto w = turn(r, float(s[0]), float(s[1]), float(s[2]));
+                    auto q = w;
+                    if (const auto it = edits.corners.find({pl, s}); it != edits.corners.end())
+                        for (size_t k = 0; k < 3; ++k) q[k] += it->second[k];
+                    // (the turning taken back)
+                    for (size_t k = turns.size(); k-- > 0;) q = turn_back(turns[k], q[0], q[1], q[2]);
+                    moves[v] = turn_back(r, q[0] - w[0], q[1] - w[1], q[2] - w[2]);
+                }
+                tile_moved(part, moves, !turns.empty());
             }
         }
         for (Part& part : m.parts) {
@@ -1144,10 +1194,61 @@ bool TrackEditor::nudge(float dx, float dy, float dz) {
     return true;
 }
 
+bool TrackEditor::rotate(const std::array<float, 3>& axis, float degrees) {
+    std::array<float, 3> mid{};
+    const float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    if (!(len > 0) || !selected_middle(mid)) return false;
+    std::array<int, 3> by{};
+    for (size_t k = 0; k < 3; ++k) by[k] = int(std::lround(double(axis[k]) / len * degrees * 1000.0));
+    if (by == std::array<int, 3>{}) return false;
+    const State before = state();
+    const Mat3 m = turn_matrix(by);
+    std::set<int> done;
+    for (const auto& item : selection_)
+        for (const int c : item)
+            if (done.insert(c).second) {
+                const auto p = position(c);
+                const auto q = turn(m, p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]);
+                set_position(c, {mid[0] + q[0], mid[1] + q[1], mid[2] + q[2]});
+            }
+    if (pure_) {
+        // the pieces picked whole
+        std::map<int, size_t> of, all;
+        for (const int c : done) ++of[corners_[size_t(c)].placement];
+        for (const EditCorner& c : corners_) ++all[c.placement];
+        for (const auto& [p, n] : of) {
+            if (all[p] != n) continue;
+            // (turned on about the same axis: one line)
+            MeshOp* last = nullptr;
+            for (MeshOp& op : edits_.ops)
+                if (op.kind == MeshOp::Turn && op.placement == p) last = &op;
+            if (last) {
+                const double a[3] = {double(last->at[0]), double(last->at[1]), double(last->at[2])}, b[3] = {double(by[0]), double(by[1]), double(by[2])};
+                const double cx = a[1] * b[2] - a[2] * b[1], cy = a[2] * b[0] - a[0] * b[2], cz = a[0] * b[1] - a[1] * b[0];
+                if (cx == 0 && cy == 0 && cz == 0) {
+                    for (size_t k = 0; k < 3; ++k) last->at[k] += by[k];
+                    continue;
+                }
+            }
+            edits_.ops.push_back({MeshOp::Turn, p, 0, 0, by});
+        }
+    }
+    remember(before);
+    commit();
+    return true;
+}
+
 bool TrackEditor::reset_selected() {
     const State before = state();
     for (const auto& item : selection_)
         for (const int c : item) edits_.corners.erase({corners_[size_t(c)].placement, corners_[size_t(c)].spot});
+    if (pure_) {
+        // (a whole piece put back is not turned either)
+        std::set<int> left;
+        for (const auto& kv : edits_.corners) left.insert(kv.first.placement);
+        const std::set<int> pieces = picked_pieces();
+        std::erase_if(edits_.ops, [&](const MeshOp& op) { return op.kind == MeshOp::Turn && pieces.count(op.placement) && !left.count(op.placement); });
+    }
     if (state() == before) return false;
     remember(before);
     commit();
@@ -1435,6 +1536,7 @@ constexpr Glyph kGlyphs[] = {
     {'/', {1, 1, 2, 4, 8, 16, 16}},      {'\\', {16, 16, 8, 4, 2, 1, 1}},     {'(', {2, 4, 8, 8, 8, 4, 2}},
     {')', {8, 4, 2, 2, 2, 4, 8}},        {'+', {0, 4, 4, 31, 4, 4, 0}},       {'-', {0, 0, 0, 31, 0, 0, 0}},
     {'=', {0, 0, 31, 0, 31, 0, 0}},      {'_', {0, 0, 0, 0, 0, 0, 31}},       {'?', {14, 17, 1, 2, 4, 0, 4}},
+    {'[', {14, 8, 8, 8, 8, 8, 14}},      {']', {14, 2, 2, 2, 2, 2, 14}},      {';', {0, 12, 12, 0, 12, 4, 8}},
     {'\'', {4, 4, 8, 0, 0, 0, 0}},       {'!', {4, 4, 4, 4, 4, 0, 4}},
 };
 } // namespace
@@ -1453,7 +1555,7 @@ void draw_overlay_text(Framebuffer& fb, int x, int y, const std::string& text, u
             const Glyph* g = nullptr;
             for (const Glyph& k : kGlyphs)
                 if (k.c == c) g = &k;
-            if (!g) g = &kGlyphs[std::size(kGlyphs) - 3];  // '?'
+            if (!g) g = &kGlyphs[std::size(kGlyphs) - 6];  // '?'
             for (int pass = 0; pass < 2; ++pass)  // a shadow down and to the right, then the letter
                 for (int r = 0; r < 7; ++r)
                     for (int b = 0; b < 5; ++b)
