@@ -150,6 +150,14 @@ class WorkerPool;
 // The hardware renderer: with a SceneSink set, finish() hands it the frame's triangles (screen
 // space, as the pixel filler would get them) instead of filling pixels. The batches come in
 // drawing order; within a batch the triangles are in drawing order too.
+// (tools) Where a Fill comes from (Renderer::set_trace_sources).
+struct FillSource {
+    int32_t placement = -1;        // the track's placement, -1: not one
+    uint16_t part = 0, face = 0;   // of its model
+    int32_t list_pos = 0;          // the face's place in the part's draw order for this view
+    float part_key = 0;            // where the original's order puts the part in its object (cell_load_objects)
+    float bias = 0;                // the pose's depth_bias
+};
 struct SceneBatch {
     enum Kind : uint8_t {
         Normal,    // depth-tested and written
@@ -163,6 +171,7 @@ struct SceneBatch {
     size_t tri_count;
     const detail::Fill* fills;  // Tri::fill indexes these
     const std::array<float, 9>* normals = nullptr;  // (ours) per Tri, its corners' camera-space normals
+    const FillSource* sources = nullptr;            // (tools) per Fill, or null
 };
 struct SceneFrame {
     const Track* track;
@@ -265,6 +274,8 @@ public:
     // menus' backdrops); for the next finish() only
     void set_backdrop(const PcxImage* b) { backdrop_ = b; }
     SceneSink* sink() const { return sink_; }
+    // (tools, with a sink) SceneBatch::sources are filled in.
+    void set_trace_sources(bool on) { trace_ = on; }
 
     // Clears, draws the background panorama and every placement of the track.
     // Equivalent to begin() + draw_placements() + finish().
@@ -321,6 +332,8 @@ private:
         std::vector<Fill> fills;
         std::vector<Tri> tris;
         std::vector<std::array<float, 9>> tri_normals;  // (with a sink) each Tri's corners' normals (ClipVert::nx ..)
+        std::vector<FillSource> sources;  // (trace_) per Fill
+        FillSource source;                // and of the polygon being drawn
         std::vector<std::array<int, 2>> tri_rows;  // each triangle's first and last row (for the fill threads to pick theirs)
         std::vector<float> wx, wy, wz;
         std::vector<std::array<int, 2>> env_uv;
@@ -398,6 +411,7 @@ private:
     float fade_start_ = 0, fade_range_ = 1;
     int32_t anim_counter_ = 0;
     SceneSink* sink_ = nullptr;
+    bool trace_ = false;
     const PcxImage* backdrop_ = nullptr;
 };
 

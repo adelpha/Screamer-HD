@@ -223,3 +223,14 @@ game memory through the REST API (below) over screenshots.
 
 Ghidra import, the symbol map and the DOSBox memory probe are described in
 [REVERSING.md](REVERSING.md).
+
+## Where the picture depends on drawing order
+
+`build\release\bin\depthcheck.exe MAP2 [--step 4500] [--images 8] [--out DIR] [--camera x,y,z,yaw,pitch,roll]`
+draws views all along a track with the renderer's depth tricks, by real depth alone, and in the
+original's own drawing order (`vis_sort_cells`), and counts where the first two differ: `needed`
+where the original shows what the tricks show, `wrong` where it shows what depth shows. It writes
+MAPn.csv (pairs of parts, with a camera for the worst view), MAPn_faces.csv (the faces in the way)
+and pictures of the worst views: tricks, depth / the original's order, the pixels (red needed,
+green wrong, yellow unclear, blue: only the original's order differs). `--rank-order` picks the
+views by the last kind. Translucent polygons, cars and moving objects are left out.

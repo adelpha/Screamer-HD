@@ -181,9 +181,11 @@ code when they form tables (a lone fixup there is usually an instruction operand
     names not starting with 'A'/'a'; it also picks one of three entries of the object by
     distance (probably detail levels, not used here);
   * drawing order (`vis_sort_cells`): placed objects are drawn far to near by the distance of
-    their position (key = -distance / 4), with no depth buffer. The object header's int at
+    their position (key = -distance / 8: vis_collect_near_objects keeps distance^2 / 4, whose
+    root is divided by 4), with no depth buffer. The object header's int at
     +0x32C moves an object back in that order: 1, 2, 3, 4 add 1500, 800, 6000, 200 to the key
-    (6000, 3200, 24000, 800 units). Every track's `akk*` objects are class 3: ground sheets,
+    (12000, 6400, 48000, 1600 units; the renderer's depth biases were made when the key was
+    taken for distance / 4 and are half that, see depthcheck). Every track's `akk*` objects are class 3: ground sheets,
     water, and the cliff faces under MAP2's mountain road, whose top edge stands some 400
     units above the road and is only hidden because the road, the verges and the hills
     beyond are painted over it. `Model::draw_class`; the renderer gives those objects that

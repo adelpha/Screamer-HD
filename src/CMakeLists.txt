@@ -91,3 +91,6 @@ target_link_libraries(tracecmp PRIVATE screamer_core)
 # Texture extractor (texture replacements, core/texture_pack.h).
 add_executable(texextract tools/texextract.cpp debug_report.cpp)
 target_link_libraries(texextract PRIVATE screamer_core)
+# Finds where the renderer's depth tricks change the picture (docs/HARNESS.md).
+add_executable(depthcheck tools/depthcheck.cpp debug_report.cpp)
+target_link_libraries(depthcheck PRIVATE screamer_core)
