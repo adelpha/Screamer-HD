@@ -88,6 +88,12 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
                 return fail("expected: corner <placement> <x> <y> <z> <dx> <dy> <dz>");
             if (k.placement < 0 || (placements && size_t(k.placement) >= placements + copies)) return fail("no such placement");
             corners[k] = d;
+        } else if (word == "tile") {
+            MeshOp op;
+            op.kind = MeshOp::Tile;
+            if (!(ls >> op.placement)) return fail("expected: tile <placement>");
+            if (op.placement < 0 || (placements && size_t(op.placement) >= placements + copies)) return fail("no such placement");
+            ops.push_back(op);
         } else if (word == "copy") {
             MeshOp op;
             op.kind = MeshOp::Copy;
@@ -116,6 +122,10 @@ std::string TrackEdits::serialize() const {
     std::snprintf(buf, sizeof buf, "track %s %zu\n", track.c_str(), placements);
     s += buf;
     for (const MeshOp& op : ops) {
+        if (op.kind == MeshOp::Tile) {
+            s += "tile " + std::to_string(op.placement) + "\n";
+            continue;
+        }
         if (op.kind == MeshOp::Copy) {
             std::snprintf(buf, sizeof buf, "copy %d %d %d %d\n", op.placement, op.at[0], op.at[1], op.at[2]);
             s += buf;
@@ -192,7 +202,7 @@ double dot3(const double* a, const double* b) { return a[0] * b[0] + a[1] * b[1]
 
 // One operation on a model; what it added. False when there is no such face (or no room).
 bool apply_op(Model& m, const MeshOp& op, Born& born, std::vector<int>* made = nullptr) {
-    if (size_t(op.part) >= m.parts.size()) return false;
+    if (op.kind == MeshOp::Copy || op.kind == MeshOp::Tile || size_t(op.part) >= m.parts.size()) return false;
     Part& part = m.parts[size_t(op.part)];
     if (!still_part(part) || size_t(op.face) >= part.faces.size() || part.vertices.size() > 60000) return false;
     const Face f = part.faces[size_t(op.face)];
@@ -365,6 +375,59 @@ std::vector<std::vector<VertexShift>> with_copies(const Track& t, std::vector<st
     return base;
 }
 
+bool tiled(const Model& m, const std::vector<MeshOp>& ops, int placement) {
+    bool t = m.draw_class > 0;
+    for (const MeshOp& op : ops)
+        if (op.kind == MeshOp::Tile && op.placement == placement) t = !t;
+    return t;
+}
+
+// The texture coordinates of moved corners as the texture goes on over the faces, so that it
+// repeats (or is cut off) instead of stretching. moves: per vertex, in the object's axes. What
+// all of the piece is moved by moves the texture along.
+void tile_moved(Part& part, const std::vector<std::array<float, 3>>& moves) {
+    std::vector<char> used(part.vertices.size());
+    for (const Face& f : part.faces)
+        for (size_t i = 0; i < f.count; ++i) used[f.vtx[i]] = 1;
+    const std::array<float, 3>* rest = nullptr;
+    const auto size2 = [](const std::array<float, 3>& d) { return d[0] * d[0] + d[1] * d[1] + d[2] * d[2]; };
+    for (size_t v = 0; v < moves.size(); ++v)
+        if (used[v] && (!rest || size2(moves[v]) < size2(*rest))) rest = &moves[v];
+    if (!rest) return;
+    const auto uvs = part.uvs;
+    std::vector<double> best(part.vertices.size(), 0.0);
+    for (const Face& f : part.faces) {
+        // the face's largest triangle: how the texture lies on it
+        double area = 0, gu[3]{}, gv[3]{};
+        for (size_t i = 0; i < f.count; ++i)
+            for (size_t j = i + 1; j < f.count; ++j)
+                for (size_t k = j + 1; k < f.count; ++k) {
+                    const uint16_t ia = f.vtx[i], ib = f.vtx[j], ic = f.vtx[k];
+                    if (std::max({ia, ib, ic}) >= uvs.size()) continue;
+                    const Vec3i16 &a = part.vertices[ia], &b = part.vertices[ib], &c = part.vertices[ic];
+                    const double p[3] = {double(b.x - a.x), double(b.y - a.y), double(b.z - a.z)}, q[3] = {double(c.x - a.x), double(c.y - a.y), double(c.z - a.z)};
+                    const double pp = dot3(p, p), qq = dot3(q, q), pq = dot3(p, q), det = pp * qq - pq * pq;
+                    if (det <= area) continue;
+                    area = det;
+                    const double du1 = uvs[ib][0] - uvs[ia][0], du2 = uvs[ic][0] - uvs[ia][0], dv1 = uvs[ib][1] - uvs[ia][1], dv2 = uvs[ic][1] - uvs[ia][1];
+                    for (int n = 0; n < 3; ++n) {
+                        // (the gradient in the triangle's plane)
+                        const double rp = (p[n] * qq - q[n] * pq) / det, rq = (q[n] * pp - p[n] * pq) / det;
+                        gu[n] = rp * du1 + rq * du2;
+                        gv[n] = rp * dv1 + rq * dv2;
+                    }
+                }
+        if (area <= 0) continue;
+        for (size_t i = 0; i < f.count; ++i) {
+            const uint16_t v = f.vtx[i];
+            if (v >= uvs.size() || v >= moves.size() || area <= best[v]) continue;
+            best[v] = area;
+            const double d[3] = {double(moves[v][0] - (*rest)[0]), double(moves[v][1] - (*rest)[1]), double(moves[v][2] - (*rest)[2])};
+            part.uvs[v] = {to_short(uvs[v][0] + dot3(gu, d)), to_short(uvs[v][1] + dot3(gv, d))};
+        }
+    }
+}
+
 // The models drawn for the placements the pure edits touch.
 void make_depth_objects(Track& t, const TrackEdits& edits) {
     t.depth_objects.clear();
@@ -395,6 +458,17 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
         for (size_t i = 0; i < m.parts.size(); ++i) conform(m.parts[i], own[i], origin[i]);
         m.lods = {};
         compute_bounds(m);
+        if (far > 0 && tiled(m, edits.ops, pl)) {
+            const Mat3 r = rotation_of(p);
+            for (Part& part : m.parts) {
+                if (!still_part(part)) continue;
+                std::vector<std::array<float, 3>> moves(part.vertices.size());
+                for (size_t v = 0; v < moves.size(); ++v)
+                    if (const auto it = edits.corners.find({pl, spot_of(part, part.vertices[v])}); it != edits.corners.end())
+                        moves[v] = turn_back(r, it->second[0], it->second[1], it->second[2]);
+                tile_moved(part, moves);
+            }
+        }
         for (Part& part : m.parts) {
             if (part.radius >= 0) part.radius += far;
             if (!still_part(part)) continue;
@@ -765,6 +839,19 @@ void TrackEditor::select_pieces(const std::set<int>& pieces) {
     }
 }
 
+bool TrackEditor::toggle_tiling(bool& now) {
+    const std::set<int> pieces = picked_pieces();
+    if (!pure_ || pieces.empty()) return false;
+    const State before = state();
+    const auto is = [&](int p) { return tiled(track_.objects[size_t(track_.placements[size_t(p)].object)], edits_.ops, p); };
+    now = !is(*pieces.begin());
+    for (const int p : pieces)
+        if (is(p) != now) edits_.ops.push_back({MeshOp::Tile, p, 0, 0, {}});
+    remember(before);
+    commit();
+    return true;
+}
+
 bool TrackEditor::copy_pieces(float dx, float dy, float dz) {
     const std::set<int> pieces = picked_pieces();
     if (!pure_ || pieces.empty()) return false;
@@ -775,7 +862,7 @@ bool TrackEditor::copy_pieces(float dx, float dy, float dz) {
         made.insert(at);
         edits_.ops.push_back({MeshOp::Copy, p, 0, 0, {int(std::lround(dx)), int(std::lround(dy)), int(std::lround(dz))}});
         // with its edits so far
-        for (const MeshOp& op : before.ops)
+        for (const MeshOp& op : before.ops)  // (Tile among them)
             if (op.kind != MeshOp::Copy && op.placement == p) {
                 MeshOp o = op;
                 o.placement = at;

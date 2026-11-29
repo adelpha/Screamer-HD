@@ -208,6 +208,7 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
 | V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
 | H | Hide the picked faces (DEPTH PURE only) |
+| T | The piece's texture tiles where you move its corners, or stretches with them; ground sheets and cliffs tile to begin with (DEPTH PURE only) |
 | P | Swap DEPTH ORIGINAL and PURE, which have edits of their own |
 | X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |
 | M | Two corners (or two edges, end to end) meet half way; more than two: all meet in their middle |

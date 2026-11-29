@@ -23,6 +23,9 @@
 //   hide <placement> <part> <face>               the face not drawn
 //   copy <placement> <x> <y> <z>                 the placement once more, so far away (world axes);
 //                                                numbered on from the file's, only to be drawn
+//   tile <placement>                             its texture goes on where corners are moved (repeated
+//                                                or cut off) instead of stretching, or stretches again;
+//                                                the ground sheets and cliffs (Model::draw_class) do to begin with
 
 #include "core/framebuffer.h"
 #include "core/render3d.h"
@@ -47,7 +50,7 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide, Copy };
+    enum Kind { Split, Point, Hide, Copy, Tile };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
@@ -131,6 +134,8 @@ public:
     // (pure edits) The pieces that have something picked once more, so far away (world axes), with
     // their edits; the copies are picked then.
     bool copy_pieces(float dx, float dy, float dz);
+    // (pure edits) The picked pieces' textures tiled, or stretched again; tiled: what they are now.
+    bool toggle_tiling(bool& tiled);
     // Every picked face cut up (its parts are picked then); a corner added to the face at mx, my
     // (picked then); the picked faces not drawn. Pure edits only: false otherwise.
     bool split_faces();

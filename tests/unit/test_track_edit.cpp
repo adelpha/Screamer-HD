@@ -305,6 +305,27 @@ TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours foll
     REQUIRE(e.undo());
     REQUIRE(e.undo());
     CHECK(t.placements.size() == 2);
+    // a texture that tiles: dragging the far edge out goes on with it, moving it all does not
+    {
+        bool tiles = false;
+        e.select_face({1, 0, 0}, false);
+        REQUIRE(e.toggle_tiling(tiles));
+        CHECK(tiles);
+        e.select({corner(e, 1, 2000, 0)}, false);
+        e.select({corner(e, 1, 2000, 1000)}, true);
+        REQUIRE(e.nudge(3000, 40, 0));
+        const scr::Part& q = scr::drawn_model(t, 1).parts[0];
+        CHECK(q.uvs[4][0] == 500);  // 0.1 a unit, 2000 + 3000 units out
+        CHECK(q.uvs[4][1] == 0);
+        CHECK(q.uvs[0][0] == 0);
+        REQUIRE(e.undo());
+        e.select_face({1, 0, 0}, false);
+        e.select_piece();
+        REQUIRE(e.nudge(700, 0, 0));
+        CHECK(scr::drawn_model(t, 1).parts[0].uvs[4][0] == 200);
+        REQUIRE(e.undo());
+        REQUIRE(e.undo());
+    }
     // hidden
     e.select_face({0, 0, 2}, false);
     REQUIRE(e.hide_faces());
