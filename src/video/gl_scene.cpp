@@ -44,9 +44,10 @@ struct Vertex {
     // The pixels the filler looks at for the triangle (its own bounding box, in whole pixels):
     // a sealed sliver's moved-out edges meet far beyond its corners, and are cut off there.
     float x0, y0, x1, y1;
+    float iza, izb, izc;  // Fill::cap_iz: the corners' 1/z (0: not)
     float nxz, nyz, nzz;  // (ours) the smooth normal (camera space) times 1/z: interpolated like u/z
 };
-static_assert(sizeof(Vertex) == 92);
+static_assert(sizeof(Vertex) == 104);
 
 enum Flags : int16_t { kClampUv = 1, kSealBehind = 2, kTexels = 4, kTrueDepth = 8, kReflectShift = 5, kGloss = 128 };  // (bits 5-6: Fill::reflect)
 
@@ -57,6 +58,7 @@ layout(location = 2) in vec3 a_w;
 layout(location = 3) in ivec4 a_fill;   // group, layer, mode, flags
 layout(location = 4) in vec4 a_fill2;   // texture width, height, depth bias, flat colour
 layout(location = 5) in vec2 a_layer;   // the layer's width and height
+layout(location = 8) in vec3 a_izs;     // the corners' 1/z, 0: the plane's past the edges
 layout(location = 6) in vec4 a_box;     // the pixels the triangle may cover: x0, y0, x1, y1 (inclusive)
 layout(location = 7) in vec3 a_nz;      // the normal / z
 noperspective out vec3 v_nz;
@@ -68,6 +70,7 @@ flat out ivec4 v_fill;
 flat out vec4 v_fill2;
 flat out vec2 v_layer;
 flat out vec4 v_box;
+flat out vec3 v_izs;
 void main() {
     gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
     v_iz = a_izuv.x;
@@ -77,6 +80,7 @@ void main() {
     v_fill2 = a_fill2;
     v_layer = a_layer;
     v_box = a_box;
+    v_izs = a_izs;
     v_nz = a_nz;
 }
 )";
@@ -143,6 +147,7 @@ flat in ivec4 v_fill;
 flat in vec4 v_fill2;
 flat in vec2 v_layer;
 flat in vec4 v_box;
+flat in vec3 v_izs;
 noperspective in vec3 v_nz;
 uniform sampler2D u_shade;    // 64 x 2: multiply, add (the translucency table, fitted)
 // (ours) the cars' reflections and highlights
@@ -275,7 +280,13 @@ void main() {
             discard;
         }
     }
-    float tz = bias != 0.0 ? iz / max(1e-3, 1.0 - bias * iz) : iz;
+    float diz = iz;
+    if (v_izs.x > 0.0 && any(lessThan(v_w, vec3(0.0)))) {
+        // (past an edge: the depth of the edge there)
+        vec3 k = max(v_w, vec3(0.0));
+        diz = dot(k, v_izs) / (k.x + k.y + k.z);
+    }
+    float tz = bias != 0.0 ? diz / max(1e-3, 1.0 - bias * diz) : diz;
     // pixels past the polygon's own edges (sealing): as if a little further away
     if ((flags & 2) != 0 && any(lessThan(v_w, vec3(0.0)))) tz *= 0.995;
     gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
@@ -1383,6 +1394,11 @@ struct GlScene::Impl {
         }
         base.lw = group >= 0 ? entries[size_t(mi)].lw : 1.0f;
         base.lh = group >= 0 ? entries[size_t(mi)].lh : 1.0f;
+        if (fl.cap_iz) {
+            base.iza = t.a.iz;
+            base.izb = t.b.iz;
+            base.izc = t.c.iz;
+        }
         base.x0 = float(t.x0);
         base.y0 = float(t.y0);
         base.x1 = float(t.x1);
@@ -1494,6 +1510,8 @@ bool GlScene::init() {
     gl::VertexAttribPointer(5, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, lw)));
     gl::EnableVertexAttribArray(6);
     gl::VertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, x0)));
+    gl::EnableVertexAttribArray(8);
+    gl::VertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, iza)));
     gl::EnableVertexAttribArray(7);
     gl::VertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, nxz)));
     gl::BindVertexArray(0);

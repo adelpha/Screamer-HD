@@ -975,6 +975,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.bias_test_only = g.bias_test_only ? 1 : 0;
     fill.edge_slack = fill.writes_depth ? g.edge_slack : 0.0f;
     fill.seal_behind = open_edges != 0xff;
+    fill.cap_iz = pure_depth_ && fill.edge_slack > 0;
     // A painted line of the road, far enough to be thinner than a pixel, would be drawn in
     // dots (a pixel is filled when its centre is inside): it reaches past all its edges by what
     // it lacks to a pixel's width, over the road faces beside it. Only to three times its
