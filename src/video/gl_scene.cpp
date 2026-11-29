@@ -23,6 +23,10 @@ namespace {
 
 constexpr float kAngle = 6.28318530718f / 2048.0f;
 // Texture arrays (one per texture size) the fragment shader can sample from.
+// assets/studio.png, as it is
+constexpr unsigned char kStudioPng[] = {
+#include "studio_png.inc"
+};
 constexpr int kMaxGroups = 11;
 constexpr int kCubeUnit = 15;  // the reflections' cube (after the groups' units)
 constexpr int kFirstGroupUnit = 4;
@@ -150,7 +154,6 @@ uniform mat3 u_cam_to_world;
 uniform mat3 u_face[6];          // world -> each face's camera
 uniform vec3 u_sun;              // towards the sun, world space
 uniform float u_spec;            // the highlights' strength (0: none)
-uniform float u_refl_soft;       // how much softer the duller surfaces reflect (0: the cube is soft already)
 uniform vec3 u_darken_mul, u_darken_add;
 uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10;
 uniform vec4 u_fade;          // on, 1/z where it starts, start depth, range
@@ -219,7 +222,7 @@ vec3 car_surface(vec3 col, int rc, float iz) {
     vec2 uv = vec2(0.5 - 0.5 * cf.x / -cf.z, 0.5 - 0.5 * cf.y / -cf.z);
     // (a fixed level: the coordinates jump where two faces meet, which would pick the smallest one
     // along the seam; the duller the surface the softer)
-    vec3 env = textureLod(u_cube, vec3(uv, float(face)), u_refl_soft * (rc == 2 ? 0.0 : rc == 1 ? 1.0 : 2.0)).rgb;
+    vec3 env = textureLod(u_cube, vec3(uv, float(face)), rc == 2 ? 0.0 : rc == 1 ? 1.0 : 2.0).rgb;
     if (rc == 2) col = vec3(0.035, 0.04, 0.045);  // (dark glass: its texture is the original's painted reflection)
     float amount = rc == 1 ? u_refl_amount.x : rc == 2 ? u_refl_amount.y : u_refl_amount.z;
     float facing = clamp(dot(-v, n), 0.0, 1.0);
@@ -384,7 +387,7 @@ struct GlScene::Impl {
     const PcxImage* backdrop_of = nullptr;
     GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
     GLint u_linear = -1, u_fog = -1, u_a2c = -1;
-    GLint u_refl_soft = -1, u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
+    GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
     float sun[3] = {0.45f, 0.75f, 0.48f};  // towards the sun (world; set_sun)
     float sun_strength = 1.0f;
     // the sky's uniforms in each program (sky pass, scene)
@@ -539,157 +542,61 @@ struct GlScene::Impl {
         cube_h = nh;
         return true;
     }
-    // The car select's studio from its middle in a direction (y up): a box room with bars of
-    // light across its ceiling, upright strips with a glow along its dark side walls, pale end
-    // walls and a polished floor that mirrors it all. The brightness, and how much of it
-    // is a light's.
-    static float studio(float dx, float dy, float dz, float& light, bool mirrored = false) {
-        constexpr float kSide = 1.0f, kEnd = 2.0f, kTop = 0.85f, kFloor = 0.3f;
-        const auto soft = [](float lo, float hi, float v) {
-            const float t = std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f);
-            return t * t * (3.0f - 2.0f * t);
-        };
-        const auto to = [](float d, float at) { return std::fabs(d) > 1e-5f ? at / std::fabs(d) : 1e9f; };
-        const float tx = to(dx, kSide), tz = to(dz, kEnd), ty = to(dy, dy > 0 ? kTop : kFloor);
-        const float t = std::min({tx, ty, tz});
-        const float x = dx * t, y = dy * t, z = dz * t;
-        float base, lit = 0.0f;
-        if (t == ty && dy > 0) {
-            // two rows of bars across it, a dark rail between them
-            const float off = std::fabs(std::remainder(z + 0.1f, 0.2f));
-            base = 0.16f;
-            lit = (1.0f - soft(0.038f, 0.062f, off)) * soft(0.04f, 0.07f, std::fabs(x)) * (1.0f - soft(0.8f, 0.84f, std::fabs(x)));
-        } else if (t == ty) {
-            if (mirrored) {
-                light = 0.0f;
-                return 0.2f;
-            }
-            float l2 = 0.0f;
-            const float seen = studio(dx, -dy, dz, l2, true);  // (what the floor mirrors, more at a glancing angle)
-            const float gloss = 0.3f + 0.5f * std::pow(1.0f - std::fabs(dy), 3.0f);
-            light = l2 * gloss;
-            return 0.2f * (1.0f - gloss) + seen * gloss + 0.05f;
-        } else if (t == tx) {
-            base = 0.08f;
-            const float ox = std::max(0.0f, std::fabs(std::remainder(z + 0.125f, 0.25f)) - 0.035f);
-            const float oy = std::max({0.0f, y - 0.66f, -0.18f - y});
-            const float away = std::sqrt(ox * ox + oy * oy);
-            lit = std::max(1.0f - soft(0.0f, 0.012f, away), 0.45f * std::exp(-away * away / 0.0016f));
-        } else {
-            base = 0.42f + 0.1f * soft(-kFloor, kTop, y);
+    // The menus' cube (ours): no world to reflect, so a studio's, a picture all round (twice as wide
+    // as high, straight up along its top edge): StOo's (assets/studio.png), or the texture folder's
+    // studio.png.
+    bool studio_made = false;
+    static RgbaImage studio_picture(const std::string& file) {
+        SurfacePtr s = file.empty() ? nullptr : load_image_rgba(file);
+        if (!file.empty() && !s) SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
+        if (!s) {
+            SurfacePtr raw(SDL_LoadSurface_IO(SDL_IOFromConstMem(kStudioPng, sizeof kStudioPng), true));
+            if (raw) s.reset(SDL_ConvertSurface(raw.get(), SDL_PIXELFORMAT_RGBA32));
         }
-        light = lit;
-        return base + (1.0f - base) * lit;
+        RgbaImage out;
+        if (!s) return out;
+        out.width = s->w;
+        out.height = s->h;
+        out.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
+        for (int y = 0; y < s->h; ++y)
+            std::memcpy(out.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch), size_t(s->w) * 4);
+        return out;
     }
-    // The menus' cube (ours): no world to reflect, so a studio's (studio), all but its lights tinted
-    // with the backdrop's average colour; or the texture folder's studio.png as it is.
-    // Blurred (Quality::studio_blur) and small: sharp, the cars' few large panels flash as they turn.
-    static constexpr int kStudioFaceW = kCubeFaceW / 2, kStudioFaceH = kCubeFaceH / 2, kStudioSamples = 64;
-    const PcxImage* studio_of = nullptr;
-    std::vector<float> studio_kept;  // per texel: the brightness and the light's share (-1: not yet)
-    float studio_kept_blur = -1.0f;
-    void make_studio(const PcxImage& bck) {
-        // (small faces: the studio is blurred; a studio.png, or the studio unblurred, as LOW / HIGH)
-        const bool file = quality.studio_blur <= 0.0f || (pack && !pack->studio().empty());
-        const int fw = file ? kCubeFaceW * std::clamp(quality.reflections, 1, 2) : kStudioFaceW;
-        const int fh = file ? kCubeFaceH * std::clamp(quality.reflections, 1, 2) : kStudioFaceH;
-        if (studio_of == &bck && cube_tex && cube_w == fw) return;
-        if (!ensure_cube(fw, fh)) return;
-        studio_of = &bck;
-        const Palette pal = bck.palette();
-        double tr = 0, tg = 0, tb = 0;
-        for (uint8_t i : bck.pixels) {
-            tr += pal[i].r;
-            tg += pal[i].g;
-            tb += pal[i].b;
-        }
-        const double n = std::max<double>(1, double(bck.pixels.size()));
-        const float tint[3] = {float(tr / n / 255.0), float(tg / n / 255.0), float(tb / n / 255.0)};
-        // studio.png: all round across, straight up to straight down
-        RgbaImage own;
-        if (pack && !pack->studio().empty()) {
-            if (SurfacePtr s = load_image_rgba(pack->studio())) {
-                own.width = s->w;
-                own.height = s->h;
-                own.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
-                for (int y = 0; y < s->h; ++y)
-                    std::memcpy(own.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch), size_t(s->w) * 4);
-            } else {
-                SDL_Log("textures: cannot read %s: %s", pack->studio().c_str(), SDL_GetError());
-            }
-        }
-        std::vector<uint8_t> px(size_t(cube_w) * size_t(cube_h) * 6 * 4);
-        const float blur = std::max(0.0f, quality.studio_blur) / 57.29577951f;
-        const int taps = blur > 0.0f ? kStudioSamples : 1;
-        // (the room without its tint is the same on every page: worked out once)
-        const size_t want = own.pixels.empty() ? size_t(cube_w) * size_t(cube_h) * 6 * 2 : 0;
-        if (studio_kept.size() != want || studio_kept_blur != blur) studio_kept.assign(want, -1.0f);
-        studio_kept_blur = blur;
+    void make_studio() {
+        const int k = std::clamp(quality.reflections, 1, 2);  // (LOW / HIGH, as the races' cube)
+        if (studio_made && cube_tex && cube_w == kCubeFaceW * k) return;
+        if (!ensure_cube(kCubeFaceW * k, kCubeFaceH * k)) return;
+        const RgbaImage own = studio_picture(pack ? pack->studio() : std::string());
+        if (own.pixels.empty()) return;
+        studio_made = true;
         Mat3 views[6];
         for (int face = 0; face < 6; ++face) views[face] = view_matrix(cube_face_camera(0, 0, 0, face, 1.0f));
+        std::vector<uint8_t> px(size_t(cube_w) * size_t(cube_h) * 6 * 4);
         parallel(size_t(cube_h) * 6, [&](size_t row) {
             const int face = int(row) / cube_h, y = int(row) % cube_h;
             const Mat3& m = views[face];
-            {
-                for (int x = 0; x < cube_w; ++x) {
-                    // the texel's direction: camera space, then the transpose to the world
-                    const float cx = (0.5f - (x + 0.5f) / float(cube_w)) * 2.0f, cy = (0.5f - (y + 0.5f) / float(cube_h)) * 2.0f, cz = -1.0f;
-                    const float wy = m.m[0][1] * cx + m.m[1][1] * cy + m.m[2][1] * cz;
-                    const float wx = m.m[0][0] * cx + m.m[1][0] * cy + m.m[2][0] * cz;
-                    const float wz = m.m[0][2] * cx + m.m[1][2] * cy + m.m[2][2] * cz;
-                    const float len = std::sqrt(wx * wx + wy * wy + wz * wz);
-                    float light = 0.0f;
-                    if (!own.pixels.empty()) {
-                        float az = std::atan2(wx, -wz) / 6.28318530718f;
-                        az -= std::floor(az);
-                        const float fx = az * float(own.width) - 0.5f, fy = std::acos(std::clamp(wy / len, -1.0f, 1.0f)) / 3.14159265f * float(own.height) - 0.5f;
-                        const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
-                        uint8_t* q = px.data() + ((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 4;
-                        for (int ch = 0; ch < 3; ++ch) {
-                            float sum = 0.0f;
-                            for (int n4 = 0; n4 < 4; ++n4) {
-                                const int sx = ((x0 + (n4 & 1)) % own.width + own.width) % own.width, sy = std::clamp(y0 + (n4 >> 1), 0, own.height - 1);
-                                const float wt = ((n4 & 1) ? fx - float(x0) : 1.0f - fx + float(x0)) * ((n4 >> 1) ? fy - float(y0) : 1.0f - fy + float(y0));
-                                sum += wt * float(own.pixels[(size_t(sy) * size_t(own.width) + size_t(sx)) * 4 + size_t(ch)]);
-                            }
-                            q[ch] = uint8_t(std::clamp(sum + 0.5f, 0.0f, 255.0f));
-                        }
-                        q[3] = 255;
-                        continue;
+            for (int x = 0; x < cube_w; ++x) {
+                // the texel's direction: camera space, then the transpose to the world
+                const float cx = (0.5f - (x + 0.5f) / float(cube_w)) * 2.0f, cy = (0.5f - (y + 0.5f) / float(cube_h)) * 2.0f, cz = -1.0f;
+                const float wx = m.m[0][0] * cx + m.m[1][0] * cy + m.m[2][0] * cz;
+                const float wy = m.m[0][1] * cx + m.m[1][1] * cy + m.m[2][1] * cz;
+                const float wz = m.m[0][2] * cx + m.m[1][2] * cy + m.m[2][2] * cz;
+                const float len = std::sqrt(wx * wx + wy * wy + wz * wz);
+                float az = std::atan2(wx, -wz) / 6.28318530718f;
+                az -= std::floor(az);
+                const float fx = az * float(own.width) - 0.5f, fy = std::acos(std::clamp(wy / len, -1.0f, 1.0f)) / 3.14159265f * float(own.height) - 0.5f;
+                const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+                uint8_t* q = px.data() + (row * size_t(cube_w) + size_t(x)) * 4;
+                for (int ch = 0; ch < 3; ++ch) {
+                    float sum = 0.0f;
+                    for (int n4 = 0; n4 < 4; ++n4) {
+                        const int sx = ((x0 + (n4 & 1)) % own.width + own.width) % own.width, sy = std::clamp(y0 + (n4 >> 1), 0, own.height - 1);
+                        const float wt = ((n4 & 1) ? fx - float(x0) : 1.0f - fx + float(x0)) * ((n4 >> 1) ? fy - float(y0) : 1.0f - fy + float(y0));
+                        sum += wt * float(own.pixels[(size_t(sy) * size_t(own.width) + size_t(sx)) * 4 + size_t(ch)]);
                     }
-                    // blurred: the mean of what lies round the direction, weighted as a Gaussian of
-                    // `blur` radians (points of a spiral, as far out as their share of it)
-                    const float nx = wx / len, ny = wy / len, nz = wz / len;
-                    float ux = std::fabs(ny) < 0.9f ? -nz : 0.0f, uy = std::fabs(ny) < 0.9f ? 0.0f : nz, uz = std::fabs(ny) < 0.9f ? nx : -ny;
-                    const float ul = std::sqrt(ux * ux + uy * uy + uz * uz);
-                    ux /= ul, uy /= ul, uz /= ul;
-                    const float vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
-                    float& kept = studio_kept[((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 2];
-                    float& kept_light = (&kept)[1];
-                    float c = kept;
-                    light = kept_light;
-                    if (c < 0.0f) {
-                    c = light = 0.0f;
-                    for (int n4 = 0; n4 < taps; ++n4) {
-                        const float r = blur * std::sqrt(-2.0f * std::log(1.0f - (float(n4) + 0.5f) / float(taps))), a = 2.39996323f * float(n4);
-                        const float cr = std::cos(r), sa = std::sin(r) * std::cos(a), sb = std::sin(r) * std::sin(a);
-                        float l = 0.0f;
-                        c += studio(nx * cr + ux * sa + vx * sb, ny * cr + uy * sa + vy * sb, nz * cr + uz * sa + vz * sb, l);
-                        light += l;
-                    }
-                    c /= float(taps);
-                    light /= float(taps);
-                    kept = c;
-                    kept_light = light;
-                    }
-                    c = 0.07f + 0.71f * c;  // (less contrast, as StOo's version of it: black to white read as noise on the cars' few panels)
-                    uint8_t* o = px.data() + ((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 4;
-                    for (int ch = 0; ch < 3; ++ch) {
-                        const float hue = std::min(1.0f, 0.6f + 0.8f * tint[ch]);  // (the lights white, the rest the backdrop's)
-                        o[ch] = uint8_t(std::clamp(c * (hue + (1.0f - hue) * light) * 255.0f, 0.0f, 255.0f));
-                    }
-                    o[3] = 255;
+                    q[ch] = uint8_t(std::clamp(sum + 0.5f, 0.0f, 255.0f));
                 }
+                q[3] = 255;
             }
         });
         glBindTexture(GL_TEXTURE_2D_ARRAY, cube_tex);
@@ -698,9 +605,8 @@ struct GlScene::Impl {
         gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
         for (bool& b : cube_drawn) b = true;
     }
-
     void free_cube() {
-        studio_of = nullptr;
+        studio_made = false;
         if (cube_fbo) gl::DeleteFramebuffers(1, &cube_fbo);
         if (cube_tex) glDeleteTextures(1, &cube_tex);
         if (cube_depth) gl::DeleteRenderbuffers(1, &cube_depth);
@@ -1487,7 +1393,6 @@ bool GlScene::init() {
     d.u_fog = gl::GetUniformLocation(d.scene_prog, "u_fog");
     d.u_a2c = gl::GetUniformLocation(d.scene_prog, "u_a2c");
     d.u_refl = gl::GetUniformLocation(d.scene_prog, "u_refl");
-    d.u_refl_soft = gl::GetUniformLocation(d.scene_prog, "u_refl_soft");
     d.u_refl_amount = gl::GetUniformLocation(d.scene_prog, "u_refl_amount");
     d.u_proj = gl::GetUniformLocation(d.scene_prog, "u_proj");
     d.u_cam_to_world = gl::GetUniformLocation(d.scene_prog, "u_cam_to_world");
@@ -1582,7 +1487,7 @@ void GlScene::set_textures(std::shared_ptr<const TexturePack> pack) {
     if (pack == d_->pack) return;
     d_->pack = std::move(pack);
     d_->pack_changed = d_->pano_pack_changed = true;
-    d_->studio_of = nullptr;
+    d_->studio_made = false;
 }
 
 void GlScene::set_quality(const Quality& q) { d_->quality = q; }
@@ -1603,8 +1508,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
     d.ensure_panorama(*f.track);
     d.retint();
     d.set_sampling(f.mipmaps);
-    if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio(*f.backdrop);
-    else if (!f.backdrop) d.studio_of = nullptr;  // (a race: its cube is drawn again)
+    if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio();
+    else if (!f.backdrop) d.studio_made = false;  // (a race: its cube is drawn again)
 
     // the vertices of every batch, one after another
     d.verts.clear();
@@ -1680,7 +1585,6 @@ void GlScene::draw_scene(const SceneFrame& f) {
             }
             gl::UniformMatrix3fv(d.u_face, 6, GL_TRUE, faces);
             gl::Uniform3f(d.u_refl_amount, 0.09f, 0.4f, 0.03f);
-            gl::Uniform1f(d.u_refl_soft, f.backdrop && d.cube_w == Impl::kStudioFaceW ? 0.0f : 1.0f);
             gl::Uniform3f(d.u_sun, d.sun[0], d.sun[1], d.sun[2]);
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCubeUnit));
             glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);

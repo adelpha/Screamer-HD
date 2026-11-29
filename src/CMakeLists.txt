@@ -70,6 +70,12 @@ add_executable(screamer main.cpp input.cpp debug_report.cpp
   video/presenter_gl.cpp
   video/presenter_sdl.cpp
 )
+# What the cars reflect on the car select, built in (video/gl_scene.cpp).
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/video/assets/studio.png STUDIO_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," STUDIO_BYTES "${STUDIO_HEX}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/studio_png.inc CONTENT "${STUDIO_BYTES}" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS video/assets/studio.png)
+target_include_directories(screamer PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 find_package(OpenGL REQUIRED)
 target_link_libraries(screamer PRIVATE screamer_core OpenGL::GL)
 if(SCREAMER_DIST AND WIN32)
