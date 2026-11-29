@@ -537,8 +537,48 @@ struct GlScene::Impl {
         cube_h = nh;
         return true;
     }
-    // The menus' cube (ours): no world to reflect, so a studio's: a bright soft light overhead,
-    // a pale horizon band and a dark floor, tinted with the backdrop's average colour.
+    // A light tunnel round the car, seen from its middle in a direction (y up): a box room with
+    // bars of light across its ceiling, upright strips along its dark side walls, pale end walls
+    // and a polished floor that mirrors it all. The brightness, and how much of it is a light's.
+    static float tunnel(float dx, float dy, float dz, float& light, bool mirrored = false) {
+        constexpr float kSide = 1.0f, kEnd = 2.0f, kTop = 0.85f, kFloor = 0.3f;
+        const auto soft = [](float lo, float hi, float v) {
+            const float t = std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f);
+            return t * t * (3.0f - 2.0f * t);
+        };
+        // a lit bar of half width w every `every` along v
+        const auto bar = [&](float v, float every, float w) { return 1.0f - soft(w - 0.012f, w + 0.012f, std::fabs(std::remainder(v, every))); };
+        const auto to = [](float d, float at) { return std::fabs(d) > 1e-5f ? at / std::fabs(d) : 1e9f; };
+        const float tx = to(dx, kSide), tz = to(dz, kEnd), ty = to(dy, dy > 0 ? kTop : kFloor);
+        const float t = std::min({tx, ty, tz});
+        const float x = dx * t, y = dy * t, z = dz * t;
+        float base, lit = 0.0f;
+        if (t == ty && dy > 0) {
+            // two rows of bars across the ceiling, a dark rail between them
+            base = 0.16f;
+            lit = bar(z + 0.1f, 0.2f, 0.05f) * soft(0.04f, 0.07f, std::fabs(x)) * (1.0f - soft(0.8f, 0.84f, std::fabs(x)));
+        } else if (t == ty) {
+            if (mirrored) {
+                light = 0.0f;
+                return 0.2f;
+            }
+            float l2 = 0.0f;
+            const float seen = tunnel(dx, -dy, dz, l2, true);  // (what the floor mirrors, more at a glancing angle)
+            const float gloss = 0.3f + 0.5f * std::pow(1.0f - std::fabs(dy), 3.0f);
+            light = l2 * gloss;
+            return 0.2f * (1.0f - gloss) + seen * gloss + 0.05f;
+        } else if (t == tx) {
+            base = 0.07f;
+            lit = bar(z + 0.125f, 0.25f, 0.035f) * soft(-0.2f, -0.17f, y) * (1.0f - soft(0.66f, 0.7f, y));
+        } else {
+            base = 0.42f + 0.1f * soft(-kFloor, kTop, y);
+        }
+        light = lit;
+        return base + (1.0f - base) * lit;
+    }
+
+    // The menus' cube (ours): no world to reflect, so a light tunnel's (tunnel), all but its lights
+    // tinted with the backdrop's average colour.
     const PcxImage* studio_of = nullptr;
     void make_studio(const PcxImage& bck) {
         const int k = std::clamp(quality.reflections, 1, 2);  // (LOW / HIGH, as the races')
@@ -567,31 +607,12 @@ struct GlScene::Impl {
                     const float wy = m.m[0][1] * cx + m.m[1][1] * cy + m.m[2][1] * cz;
                     const float wx = m.m[0][0] * cx + m.m[1][0] * cy + m.m[2][0] * cz;
                     const float wz = m.m[0][2] * cx + m.m[1][2] * cy + m.m[2][2] * cz;
-                    const float up = wy / std::sqrt(wx * wx + wy * wy + wz * wz);
-                    float c;
-                    const auto soft = [](float lo, float hi, float v) {
-                        const float t = std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f);
-                        return t * t * (3.0f - 2.0f * t);
-                    };
-                    // the light's share of the texel: it is white, the rest takes the backdrop's tint
+                    const float len = std::sqrt(wx * wx + wy * wy + wz * wz);
                     float light = 0.0f;
-                    if (up > 0.0f) {
-                        // the room, darker upwards from its horizon, the soft light overhead, and
-                        // four tall strips round the car, each brightest in the middle
-                        c = 0.2f + 0.32f * std::pow(1.0f - up, 6.0f);
-                        light = soft(0.6f, 0.95f, up);
-                        const float off = std::fabs(std::remainder(std::atan2(wx, wz) - 0.6f, 1.5707963f));  // from the nearest strip
-                        const float across = 1.0f - soft(0.03f, 0.26f, off);
-                        const float along = soft(0.02f, 0.25f, up) * (1.0f - soft(0.45f, 0.8f, up));
-                        light = std::max(light, 0.85f * across * along);
-                    } else {
-                        // a soft grey floor, lightest under the car and at the horizon
-                        c = 0.2f + 0.14f * soft(0.3f, 1.0f, -up) + 0.32f * std::exp(up * 14.0f);
-                    }
-                    c += (1.0f - c) * light;
+                    const float c = tunnel(wx / len, wy / len, wz / len, light);
                     uint8_t* o = px.data() + ((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 4;
                     for (int ch = 0; ch < 3; ++ch) {
-                        const float hue = std::min(1.0f, 0.6f + 0.8f * tint[ch]);
+                        const float hue = std::min(1.0f, 0.6f + 0.8f * tint[ch]);  // (the lights white, the rest the backdrop's)
                         o[ch] = uint8_t(std::clamp(c * (hue + (1.0f - hue) * light) * 255.0f, 0.0f, 255.0f));
                     }
                     o[3] = 255;
