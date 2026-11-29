@@ -89,7 +89,10 @@ class TexturePack {
 public:
     // Every replacement under dir (recursively). Empty if the folder is missing.
     static TexturePack scan(const std::string& dir);
-    bool empty() const { return files_.empty(); }
+    bool empty() const { return files_.empty() && studio_.empty(); }
+    // studio.png in the folder: what the cars reflect on the car select, all round in one picture
+    // (twice as wide as high, straight up along its top edge). Empty: none.
+    const std::string& studio() const { return studio_; }
     size_t size() const { return files_.size(); }
     const std::string& dir() const { return dir_; }
     // A replacement for the texture's frame (a file for that frame, else one for them all).
@@ -124,6 +127,7 @@ private:
     // per hash and frame: the tint layers (group, file)
     std::map<uint64_t, std::map<int, std::vector<std::pair<int, std::string>>>> layers_;
     TintTable tints_;
+    std::string studio_;
 };
 
 // The image resampled to w x h: whole multiples of its size larger by repeating texels, smaller

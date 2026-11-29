@@ -165,6 +165,10 @@ TexturePack TexturePack::scan(const std::string& dir) {
             p.tints_ = parse_tints(std::string(std::istreambuf_iterator<char>(in), {}));
             continue;
         }
+        if (lower == "studio.png" && f.parent_path() == fs::path(dir)) {
+            p.studio_ = f.string();
+            continue;
+        }
         uint64_t hash;
         int frame, layer;
         if (!parse_texture_name(f.filename().string(), hash, frame, &layer)) continue;

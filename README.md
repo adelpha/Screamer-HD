@@ -327,7 +327,7 @@ tables and cannot be replaced. The software renderer always draws the originals.
 With the hardware renderer the cars reflect the world: a cube of the track around the player's
 car is drawn on the graphics card (all six faces every picture; larger with HIGH) and every
 car samples it, strongest in the glass, less in the paint and least in the wheels; the car select
-shows a light tunnel instead. HIGHLIGHTS adds the sun's on top. No sky shows where its sun is:
+shows a studio instead (a `studio.png` in the textures folder replaces it: all round in one picture twice as wide as high, straight up along its top edge). HIGHLIGHTS adds the sun's on top. No sky shows where its sun is:
 in photo mode (F8) **N** puts it where the camera looks (so it can be matched to the shadows
 painted on the buildings); it is kept per track in SUNS.TXT beside CHOICE.DAT.
 
