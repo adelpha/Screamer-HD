@@ -139,6 +139,7 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
         if (layer && next < words.size()) {
             const std::string& w = words[next];
             if (w == "notint") *layer = 0;
+            else if (w == "gloss") *layer = kGlossLayer;
             else if (w.size() == 5 && w.compare(0, 4, "tint") == 0 && w[4] >= '1' && w[4] < char('1' + kTintGroups)) *layer = w[4] - '0';
         }
         return true;
@@ -172,6 +173,10 @@ TexturePack TexturePack::scan(const std::string& dir) {
         uint64_t hash;
         int frame, layer;
         if (!parse_texture_name(f.filename().string(), hash, frame, &layer)) continue;
+        if (layer == kGlossLayer) {
+            p.gloss_[hash].emplace(frame, f.string());
+            continue;
+        }
         if (layer >= 0) {
             p.layers_[hash][frame].emplace_back(layer, f.string());
             continue;
@@ -195,12 +200,39 @@ TexturePack TexturePack::scan(const std::string& dir) {
         if (it->second.empty()) p.files_.erase(it);
     }
     for (const auto& l : p.layers_) p.files_.try_emplace(l.first);  // (has(): there is something)
+    for (const auto& l : p.gloss_) p.files_.try_emplace(l.first);
     return p;
 }
 
 bool TexturePack::has_layers(uint64_t hash, int frame) const {
     const auto it = layers_.find(hash);
     return it != layers_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+bool TexturePack::has_gloss(uint64_t hash, int frame) const {
+    const auto it = gloss_.find(hash);
+    return it != gloss_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+std::optional<RgbaImage> TexturePack::load_gloss(uint64_t hash, int frame) const {
+    const auto it = gloss_.find(hash);
+    if (it == gloss_.end()) return std::nullopt;
+    auto f = it->second.find(frame);
+    if (f == it->second.end()) f = it->second.find(-1);
+    if (f == it->second.end()) return std::nullopt;
+    SurfacePtr s = load_image_rgba(f->second);
+    if (!s) {
+        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
+        return std::nullopt;
+    }
+    RgbaImage img;
+    img.width = s->w;
+    img.height = s->h;
+    img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
+    for (int y = 0; y < s->h; ++y)
+        std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
+                    size_t(s->w) * 4);
+    return img;
 }
 
 std::vector<std::pair<int, RgbaImage>> TexturePack::load_layers(uint64_t hash, int frame) const {

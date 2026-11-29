@@ -106,6 +106,10 @@ public:
     }
     // Tint layers for the texture's frame (or for them all): they win over a plain file.
     bool has_layers(uint64_t hash, int frame) const;
+    // A gloss map for the texture's frame (_gloss: white reflects the most, black nothing), or
+    // one for them all.
+    bool has_gloss(uint64_t hash, int frame) const;
+    std::optional<RgbaImage> load_gloss(uint64_t hash, int frame) const;
     // group (0: _notint) and picture of each layer
     std::vector<std::pair<int, RgbaImage>> load_layers(uint64_t hash, int frame) const;
     // the tint groups (1..kTintGroups) of each frame's layers (frame -1: every frame)
@@ -126,6 +130,8 @@ private:
     std::map<uint64_t, std::map<int, std::string>> files_;
     // per hash and frame: the tint layers (group, file)
     std::map<uint64_t, std::map<int, std::vector<std::pair<int, std::string>>>> layers_;
+    // per hash and frame: the gloss map
+    std::map<uint64_t, std::map<int, std::string>> gloss_;
     TintTable tints_;
     std::string studio_;
 };
@@ -134,8 +140,9 @@ private:
 // by box filtering, else bilinear.
 RgbaImage resample(const RgbaImage& img, int w, int h);
 
-// Parses "name_<hash>[_f<N>][_tint<N>|_notint][_anything].png": the hash, the frame (-1: none)
-// and, if given, the layer (-1: none, 0: _notint, N: _tint<N>).
+// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss][_anything].png": the hash, the frame (-1: none)
+// and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer: _gloss).
+constexpr int kGlossLayer = 100;
 bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
 
 } // namespace scr

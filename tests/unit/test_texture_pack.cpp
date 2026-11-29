@@ -151,6 +151,9 @@ TEST_CASE("textures: tint layers in replacement names") {
     CHECK(layer == 0);
     CHECK(scr::parse_texture_name("x_42bd6ae8d27d_f0_tint9.png", h, f, &layer));  // (no group 9)
     CHECK(layer == -1);
+    CHECK(scr::parse_texture_name("MV_mauto_00_paint1_42bd6ae8d27d_f0_gloss.png", h, f, &layer));
+    CHECK(layer == scr::kGlossLayer);
+    CHECK(f == 0);
     CHECK(scr::parse_texture_name("x_42bd6ae8d27d_f0_edit.png", h, f, &layer));
     CHECK(layer == -1);
 }
@@ -201,6 +204,17 @@ TEST_CASE("textures: tint layers win over a plain file for their frame") {
     CHECK(p.has_frame(0xa, 0));
     CHECK(p.path(0xa, 0).find("_f0.png") == std::string::npos);  // (the plain file for frame 0 is not used)
     CHECK(!p.path(0xa, 4).empty());
+    write(dir / "g_00000000000b_f0_gloss.png", 128, 255);
+    {
+        // a gloss map alone replaces nothing
+        const scr::TexturePack q = scr::TexturePack::scan(dir.string());
+        CHECK(q.has(0xb));
+        CHECK(q.has_gloss(0xb, 0));
+        CHECK(!q.has_gloss(0xb, 4));
+        CHECK(!q.has_frame(0xb, 0));
+        CHECK(!q.load(0xb, 0).has_value());
+        CHECK(q.load_gloss(0xb, 0).has_value());
+    }
     const auto layers = p.load_layers(0xa, 0);
     REQUIRE(layers.size() == 2);
     CHECK((p.tints().get(2, 0, 1) == scr::Rgb8{255, 0, 0}));
