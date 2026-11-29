@@ -539,9 +539,9 @@ struct GlScene::Impl {
         cube_h = nh;
         return true;
     }
-    // The car select's studio from its middle in a direction (y up): a box room with a honeycomb of
-    // light for a ceiling (StOo's drawing), upright strips with a glow along its dark side walls,
-    // pale end walls and a polished floor that mirrors it all. The brightness, and how much of it
+    // The car select's studio from its middle in a direction (y up): a box room with bars of
+    // light across its ceiling, upright strips with a glow along its dark side walls, pale end
+    // walls and a polished floor that mirrors it all. The brightness, and how much of it
     // is a light's.
     static float studio(float dx, float dy, float dz, float& light, bool mirrored = false) {
         constexpr float kSide = 1.0f, kEnd = 2.0f, kTop = 0.85f, kFloor = 0.3f;
@@ -555,17 +555,10 @@ struct GlScene::Impl {
         const float x = dx * t, y = dy * t, z = dz * t;
         float base, lit = 0.0f;
         if (t == ty && dy > 0) {
-            // hexagons, their edges lit
-            constexpr float kS = 1.7320508f, kCells = 4.4f / kTop;  // (cells to the room's unit)
-            const auto wrap = [](float a, float m) { return a - m * std::floor(a / m); };
-            const float u = x * kCells, v = z * kCells;
-            const float ax = wrap(u, 1.0f) - 0.5f, ay = wrap(v, kS) - kS * 0.5f;
-            const float bx = wrap(u - 0.5f, 1.0f) - 0.5f, by = wrap(v - kS * 0.5f, kS) - kS * 0.5f;
-            const bool first = ax * ax + ay * ay < bx * bx + by * by;
-            const float px = std::fabs(first ? ax : bx), py = std::fabs(first ? ay : by);
-            const float edge = 0.5f - std::max(px, px * 0.5f + py * kS * 0.5f);  // 0 on the cell's edge
-            base = 0.04f;
-            lit = std::max(1.0f - soft(0.05f, 0.09f, edge), 0.35f * std::exp(-edge * 14.0f));
+            // two rows of bars across it, a dark rail between them
+            const float off = std::fabs(std::remainder(z + 0.1f, 0.2f));
+            base = 0.16f;
+            lit = (1.0f - soft(0.038f, 0.062f, off)) * soft(0.04f, 0.07f, std::fabs(x)) * (1.0f - soft(0.8f, 0.84f, std::fabs(x)));
         } else if (t == ty) {
             if (mirrored) {
                 light = 0.0f;
@@ -689,6 +682,7 @@ struct GlScene::Impl {
                     kept = c;
                     kept_light = light;
                     }
+                    c = 0.07f + 0.71f * c;  // (less contrast, as StOo's version of it: black to white read as noise on the cars' few panels)
                     uint8_t* o = px.data() + ((size_t(face) * size_t(cube_h) + size_t(y)) * size_t(cube_w) + size_t(x)) * 4;
                     for (int ch = 0; ch < 3; ++ch) {
                         const float hue = std::min(1.0f, 0.6f + 0.8f * tint[ch]);  // (the lights white, the rest the backdrop's)
