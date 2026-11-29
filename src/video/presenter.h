@@ -33,6 +33,7 @@ struct Quality {
     int scaling = 0;    // the picture scaled up to the window: 0 sharp, 1 pixel, 2 smooth (3: nearest)
     int reflections = 2;  // the cars' reflections: 0 off, 1 low, 2 high (main draws the cube)
     bool specular = true;  // the sun's highlights on the cars
+    float studio_blur = 1.5f;  // what the cars reflect on the car select, blurred by so many degrees (0: sharp)
     bool operator==(const Quality&) const = default;
 };
 const char* api_name(Api api);                 // "sdl", "opengl"

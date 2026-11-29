@@ -227,6 +227,7 @@ void print_usage() {
         "  --msaa 0|2|4|8       multisampling, with alpha to coverage (hardware renderer)\n"
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
         "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
+        "  --studio-blur DEG    the car select's reflections blurred by DEG degrees (default 1.5; 0: sharp)\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
@@ -410,6 +411,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         }
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
+        else if (a == "--studio-blur") o.quality.studio_blur = std::clamp(float(std::atof(next("--studio-blur"))), 0.0f, 45.0f);
         else if (a == "--textures") {
             const std::string v = next("--textures");
             o.textures = v != "off";
