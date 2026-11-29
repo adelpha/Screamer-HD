@@ -62,6 +62,7 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
     std::istringstream in(text);
     std::string line;
     int number = 0;
+    size_t copies = 0;
     auto fail = [&](const char* what) {
         if (error) *error = "line " + std::to_string(number) + ": " + what;
         return false;
@@ -85,14 +86,21 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
             std::array<float, 3> d{};
             if (!(ls >> k.placement >> k.spot[0] >> k.spot[1] >> k.spot[2] >> d[0] >> d[1] >> d[2]))
                 return fail("expected: corner <placement> <x> <y> <z> <dx> <dy> <dz>");
-            if (k.placement < 0 || (placements && size_t(k.placement) >= placements)) return fail("no such placement");
+            if (k.placement < 0 || (placements && size_t(k.placement) >= placements + copies)) return fail("no such placement");
             corners[k] = d;
+        } else if (word == "copy") {
+            MeshOp op;
+            op.kind = MeshOp::Copy;
+            if (!(ls >> op.placement >> op.at[0] >> op.at[1] >> op.at[2])) return fail("expected: copy <placement> <x> <y> <z>");
+            if (op.placement < 0 || (placements && size_t(op.placement) >= placements + copies)) return fail("no such placement");
+            ops.push_back(op);
+            ++copies;
         } else if (word == "split" || word == "point" || word == "hide") {
             MeshOp op;
             op.kind = word == "split" ? MeshOp::Split : word == "point" ? MeshOp::Point : MeshOp::Hide;
             if (!(ls >> op.placement >> op.part >> op.face) || (op.kind == MeshOp::Point && !(ls >> op.at[0] >> op.at[1] >> op.at[2])))
                 return fail("expected: split|hide <placement> <part> <face>, or point ... <x> <y> <z>");
-            if (op.placement < 0 || (placements && size_t(op.placement) >= placements) || op.part < 0 || op.face < 0) return fail("no such face");
+            if (op.placement < 0 || (placements && size_t(op.placement) >= placements + copies) || op.part < 0 || op.face < 0) return fail("no such face");
             ops.push_back(op);
         } else {
             return fail("unknown line");
@@ -108,6 +116,11 @@ std::string TrackEdits::serialize() const {
     std::snprintf(buf, sizeof buf, "track %s %zu\n", track.c_str(), placements);
     s += buf;
     for (const MeshOp& op : ops) {
+        if (op.kind == MeshOp::Copy) {
+            std::snprintf(buf, sizeof buf, "copy %d %d %d %d\n", op.placement, op.at[0], op.at[1], op.at[2]);
+            s += buf;
+            continue;
+        }
         std::snprintf(buf, sizeof buf, "%s %d %d %d", op.kind == MeshOp::Split ? "split" : op.kind == MeshOp::Point ? "point" : "hide", op.placement, op.part, op.face);
         s += buf;
         if (op.kind == MeshOp::Point) {
@@ -323,6 +336,35 @@ void conform(Part& part, size_t own_vertices, std::vector<int>& origin) {
     }
 }
 
+// The track's placements: the file's, and after them the copies the pure edits make. Only for
+// drawing (no cell lists them, and none counts as road).
+size_t own_placements(const Track& t) { return t.own_placements ? t.own_placements : t.placements.size(); }
+
+void make_copies(Track& t, const std::vector<MeshOp>& ops, bool pure) {
+    t.own_placements = own_placements(t);
+    t.placements.resize(t.own_placements);
+    if (!pure) return;
+    for (const MeshOp& op : ops) {
+        if (op.kind != MeshOp::Copy || size_t(op.placement) >= t.placements.size()) continue;
+        Placement p = t.placements[size_t(op.placement)];
+        p.x += op.at[0];
+        p.y += op.at[1];
+        p.z += op.at[2];
+        p.slot = 1;
+        t.placements.push_back(p);
+    }
+}
+
+// The welds with the copies' (their pieces').
+std::vector<std::vector<VertexShift>> with_copies(const Track& t, std::vector<std::vector<VertexShift>> base, const std::vector<MeshOp>& ops) {
+    base.resize(own_placements(t));
+    for (const MeshOp& op : ops)
+        if (op.kind == MeshOp::Copy && size_t(op.placement) < base.size() && base.size() < t.placements.size())
+            base.push_back(std::vector<VertexShift>(base[size_t(op.placement)]));
+    base.resize(t.placements.size());
+    return base;
+}
+
 // The models drawn for the placements the pure edits touch.
 void make_depth_objects(Track& t, const TrackEdits& edits) {
     t.depth_objects.clear();
@@ -330,7 +372,7 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
     t.depth_faces.clear();
     std::map<int, std::vector<const MeshOp*>> ops;
     for (const MeshOp& op : edits.ops)
-        if (op.placement >= 0 && size_t(op.placement) < t.placements.size()) ops[op.placement].push_back(&op);
+        if (op.kind != MeshOp::Copy && op.placement >= 0 && size_t(op.placement) < t.placements.size()) ops[op.placement].push_back(&op);
     std::map<int, float> moved;  // the furthest a corner of it is moved
     for (const auto& [k, d] : edits.corners)
         if (k.placement >= 0 && size_t(k.placement) < t.placements.size())
@@ -402,6 +444,7 @@ const Model& drawn_model(const Track& t, size_t placement) {
 }
 
 void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& base, const TrackEdits& edits, bool pure) {
+    make_copies(t, edits.ops, pure);
     if (pure) {
         make_depth_objects(t, edits);
     } else {
@@ -409,8 +452,7 @@ void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& ba
         t.depth_object.clear();
         t.depth_faces.clear();
     }
-    t.welds = base;
-    t.welds.resize(t.placements.size());
+    t.welds = with_copies(t, base, edits.ops);
     // the edits of each placement, by spot
     std::map<int, std::map<std::array<int, 3>, std::array<float, 3>>> by_placement;
     for (const auto& [k, d] : edits.corners)
@@ -441,6 +483,7 @@ void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& ba
 
 TrackEditor::TrackEditor(Track& track, std::vector<std::vector<VertexShift>> base, TrackEdits edits, bool pure)
     : track_(track), base_(std::move(base)), edits_(std::move(edits)), pure_(pure) {
+    make_copies(track_, {}, false);
     base_.resize(track_.placements.size());
     edits_.placements = track_.placements.size();
     apply_track_edits(track_, base_, edits_, pure_);
@@ -502,9 +545,10 @@ void TrackEditor::rebuild() {
     edges_.assign(edge_set.begin(), edge_set.end());
     // where the welding draws each corner (every vertex at the spot gets the same shift)
     auto_pos_.resize(corners_.size());
-    std::vector<std::unordered_map<uint32_t, const VertexShift*>> shifts(base_.size());
-    for (size_t pi = 0; pi < base_.size(); ++pi)
-        for (const VertexShift& s : base_[pi]) shifts[pi][uint32_t(s.part) << 16 | s.vertex] = &s;
+    const auto welds = with_copies(track_, base_, edits_.ops);
+    std::vector<std::unordered_map<uint32_t, const VertexShift*>> shifts(welds.size());
+    for (size_t pi = 0; pi < welds.size(); ++pi)
+        for (const VertexShift& s : welds[pi]) shifts[pi][uint32_t(s.part) << 16 | s.vertex] = &s;
     for (size_t i = 0; i < corners_.size(); ++i) {
         const EditCorner& c = corners_[i];
         auto_pos_[i] = c.file;
@@ -688,18 +732,62 @@ void TrackEditor::select_face(const FaceRef& f, bool add) {
     }
 }
 
-bool TrackEditor::select_piece() {
+std::set<int> TrackEditor::picked_pieces() const {
     std::set<int> pieces;
     for (const auto& item : selection_)
         for (const int c : item) pieces.insert(corners_[size_t(c)].placement);
+    return pieces;
+}
+
+bool TrackEditor::select_piece() {
+    const std::set<int> pieces = picked_pieces();
     if (pieces.empty()) return false;
-    selection_.clear();
+    select_pieces(pieces);
+    return true;
+}
+
+void TrackEditor::select_pieces(const std::set<int>& pieces) {
+    clear_selection();
     for (const int p : pieces) {
+        const Model& m = drawn_model(track_, size_t(p));
+        for (size_t qi = 0; qi < m.parts.size(); ++qi) {
+            if (!still_part(m.parts[qi])) continue;
+            for (size_t fi = 0; fi < m.parts[qi].faces.size(); ++fi) {
+                if (m.parts[qi].faces[fi].count < 3) continue;
+                const FaceRef f = source_face({p, int(qi), int(fi)});
+                if (std::find(faces_.begin(), faces_.end(), f) == faces_.end()) faces_.push_back(f);
+            }
+        }
         std::vector<int> item;
         for (size_t i = 0; i < corners_.size(); ++i)
             if (corners_[i].placement == p) item.push_back(int(i));
         selection_.push_back(item);
     }
+}
+
+bool TrackEditor::copy_pieces(float dx, float dy, float dz) {
+    const std::set<int> pieces = picked_pieces();
+    if (!pure_ || pieces.empty()) return false;
+    const State before = state();
+    std::set<int> made;
+    for (const int p : pieces) {
+        const int at = int(track_.placements.size() + made.size());
+        made.insert(at);
+        edits_.ops.push_back({MeshOp::Copy, p, 0, 0, {int(std::lround(dx)), int(std::lround(dy)), int(std::lround(dz))}});
+        // with its edits so far
+        for (const MeshOp& op : before.ops)
+            if (op.kind != MeshOp::Copy && op.placement == p) {
+                MeshOp o = op;
+                o.placement = at;
+                edits_.ops.push_back(o);
+            }
+        for (const auto& [k, d] : before.corners)
+            if (k.placement == p) edits_.corners[{at, k.spot}] = d;
+    }
+    remember(before);
+    clear_selection();
+    commit();
+    select_pieces(made);
     return true;
 }
 
@@ -707,7 +795,7 @@ bool TrackEditor::select_piece() {
 void TrackEditor::move_born(const FaceRef& f, const Born& born) {
     Model m = track_.objects[size_t(track_.placements[size_t(f.placement)].object)];
     for (const MeshOp& op : edits_.ops)
-        if (op.placement == f.placement) {
+        if (op.kind != MeshOp::Copy && op.placement == f.placement) {
             Born ignored;
             apply_op(m, op, ignored);
         }
@@ -736,7 +824,7 @@ bool TrackEditor::mesh_op(const MeshOp& op, std::vector<FaceRef>* made) {
     Model m = track_.objects[size_t(track_.placements[size_t(op.placement)].object)];
     Born born;
     for (const MeshOp& o : edits_.ops)
-        if (o.placement == op.placement) {
+        if (o.kind != MeshOp::Copy && o.placement == op.placement) {
             Born ignored;
             apply_op(m, o, ignored);
         }

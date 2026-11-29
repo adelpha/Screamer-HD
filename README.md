@@ -202,7 +202,8 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | Click / Shift+click | Pick a corner / add one to the picked (click it again to take it out) |
 | Ctrl+click | Pick an edge (both its corners); Ctrl+Shift+click adds one |
 | F / Shift+F | Pick the face under the mouse (all its corners) / add one |
-| K | Pick all of the piece something is picked of |
+| K | Pick all of the piece (its corners and faces) something is picked of |
+| N | Copy the piece something is picked of (only to look at: the car does not drive on it); the copy is picked, to be dragged (DEPTH PURE only) |
 | Drag | Move what is picked across the screen (Shift: up and down; Ctrl: along the ground) |
 | B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
 | V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |

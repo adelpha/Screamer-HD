@@ -107,6 +107,7 @@ std::vector<ObjectTexture> object_textures(const Archive& archive, const Materia
 struct Track {
     std::vector<Model> objects;
     std::vector<Placement> placements;
+    size_t own_placements = 0;  // (ours) how many of them are the file's, the rest copies to draw (track edits); 0: all
     // Slot-0 placements of each MMP cell in file order (collision_query_cell_objects), by
     // row * 256 + col.
     std::unordered_map<int, std::vector<int>> cells;

@@ -1812,6 +1812,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (editor->selected_faces().empty()) edit_note = "PICK A FACE FIRST (F)";
                         else if (editor->hide_faces()) edit_changed("HIDDEN");
                         else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_N && !ev.key.repeat) {
+                        // the copy a little to the right of the screen
+                        const float a = fc_yaw * 3.1415927f / 1024.0f;
+                        if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
+                        else if (editor->copy_pieces(-std::cos(a) * 300.0f, 0, -std::sin(a) * 300.0f)) edit_changed("COPIED");
+                        else edit_note = "ONLY IN DEPTH PURE (P)";
                     } else if (k == SDLK_K && !ev.key.repeat) {
                         if (editor->select_piece()) edit_note = "THE WHOLE PIECE";
                     } else if ((k == SDLK_F || k == SDLK_V) && !ev.key.repeat) {
@@ -2847,7 +2853,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                        : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
                         "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE PIECE",
                         "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
-                        "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   (DEPTH PURE ONLY)",
+                        "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   (DEPTH PURE ONLY)",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                     };

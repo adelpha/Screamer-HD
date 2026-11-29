@@ -272,6 +272,39 @@ TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours foll
     CHECK(t.depth_objects.empty());
     REQUIRE(e.redo());
     CHECK(scr::drawn_model(t, 0).parts[0].faces.size() == 5);
+    // copied, with its edits; the copy is only drawn
+    e.select_face({0, 0, 0}, false);
+    REQUIRE(e.copy_pieces(300, 0, 0));
+    REQUIRE(t.placements.size() == 3);
+    CHECK(t.own_placements == 2);
+    CHECK(t.placements[2].x == 300);
+    CHECK(t.placements[2].slot == 1);
+    CHECK(t.welds.size() == 3);
+    CHECK(scr::drawn_model(t, 2).parts[0].faces.size() == 5);
+    CHECK(e.selection().size() == 1);
+    CHECK(e.selected_faces().size() == 5);
+    REQUIRE(e.nudge(0, 7, 0));
+    CHECK(e.position(corner(e, 2, 0, 0))[1] == 7.0f);
+    CHECK(e.position(corner(e, 2, 0, 0))[0] == 300.0f);
+    CHECK(e.position(corner(e, 0, 0, 0))[1] == 0.0f);
+    {
+        scr::TrackEdits w = e.edits(), r;
+        w.track = "X";
+        REQUIRE(r.parse(w.serialize()));
+        CHECK(r.ops == w.ops);
+        CHECK(r.corners == w.corners);
+        CHECK(w.placements == 2);
+        scr::Track u = t;
+        u.placements.resize(2);
+        u.own_placements = 0;
+        scr::apply_track_edits(u, base, r, true);
+        CHECK(u.placements.size() == 3);
+        scr::apply_track_edits(u, base, {});
+        CHECK(u.placements.size() == 2);
+    }
+    REQUIRE(e.undo());
+    REQUIRE(e.undo());
+    CHECK(t.placements.size() == 2);
     // hidden
     e.select_face({0, 0, 2}, false);
     REQUIRE(e.hide_faces());

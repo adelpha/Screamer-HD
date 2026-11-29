@@ -21,6 +21,8 @@
 //   point <placement> <part> <face> <x> <y> <z>  a corner added in the face (object axes); on an
 //                                                edge, or joined to every corner
 //   hide <placement> <part> <face>               the face not drawn
+//   copy <placement> <x> <y> <z>                 the placement once more, so far away (world axes);
+//                                                numbered on from the file's, only to be drawn
 
 #include "core/framebuffer.h"
 #include "core/render3d.h"
@@ -29,6 +31,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,7 +47,7 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide };
+    enum Kind { Split, Point, Hide, Copy };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
@@ -124,7 +127,10 @@ public:
     // Picks a face: its corners are one item, and the mesh operations work on it.
     void select_face(const FaceRef& f, bool add);
     const std::vector<FaceRef>& selected_faces() const { return faces_; }
-    bool select_piece();  // every corner of the pieces that have something picked
+    bool select_piece();  // every corner and face of the pieces that have something picked
+    // (pure edits) The pieces that have something picked once more, so far away (world axes), with
+    // their edits; the copies are picked then.
+    bool copy_pieces(float dx, float dy, float dz);
     // Every picked face cut up (its parts are picked then); a corner added to the face at mx, my
     // (picked then); the picked faces not drawn. Pure edits only: false otherwise.
     bool split_faces();
@@ -180,6 +186,8 @@ private:
     void remember(State before);  // for undo
     void restore(const State& s);
     void commit();   // after a change: apply, find the gaps
+    std::set<int> picked_pieces() const;
+    void select_pieces(const std::set<int>& pieces);
     void rebuild();  // the corners and edges of the models as they are now; the picked ones kept
     void move_born(const FaceRef& f, const Born& born);
     FaceRef source_face(const FaceRef& drawn) const;
