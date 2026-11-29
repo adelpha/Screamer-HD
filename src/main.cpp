@@ -49,9 +49,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <array>
 #include <cstring>
 #include <vector>
@@ -103,6 +106,8 @@ struct Options {
     scr::video::Quality quality;    // --filter, --aniso, --msaa, --fog, --scaling (OPTIONS > VIDEO > ADVANCED)
     bool car_cards = true;          // --car-cards off: Renderer::set_car_cards
     bool textures = true;           // --textures: replacement textures (core/texture_pack.h; hardware renderer)
+    int reflections = 2;            // --reflections off|low|high: the cars' reflections cube (hardware renderer)
+    std::string dump_cube;          // --dump-cube PREFIX: the reflections cube's faces at the last frame (PNG)
     std::string textures_dir;       // --textures DIR; empty: "textures" beside the program
     std::string aspect = "4:3";     // 4:3 | stretch | square | wide
     bool fb_set = false;            // --render-size was given
@@ -221,6 +226,8 @@ void print_usage() {
         "  --aniso 0|2|4|8|16   anisotropic filtering (hardware renderer)\n"
         "  --msaa 0|2|4|8       multisampling, with alpha to coverage (hardware renderer)\n"
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
+        "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
+        "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
         "  --scaling sharp|pixel|smooth  a picture smaller than the window: whole multiples then\n"
@@ -396,6 +403,13 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.quality.msaa = v >= 8 ? 3 : v >= 4 ? 2 : v >= 2 ? 1 : 0;
         }
         else if (a == "--fog") o.quality.fog = std::string(next("--fog")) == "on";
+        else if (a == "--reflections") {
+            const std::string v = next("--reflections");
+            o.reflections = v == "high" ? 2 : v == "low" ? 1 : 0;
+            o.quality.reflections = o.reflections;
+        }
+        else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
+        else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
         else if (a == "--textures") {
             const std::string v = next("--textures");
             o.textures = v != "off";
@@ -540,6 +554,8 @@ scr::VideoSettings video_from(const Options& o) {
     v.fog = o.quality.fog;
     v.scaling = o.quality.scaling;
     v.textures = o.textures;
+    v.reflections = o.reflections;
+    v.specular = o.quality.specular;
     return v;
 }
 
@@ -570,6 +586,8 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--fog")) o.quality.fog = v.fog;
     if (take("--scaling")) o.quality.scaling = v.scaling;
     if (take("--textures")) o.textures = v.textures;
+    if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
+    if (take("--specular")) o.quality.specular = v.specular;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
 }
@@ -1166,6 +1184,24 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // TEXTURES (replacement textures, hardware renderer): the folder looked through again each
     // time they are turned on, so edited files show without a restart
     std::shared_ptr<const scr::TexturePack> texture_pack;
+    // (ours) the sun of each track for the cars' highlights: towards it (world, y up) and how
+    // strong. No sky shows its sun, so these were set by eye against the painted shadows; photo
+    // mode's N puts it where the camera looks, kept in SUNS.TXT beside CHOICE.DAT.
+    struct Sun {
+        float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
+    };
+    std::map<std::string, Sun> suns{{"MAP3", {0.45f, 0.75f, 0.48f, 0.35f}}, {"MAP4", {0.3f, 0.85f, 0.3f, 0.25f}}};
+    const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
+    if (!suns_path.empty()) {
+        std::ifstream in(suns_path);
+        std::string name;
+        for (Sun s; in >> name >> s.x >> s.y >> s.z >> s.strength;) suns[name] = s;
+    }
+    const auto save_suns = [&]() {
+        if (suns_path.empty()) return;
+        std::ofstream out(suns_path);
+        for (const auto& [name, s] : suns) out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << '\n';
+    };
     const auto update_textures = [&]() {
         if (opt.textures && !texture_pack) {
             std::string dir = opt.textures_dir;
@@ -1740,6 +1776,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     set_freecam(!freecam);
                     break;
                 }
+                if (freecam && !editing && ev.key.key == SDLK_N && !ev.key.repeat) {
+                    // photo mode: the sun where the camera looks (see suns)
+                    const float ya = cam.yaw * 6.28318530718f / 2048.0f, pi = fc_pitch * 6.28318530718f / 2048.0f;
+                    Sun& s = suns[opt.track];
+                    s.x = std::cos(pi) * std::sin(ya);
+                    s.y = std::sin(pi);
+                    s.z = -std::cos(pi) * std::cos(ya);
+                    save_suns();
+                    SDL_Log("sun: %s %.2f %.2f %.2f (saved)", opt.track.c_str(), s.x, s.y, s.z);
+                    break;
+                }
                 if (freecam && ev.key.key != SDLK_F12) break;  // the race keys wait
                 // frontend_text_input: letters typed in the menus (the cheats)
                 if (menu && !ev.key.repeat && ev.key.key >= SDLK_A && ev.key.key <= SDLK_Z)
@@ -2224,7 +2271,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (not in track edit mode: picking and its markers need the software renderer's depths)
                 scr::SceneSink* const hw_sink = opt.hardware && !(freecam && editing) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
-            fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
+                fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
                 if (hw_sink) fb.clear_layer();
                 renderer3d.set_sink(hw_sink);
                 renderer3d.begin(*track, view_cam, fb, 0, true);
@@ -2462,6 +2509,43 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 mark(scr::prof::Geometry);
                 renderer3d.finish();
                 renderer3d.set_sink(nullptr);
+                if (hw_sink) {
+                    const Sun& s = suns[opt.track];
+                    hw_sink->set_sun(s.x, s.y, s.z, s.strength);
+                }
+                if (hw_sink && opt.reflections > 0) {
+                    // the reflections' cube around the player's car (ours): every face every picture, the
+                    // track only, to a shorter distance (twice the size and distance with HIGH)
+                    static scr::Renderer cube_renderer;
+                    static scr::Framebuffer cube_fb(scr::kCubeFaceW, scr::kCubeFaceH);
+                    if (cube_fb.width() != scr::kCubeFaceW * opt.reflections)  // (LOW / HIGH, live)
+                        cube_fb = scr::Framebuffer(scr::kCubeFaceW * opt.reflections, scr::kCubeFaceH * opt.reflections);
+                    static int next_face = 0;
+                    cube_fb.wide = true;
+                    cube_renderer.set_threads(std::max(2, int(std::thread::hardware_concurrency()) / 2));
+                    const float cx = player ? float(draw_player.pos_x) : view_cam.x;
+                    const float cy = player ? float(draw_player.pos_y) + 250.0f : view_cam.y;
+                    const float cz = player ? float(draw_player.pos_z) : view_cam.z;
+                    constexpr int faces = 6;  // (all of them every picture: cheap enough, and no lag)
+                    for (int k = 0; k < faces; ++k) {
+                        const int face = next_face++ % 6;
+                        const scr::Camera cc = scr::cube_face_camera(cx, cy, cz, face, 30000.0f * float(opt.reflections));
+                        hw_sink->set_cube_face(face);
+                        cube_renderer.set_sink(hw_sink);
+                        cube_renderer.draw_track(*track, cc, cube_fb, 0);
+                        cube_renderer.set_sink(nullptr);
+                    }
+                    hw_sink->set_cube_face(-1);
+                    if (!opt.dump_cube.empty() && frame + 1 >= opt.frames)
+                        for (int face = 0; face < 6; ++face) {
+                            std::vector<uint8_t> px;
+                            int w = 0, h = 0;
+                            if (!hw_sink->read_cube_face(face, px, w, h)) break;
+                            scr::SurfacePtr s(SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32));
+                            for (int y = 0; y < h; ++y) std::memcpy(static_cast<uint8_t*>(s->pixels) + y * s->pitch, px.data() + size_t(y) * size_t(w) * 4, size_t(w) * 4);
+                            scr::save_image(s.get(), opt.dump_cube + std::to_string(face) + ".png");
+                        }
+                }
                 mark(scr::prof::Fill);
                 // MIRRO / UPDOW: race_frame flips the 3D picture (not the HUD) after drawing it
                 if (fb.layered()) {
@@ -2767,6 +2851,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     now.fog = mv.fog;
                     now.scaling = mv.scaling;
                     now.textures = mv.textures;
+                    now.reflections = mv.reflections;
+                    now.specular = mv.specular;
                     const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                     now.widescreen = mv.widescreen;
                     now.view_distance = mv.view_distance;

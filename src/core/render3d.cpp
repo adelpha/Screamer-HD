@@ -299,6 +299,7 @@ void Renderer::Geo::clear() {
     deferred_verts.clear();
     fills.clear();
     tris.clear();
+    tri_normals.clear();
     tri_rows.clear();
     stats = {};
     edge_slack = 0;
@@ -558,6 +559,13 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
                 const size_t vi = f.vtx[size_t(i)];
                 if (vi >= nv) { n = 0; break; }
                 ClipVert cv{g.wx[vi], g.wy[vi], g.wz[vi], 0, 0};
+                if (sink_) {
+                    // (the hardware renderer's reflections: the corner's normal in camera space)
+                    const auto& sn = f.smooth[size_t(i)];
+                    float rnx, rny, rnz;
+                    apply(prot, sn[0], sn[1], sn[2], rnx, rny, rnz);
+                    apply(view_, rnx, rny, rnz, cv.nx, cv.ny, cv.nz);
+                }
                 if (mat && env && (mat->type >> 1) == 5) {
                     cv.u = float(g.env_uv[vi][0]) * float(mat->width) / 256.0f;
                     cv.v = float(g.env_uv[vi][1]) * float(mat->height) / 256.0f;
@@ -632,11 +640,12 @@ RenderStats Renderer::finish() {
             const Geo& o = job_geo_[k];
             if (o.tris.empty()) continue;
             const SceneBatch::Kind kind = o.painter ? SceneBatch::Painter : o.bias_test_only ? SceneBatch::BiasTest : SceneBatch::Normal;
-            f.batches.push_back({kind, o.tris.data(), o.tris.size(), o.fills.data()});
+            f.batches.push_back({kind, o.tris.data(), o.tris.size(), o.fills.data(), o.tri_normals.size() == o.tris.size() ? o.tri_normals.data() : nullptr});
         }
-        if (!g.tris.empty()) f.batches.push_back({SceneBatch::Deferred, g.tris.data(), g.tris.size(), g.fills.data()});
+        if (!g.tris.empty()) f.batches.push_back({SceneBatch::Deferred, g.tris.data(), g.tris.size(), g.fills.data(), g.tri_normals.size() == g.tris.size() ? g.tri_normals.data() : nullptr});
         sink_->draw_scene(f);
         g.tris.clear();
+        g.tri_normals.clear();
         g.tri_rows.clear();
         g.fills.clear();
         job_count_ = 0;
@@ -713,6 +722,7 @@ RenderStats Renderer::finish() {
         fill_rows_(ctx, y0, y1, list.data(), list.size());
     });
     g.tris.clear();
+    g.tri_normals.clear();
     g.tri_rows.clear();
     g.fills.clear();
     job_count_ = 0;
@@ -903,7 +913,8 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
         if (ain != bin) {
             const float t = (-kNear - a.z) / (b.z - a.z);
             sealed[n] = !ain && open;
-            poly[n++] = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, -kNear, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t};
+            poly[n++] = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, -kNear, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t,
+                         a.nx + (b.nx - a.nx) * t, a.ny + (b.ny - a.ny) * t, a.nz + (b.nz - a.nz) * t};
         }
     }
     if (n < 3) return;
@@ -936,6 +947,8 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.painter = g.painter ? 1 : 0;
     fill.part = g.painter ? g.part : 0;
     fill.paint = g.paint ? 1 : 0;
+    // (ours) a car's surfaces for the hardware renderer's reflections: 1 paint, 2 glass, 3 wheels
+    fill.reflect = !g.painter ? 0 : (g.part & 32) ? 3 : mat && (mat->type >> 1) == 5 ? 2 : 1;
     fill.bias_test_only = g.bias_test_only ? 1 : 0;
     fill.edge_slack = fill.writes_depth ? g.edge_slack : 0.0f;
     fill.seal_behind = open_edges != 0xff;
@@ -1008,6 +1021,10 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
         // last and first triangle of the fan, and cuts through the polygon otherwise)
         const uint8_t seal = open_edges == 0xff ? uint8_t(7) : uint8_t((sealed[t] ? 1 : 0) | (t + 2 == n && sealed[n - 1] ? 2 : 0) | (t == 1 && sealed[0] ? 4 : 0));
         g.tris.push_back({a, b, c, y0, y1, x0, x1, fill_index, seal});
+        if (sink_) {
+            const ClipVert &pa = poly[0], &pb = poly[t], &pc = poly[t + 1];
+            g.tri_normals.push_back({pa.nx, pa.ny, pa.nz, pb.nx, pb.ny, pb.nz, pc.nx, pc.ny, pc.nz});
+        }
         g.tri_rows.push_back({y0, y1});
         used = true;
     }
@@ -1015,6 +1032,35 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
 }
 
 Mat3 placement_rotation(float ax, float ay, float az) { return rotation(ax, -ay, az); }
+
+Mat3 view_matrix(const Camera& cam) {
+    Mat3 v{};
+    const float s0 = std::sin(cam.pitch * kAngle), c0 = std::cos(cam.pitch * kAngle);
+    const float s1 = std::sin(cam.yaw * kAngle), c1 = std::cos(cam.yaw * kAngle);
+    const float s2 = std::sin(cam.roll * kAngle), c2 = std::cos(cam.roll * kAngle);
+    const float t = s1 * s0, u = c1 * s0;
+    v.m[0][0] = c2 * c1 - t * s2;    v.m[0][1] = s2 * c0; v.m[0][2] = u * s2 + s1 * c2;
+    v.m[1][0] = -(c2 * t + c1 * s2); v.m[1][1] = c2 * c0; v.m[1][2] = u * c2 - s1 * s2;
+    v.m[2][0] = -(c0 * s1);          v.m[2][1] = -s0;     v.m[2][2] = c1 * c0;
+    return v;
+}
+
+Camera cube_face_camera(float x, float y, float z, int face, float far_depth) {
+    static constexpr float kYaw[6] = {0, 512, 1024, 1536, 0, 0}, kPitch[6] = {0, 0, 0, 0, 512, 1536};
+    Camera c;
+    c.x = x;
+    c.y = y;
+    c.z = z;
+    c.yaw = kYaw[face % 6];
+    c.pitch = kPitch[face % 6];
+    c.fine_sky = true;
+    // (wide: the focal length in the picture's 240ths across and 200ths down, both its half)
+    c.focal = 100.0f;
+    c.center_y = 100.0f;
+    c.far_depth = far_depth;
+    c.far_distance = std::max(far_depth, 8192.0f) * 1.5f;
+    return c;
+}
 
 ScreenProjection::ScreenProjection(const Camera& cam, const Framebuffer& fb) {
     // (the view matrix and projection of Renderer::begin and draw_polygon)

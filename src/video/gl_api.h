@@ -27,6 +27,7 @@ namespace scr::gl {
     X(PFNGLDELETEVERTEXARRAYSPROC, DeleteVertexArrays)                         \
     X(PFNGLENABLEVERTEXATTRIBARRAYPROC, EnableVertexAttribArray)               \
     X(PFNGLFRAMEBUFFERTEXTURE2DPROC, FramebufferTexture2D)                     \
+    X(PFNGLFRAMEBUFFERTEXTURELAYERPROC, FramebufferTextureLayer)               \
     X(PFNGLGENBUFFERSPROC, GenBuffers)                                         \
     X(PFNGLGENFRAMEBUFFERSPROC, GenFramebuffers)                               \
     X(PFNGLGENVERTEXARRAYSPROC, GenVertexArrays)                               \
@@ -45,6 +46,7 @@ namespace scr::gl {
     X(PFNGLUNIFORM1FVPROC, Uniform1fv)                                         \
     X(PFNGLUNIFORM2IPROC, Uniform2i)                                           \
     X(PFNGLUNIFORMMATRIX4FVPROC, UniformMatrix4fv)                             \
+    X(PFNGLUNIFORMMATRIX3FVPROC, UniformMatrix3fv)                             \
     X(PFNGLUSEPROGRAMPROC, UseProgram)                                         \
     X(PFNGLVERTEXATTRIBPOINTERPROC, VertexAttribPointer)                       \
     X(PFNGLVERTEXATTRIBIPOINTERPROC, VertexAttribIPointer)                     \

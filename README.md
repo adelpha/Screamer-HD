@@ -322,6 +322,15 @@ translucent and darkening materials (glass, shadows, smoke) work through the pal
 tables and cannot be replaced. The software renderer always draws the originals.
 `--textures DIR` reads another folder, `--textures off` none.
 
+#### Reflections and highlights
+
+With the hardware renderer the cars reflect the world: a cube of the track around the player's
+car is drawn on the graphics card (all six faces every picture; larger with HIGH) and every
+car samples it, strongest in the glass, less in the paint and least in the wheels; the car select
+shows a studio instead (a `studio.png` in the textures folder replaces it: all round in one picture twice as wide as high, straight up along its top edge). HIGHLIGHTS adds the sun's on top. No sky shows where its sun is:
+in photo mode (F8) **N** puts it where the camera looks (so it can be matched to the shadows
+painted on the buildings); it is kept per track in SUNS.TXT beside CHOICE.DAT.
+
 #### Paint: tintable cars
 
 A car texture can also come as layers, so that the player's car can be repainted:
@@ -428,7 +437,9 @@ The menus are the original's 3D menus, rebuilt. New pages:
   the screen; switching makes the window again), and for the hardware renderer FILTER
   (NEAREST/BILINEAR/TRILINEAR), ANISO (OFF to 16X), AA (OFF/2X/4X/8X), FADE (DITHER/FOG), and
   SCALE (SHARP/PIXEL/SMOOTH: how a picture smaller than the window is enlarged) and TEXTURES
-  (ORIGINAL/CUSTOM: replacement textures, see above). Pages with more than six lines scroll.
+  (ORIGINAL/CUSTOM: replacement textures, see above), REFLECTIONS (OFF/LOW/HIGH: the scene round
+  the player's car reflected in the cars' paint, glass and wheels) and HIGHLIGHTS (OFF/ON: the
+  sun on them). Pages with more than six lines scroll.
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
 
 DETAIL works as in the original: LOW loads the low-detail track and has no moving scenery;

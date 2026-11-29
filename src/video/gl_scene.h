@@ -36,6 +36,11 @@ public:
     void set_textures(std::shared_ptr<const TexturePack> pack);
     // The colours of the player's car's tint layers (applied at the next scene, a few ms).
     void set_tints(const TintTable& tints);
+    // The next draw_scene()s go into this face (0..5) of the reflections' cube, -1 the picture.
+    void set_cube_face(int face) override;
+    GLuint cube_texture() const;  // (2D array, 6 layers; 0: none yet)
+    void set_sun(float x, float y, float z, float strength) override;
+    bool read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& h) override;
     // The last scene drawn (RGBA, width x height, top row first), or 0.
     GLuint texture() const;
     int width() const;

@@ -65,6 +65,7 @@ struct Fill {
     uint8_t painter;        // a car's polygon: writes its depths negated (see Renderer::Geo::painter)
     uint8_t part;           // and which of the car's parts it is in (1..15 in drawing order, +16 a card, +32 a wheel)
     uint8_t paint;          // (ours) the player's car's tinted paint (Pose::paint; hardware renderer)
+    uint8_t reflect;        // (ours) a car's surface for reflections: 0 none, 1 paint, 2 glass, 3 wheels
     uint8_t bias_test_only; // depth_bias only decides whether a pixel is drawn; the depth written is the real one
     float depth_bias;       // in units of d = 128 - z
     float edge_slack;       // pixels the polygon reaches past its edges

@@ -93,7 +93,15 @@ TEST_CASE("textures: a folder of replacements") {
     REQUIRE(b1.has_value());
     CHECK(b1->pixels[0] == 21);
     CHECK(!p.load(0xb, 2).has_value());  // no file for frame 2
+    CHECK(p.studio().empty());
     CHECK(scr::TexturePack::scan((dir / "missing").string()).empty());
+    // studio.png in the folder itself (not below it) is the car select's surroundings
+    fs::create_directories(dir / "only" / "below");
+    write(dir / "only" / "below" / "studio.png", 4, 2, 5);
+    CHECK(scr::TexturePack::scan((dir / "only").string()).empty());
+    write(dir / "only" / "Studio.PNG", 4, 2, 5);
+    CHECK(!scr::TexturePack::scan((dir / "only").string()).empty());
+    CHECK(!scr::TexturePack::scan((dir / "only").string()).studio().empty());
     fs::remove_all(dir);
 }
 
