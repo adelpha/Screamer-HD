@@ -1224,7 +1224,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
     };
-    std::map<std::string, Sun> suns{{"MAP3", {0.45f, 0.75f, 0.48f, 0.35f}}, {"MAP4", {0.3f, 0.85f, 0.3f, 0.25f}}};
+    std::map<std::string, Sun> suns{{"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
+                                    {"MAP3", {0.45f, 0.75f, 0.48f, 0.35f}}, {"MAP4", {0.3f, 0.85f, 0.3f, 0.25f}}};
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
