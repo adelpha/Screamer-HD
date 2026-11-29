@@ -538,48 +538,55 @@ struct GlScene::Impl {
         cube_h = nh;
         return true;
     }
-    // The car select's studio (after StOo's drawing) from its middle in a direction (y up): a
-    // honeycomb of light on the ceiling, four glowing strips on the dark walls, a pale horizon and
-    // a grey floor. The brightness, and how much of it is a light's.
-    static float studio(float dx, float dy, float dz, float& light) {
+    // The car select's studio from its middle in a direction (y up): a box room with a honeycomb of
+    // light for a ceiling (StOo's drawing), upright strips with a glow along its dark side walls,
+    // pale end walls and a polished floor that mirrors it all. The brightness, and how much of it
+    // is a light's.
+    static float studio(float dx, float dy, float dz, float& light, bool mirrored = false) {
+        constexpr float kSide = 1.0f, kEnd = 2.0f, kTop = 0.85f, kFloor = 0.3f;
         const auto soft = [](float lo, float hi, float v) {
             const float t = std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f);
             return t * t * (3.0f - 2.0f * t);
         };
-        constexpr float kDeg = 57.29577951f;
-        const float el = std::asin(std::clamp(dy, -1.0f, 1.0f)) * kDeg;
-        float base = 0.135f;
-        light = 0.0f;
-        // the horizon, a little below the car's middle, and the floor under it
-        constexpr float kHorizon = -15.5f;
-        if (el < kHorizon) base = 0.145f + 0.095f * soft(-30.0f, -85.0f, el);
-        base += (el > kHorizon ? 0.17f * std::exp((kHorizon - el) / 7.0f) : 0.17f * std::exp((el - kHorizon) / 4.0f));
-        // the strips, hard-edged with a glow round them
-        const float az = std::remainder(std::atan2(dx, -dz) * kDeg - 56.0f, 90.0f);
-        const float ox = std::max(0.0f, std::fabs(az) - 4.8f), oy = std::max({0.0f, el - 41.5f, -14.5f - el});
-        const float away = std::sqrt(ox * ox + oy * oy);
-        light = std::max(1.0f - soft(0.0f, 0.8f, away), 0.72f * std::exp(-away * away / 40.0f));
-        // the ceiling: hexagons on a flat plane, their edges lit
-        if (dy > 0.1f) {
-            const float u = dx / dy * 4.4f, v = dz / dy * 4.4f, r = std::sqrt(dx * dx + dz * dz) / dy;
-            const float inside = 1.0f - soft(0.86f, 0.9f, r);
-            if (inside > 0.0f) {
-                constexpr float kS = 1.7320508f;
-                const auto wrap = [](float a, float m) { return a - m * std::floor(a / m); };
-                const float ax = wrap(u, 1.0f) - 0.5f, ay = wrap(v, kS) - kS * 0.5f;
-                const float bx = wrap(u - 0.5f, 1.0f) - 0.5f, by = wrap(v - kS * 0.5f, kS) - kS * 0.5f;
-                const bool first = ax * ax + ay * ay < bx * bx + by * by;
-                const float px = std::fabs(first ? ax : bx), py = std::fabs(first ? ay : by);
-                const float edge = 0.5f - std::max(px, px * 0.5f + py * kS * 0.5f);  // 0 on the cell's edge
-                const float cell = std::max(1.0f - soft(0.05f, 0.09f, edge), 0.35f * std::exp(-edge * 14.0f));
-                base = base * (1.0f - inside) + 0.03f * inside;
-                light = std::max(light, cell * inside);
+        const auto to = [](float d, float at) { return std::fabs(d) > 1e-5f ? at / std::fabs(d) : 1e9f; };
+        const float tx = to(dx, kSide), tz = to(dz, kEnd), ty = to(dy, dy > 0 ? kTop : kFloor);
+        const float t = std::min({tx, ty, tz});
+        const float x = dx * t, y = dy * t, z = dz * t;
+        float base, lit = 0.0f;
+        if (t == ty && dy > 0) {
+            // hexagons, their edges lit
+            constexpr float kS = 1.7320508f, kCells = 4.4f / kTop;  // (cells to the room's unit)
+            const auto wrap = [](float a, float m) { return a - m * std::floor(a / m); };
+            const float u = x * kCells, v = z * kCells;
+            const float ax = wrap(u, 1.0f) - 0.5f, ay = wrap(v, kS) - kS * 0.5f;
+            const float bx = wrap(u - 0.5f, 1.0f) - 0.5f, by = wrap(v - kS * 0.5f, kS) - kS * 0.5f;
+            const bool first = ax * ax + ay * ay < bx * bx + by * by;
+            const float px = std::fabs(first ? ax : bx), py = std::fabs(first ? ay : by);
+            const float edge = 0.5f - std::max(px, px * 0.5f + py * kS * 0.5f);  // 0 on the cell's edge
+            base = 0.04f;
+            lit = std::max(1.0f - soft(0.05f, 0.09f, edge), 0.35f * std::exp(-edge * 14.0f));
+        } else if (t == ty) {
+            if (mirrored) {
+                light = 0.0f;
+                return 0.2f;
             }
+            float l2 = 0.0f;
+            const float seen = studio(dx, -dy, dz, l2, true);  // (what the floor mirrors, more at a glancing angle)
+            const float gloss = 0.3f + 0.5f * std::pow(1.0f - std::fabs(dy), 3.0f);
+            light = l2 * gloss;
+            return 0.2f * (1.0f - gloss) + seen * gloss + 0.05f;
+        } else if (t == tx) {
+            base = 0.08f;
+            const float ox = std::max(0.0f, std::fabs(std::remainder(z + 0.125f, 0.25f)) - 0.035f);
+            const float oy = std::max({0.0f, y - 0.66f, -0.18f - y});
+            const float away = std::sqrt(ox * ox + oy * oy);
+            lit = std::max(1.0f - soft(0.0f, 0.012f, away), 0.45f * std::exp(-away * away / 0.0016f));
+        } else {
+            base = 0.42f + 0.1f * soft(-kFloor, kTop, y);
         }
-        base *= 1.35f;  // (the backdrop's tint darkens it again)
-        return base + (1.0f - base) * light;
+        light = lit;
+        return base + (1.0f - base) * lit;
     }
-
     // The menus' cube (ours): no world to reflect, so a studio's (studio), all but its lights tinted
     // with the backdrop's average colour; or the texture folder's studio.png as it is.
     const PcxImage* studio_of = nullptr;
