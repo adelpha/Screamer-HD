@@ -209,7 +209,7 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
 | H | Hide the picked faces (DEPTH PURE only) |
 | T | The piece's texture tiles where you move its corners, or stretches with them; ground sheets and cliffs tile to begin with (DEPTH PURE only) |
-| [ / ] | Turn what is picked about the axis shown, 1 degree (Shift: 15, Ctrl: a tenth; K first for the whole piece) |
+| Mouse wheel, [ / ] | Turn what is picked about the axis shown, 1 degree (Shift: 15, Ctrl: a tenth; K first for the whole piece) |
 | R / Shift+R | The next axis (x red, y - up - green, z yellow) / the world's axes or the piece's own |
 | P | Swap DEPTH ORIGINAL and PURE, which have edits of their own |
 | X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |

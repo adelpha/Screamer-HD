@@ -1700,6 +1700,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             else edit_note = "CANNOT SAVE " + path;
         }
     };
+    // what is picked turned about the axis, so many steps ([ and ], the mouse wheel)
+    auto edit_turn = [&](float steps, bool shift, bool ctrl) {
+        const float by = (shift ? 15.0f : ctrl ? 0.1f : 1.0f) * steps;
+        if (editor->selection().empty()) {
+            edit_note = "PICK SOMETHING FIRST (K: THE WHOLE PIECE)";
+        } else if (editor->rotate(editor->axis(edit_axis, edit_own_axes), by)) {
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "TURNED ABOUT %c%s", "XYZ"[edit_axis], edit_own_axes ? " (THE PIECE'S OWN)" : "");
+            edit_changed(buf);
+        }
+    };
     // window position (SDL's) -> framebuffer pixel
     auto mouse_to_fb = [&](float wx, float wy, float& fx, float& fy) {
         int ww = 1, wh = 1, ow = 1, oh = 1;
@@ -1826,14 +1837,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         else edit_axis = (edit_axis + 1) % 3;
                         edit_note = std::string("TURNS ABOUT ") + "XYZ"[edit_axis] + (edit_own_axes ? " (THE PIECE'S OWN)" : edit_axis == 1 ? " (UP)" : " (THE WORLD'S)");
                     } else if (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET) {
-                        const float by = shift ? 15.0f : ctrl ? 0.1f : 1.0f;
-                        if (editor->selection().empty()) {
-                            edit_note = "PICK SOMETHING FIRST (K: THE WHOLE PIECE)";
-                        } else if (editor->rotate(editor->axis(edit_axis, edit_own_axes), ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ? -by : by)) {
-                            char buf[96];
-                            std::snprintf(buf, sizeof buf, "TURNED ABOUT %c%s", "XYZ"[edit_axis], edit_own_axes ? " (THE PIECE'S OWN)" : "");
-                            edit_changed(buf);
-                        }
+                        edit_turn(ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ? -1.0f : 1.0f, shift, ctrl);
                     } else if (k == SDLK_T && !ev.key.repeat) {
                         bool tiles = false;
                         if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
@@ -1961,6 +1965,14 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
                 else if (ev.key.key == SDLK_F12 && !ev.key.repeat) {
                     screenshot_pending = true;  // saved once the next frame is drawn
+                }
+                break;
+            case SDL_EVENT_MOUSE_WHEEL:
+                if (freecam && editing && !editor->dragging() && !editor->selection().empty()) {
+                    // (Shift may turn the wheel sideways)
+                    const float steps = ev.wheel.y != 0 ? ev.wheel.y : ev.wheel.x;
+                    const SDL_Keymod mod = SDL_GetModState();
+                    if (steps != 0) edit_turn(steps, (mod & SDL_KMOD_SHIFT) != 0, (mod & SDL_KMOD_CTRL) != 0);
                 }
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -2878,7 +2890,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE PIECE",
                         "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
                         "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
-                        "[ ] TURN (SHIFT 15, CTRL 1/10 DEGREE)   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES   K FIRST FOR THE PIECE",
+                        "WHEEL OR [ ] TURN (SHIFT 15, CTRL 1/10 DEGREE)   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES   K FIRST FOR THE PIECE",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                     };
