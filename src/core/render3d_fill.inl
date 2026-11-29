@@ -488,7 +488,7 @@ void fill_tri(const FillContext& c, const Tri& t, const Fill& fl, int band0, int
                     const VF c0 = vmax(w0, none), c1 = vmax(w1, none), c2 = vmax(w2, none);
                     const VF on = vdiv(vadd(vadd(vmul(c0, viza), vmul(c1, vizb)), vmul(c2, vizc)), vadd(vadd(c0, c1), c2));
                     const VF in_tri = vand(vand(vcmpge(w0, none), vcmpge(w1, none)), vcmpge(w2, none));
-                    test_iz = vor(vand(in_tri, iz), vandnot(in_tri, on));
+                    test_iz = vor(vand(in_tri, iz), vandnot(in_tri, vmin(iz, on)));
                 }
                 VF tz = bias ? vdiv(test_iz, vmax(small, vsub(one, vmul(vbias, test_iz)))) : test_iz;
                 if (behind) {

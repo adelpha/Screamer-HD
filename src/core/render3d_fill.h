@@ -62,7 +62,7 @@ struct Fill {
     // further away: they fill cracks, but any surface that really is there shows instead.
     bool seal_behind;
     const MipTexture* mip;  // the smaller versions to draw from where the texture is squeezed, or null
-    // The pixels past the polygon's own edges have the depth of its edge there: on a face seen
+    // The pixels past the polygon's own edges are no nearer than its edge there: on a face seen
     // nearly edge on, the plane carried on past an edge comes towards the eye quickly.
     bool cap_iz;
     uint8_t painter;        // a car's polygon: writes its depths negated (see Renderer::Geo::painter)

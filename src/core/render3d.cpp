@@ -994,6 +994,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
             fill.edge_slack = (std::min(1.0f, width * kStripWiden) - width) * 0.5f;
             fill.depth_bias += kStripBias;
             fill.seal_behind = false;
+            fill.cap_iz = false;
             sealed.fill(true);
         }
     }    // mat10_draw takes its frame from the instance's +0x3c word, the others from the

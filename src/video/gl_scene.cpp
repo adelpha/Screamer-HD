@@ -282,9 +282,9 @@ void main() {
     }
     float diz = iz;
     if (v_izs.x > 0.0 && any(lessThan(v_w, vec3(0.0)))) {
-        // (past an edge: the depth of the edge there)
+        // (past an edge: no nearer than the edge there)
         vec3 k = max(v_w, vec3(0.0));
-        diz = dot(k, v_izs) / (k.x + k.y + k.z);
+        diz = min(iz, dot(k, v_izs) / (k.x + k.y + k.z));
     }
     float tz = bias != 0.0 ? diz / max(1e-3, 1.0 - bias * diz) : diz;
     // pixels past the polygon's own edges (sealing): as if a little further away
