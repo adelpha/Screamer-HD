@@ -348,6 +348,18 @@ TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours foll
         REQUIRE(e.undo());
         REQUIRE(e.undo());
     }
+    // scaled about the middle: one way, or every way
+    {
+        e.select_face({1, 0, 0}, false);
+        e.select_piece();
+        const std::array<float, 3> x{1, 0, 0};
+        REQUIRE(e.scale(&x, 2.0f));
+        CHECK((distance(e.position(corner(e, 1, 0, 0)), {-1000.0f, 0.0f, 5000.0f}) < 1.0f));
+        REQUIRE(e.undo());
+        REQUIRE(e.scale(nullptr, 0.5f));
+        CHECK((distance(e.position(corner(e, 1, 0, 0)), {500.0f, 0.0f, 5250.0f}) < 1.0f));
+        REQUIRE(e.undo());
+    }
     // hidden
     e.select_face({0, 0, 2}, false);
     REQUIRE(e.hide_faces());

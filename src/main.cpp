@@ -1655,8 +1655,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     scr::TrackEditor::Colors edit_colors;
     int edit_hover = -1, edit_hover_edge = -1;
     std::array<float, 3> edit_drag_mid{};
-    int edit_axis = 1;  // what [ and ] turn about
+    int edit_axis = 1;  // what the wheel (or [ and ]) turns about
     bool edit_own_axes = false;
+    bool edit_scale = false;  // O: the wheel scales instead,
+    int edit_scale_axis = 3;  // along this axis (3: every way)
+    bool edit_scale_own = true;
     std::string edit_note;  // the last thing done, shown under the help
     auto set_editing = [&](bool on) {
         if (on && !editor && track) {
@@ -1702,11 +1705,19 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     };
     // what is picked turned about the axis, so many steps ([ and ], the mouse wheel)
     auto edit_turn = [&](float steps, bool shift, bool ctrl) {
-        const float by = (shift ? 15.0f : ctrl ? 0.1f : 1.0f) * steps;
+        char buf[96];
         if (editor->selection().empty()) {
             edit_note = "PICK SOMETHING FIRST (K: THE WHOLE PIECE)";
-        } else if (editor->rotate(editor->axis(edit_axis, edit_own_axes), by)) {
-            char buf[96];
+        } else if (edit_scale) {
+            // 5 percent a step (Shift 50, Ctrl 1)
+            const float by = std::pow(shift ? 1.5f : ctrl ? 1.01f : 1.05f, steps);
+            const auto ax = editor->axis(edit_scale_axis % 3, edit_scale_own);
+            if (editor->scale(edit_scale_axis < 3 ? &ax : nullptr, by)) {
+                std::snprintf(buf, sizeof buf, "SCALED %s%s", edit_scale_axis == 3 ? "EVERY WAY" : edit_scale_axis == 0 ? "ALONG X" : edit_scale_axis == 1 ? "ALONG Y" : "ALONG Z",
+                              edit_scale_axis < 3 && edit_scale_own ? " (THE PIECE'S OWN)" : "");
+                edit_changed(buf);
+            }
+        } else if (editor->rotate(editor->axis(edit_axis, edit_own_axes), (shift ? 15.0f : ctrl ? 0.1f : 1.0f) * steps)) {
             std::snprintf(buf, sizeof buf, "TURNED ABOUT %c%s", "XYZ"[edit_axis], edit_own_axes ? " (THE PIECE'S OWN)" : "");
             edit_changed(buf);
         }
@@ -1832,10 +1843,20 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         else if (editor->copy_pieces(-std::cos(a) * 300.0f, 0, -std::sin(a) * 300.0f)) edit_changed("COPIED");
                         else edit_note = "ONLY IN DEPTH PURE (P)";
                     } else if (k == SDLK_R && !ev.key.repeat) {
-                        // R: the axis [ and ] turn about; Shift+R: the world's axes or the piece's own
-                        if (shift) edit_own_axes = !edit_own_axes;
-                        else edit_axis = (edit_axis + 1) % 3;
-                        edit_note = std::string("TURNS ABOUT ") + "XYZ"[edit_axis] + (edit_own_axes ? " (THE PIECE'S OWN)" : edit_axis == 1 ? " (UP)" : " (THE WORLD'S)");
+                        // R: the axis the wheel turns about or scales along; Shift+R: the world's axes or the piece's own
+                        if (edit_scale) {
+                            if (shift) edit_scale_own = !edit_scale_own;
+                            else edit_scale_axis = (edit_scale_axis + 1) % 4;
+                            edit_note = edit_scale_axis == 3 ? std::string("SCALES EVERY WAY")
+                                                             : std::string("SCALES ALONG ") + "XYZ"[edit_scale_axis] + (edit_scale_own ? " (THE PIECE'S OWN)" : edit_scale_axis == 1 ? " (UP)" : " (THE WORLD'S)");
+                        } else {
+                            if (shift) edit_own_axes = !edit_own_axes;
+                            else edit_axis = (edit_axis + 1) % 3;
+                            edit_note = std::string("TURNS ABOUT ") + "XYZ"[edit_axis] + (edit_own_axes ? " (THE PIECE'S OWN)" : edit_axis == 1 ? " (UP)" : " (THE WORLD'S)");
+                        }
+                    } else if (k == SDLK_O && !ev.key.repeat) {
+                        edit_scale = !edit_scale;
+                        edit_note = edit_scale ? "WHEEL SCALES" : "WHEEL TURNS";
                     } else if (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET) {
                         edit_turn(ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ? -1.0f : 1.0f, shift, ctrl);
                     } else if (k == SDLK_T && !ev.key.repeat) {
@@ -2881,16 +2902,19 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_hover_edge = edit_look || !edges ? -1 : editor->pick_edge(cam, fb, &renderer3d, mx, my, radius);
                     }
                     if (!editor->selection().empty())
-                        editor->draw_axis(cam, fb, editor->axis(edit_axis, edit_own_axes),
-                                          edit_axis == 0 ? edit_colors.gap : edit_axis == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
+                        for (int k = 0; k < 3; ++k)
+                            if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
+                                editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
+                                                  k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
                     editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f);
                     const char* const kHelp[] = {
                         opt.pure_depth ? "EDIT MODE: DEPTH PURE (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK"
                                        : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
-                        "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE PIECE",
+                        "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE WHOLE PIECE",
                         "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
                         "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
-                        "WHEEL OR [ ] TURN (SHIFT 15, CTRL 1/10 DEGREE)   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES   K FIRST FOR THE PIECE",
+                        edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
+                                   : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                     };

@@ -418,7 +418,7 @@ void tile_moved(Part& part, const std::vector<std::array<float, 3>>& moves, bool
     const std::array<float, 3>* rest = nullptr;
     const auto size2 = [](const std::array<float, 3>& d) { return d[0] * d[0] + d[1] * d[1] + d[2] * d[2]; };
     for (size_t v = 0; v < moves.size(); ++v)
-        if (used[v] && (!rest || size2(moves[v]) < size2(*rest))) rest = &moves[v];
+        if (used[v] && (!rest || size2(moves[v]) < size2(*rest) * 0.98f - 1.0f)) rest = &moves[v];  // (alike: the first)
     if (!rest) return;
     if (turned) {
         // (a turning taken back leaves all corners moved alike: what most of them are moved by)
@@ -1233,6 +1233,25 @@ bool TrackEditor::rotate(const std::array<float, 3>& axis, float degrees) {
             edits_.ops.push_back({MeshOp::Turn, p, 0, 0, by});
         }
     }
+    remember(before);
+    commit();
+    return true;
+}
+
+bool TrackEditor::scale(const std::array<float, 3>* axis, float factor) {
+    std::array<float, 3> mid{};
+    if (!(factor > 0) || factor == 1.0f || !selected_middle(mid)) return false;
+    const State before = state();
+    std::set<int> done;
+    for (const auto& item : selection_)
+        for (const int c : item)
+            if (done.insert(c).second) {
+                auto p = position(c);
+                const std::array<float, 3> d{p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]};
+                const float along = axis ? d[0] * (*axis)[0] + d[1] * (*axis)[1] + d[2] * (*axis)[2] : 0.0f;
+                for (size_t k = 0; k < 3; ++k) p[k] += (axis ? (*axis)[k] * along : d[k]) * (factor - 1.0f);
+                set_position(c, p);
+            }
     remember(before);
     commit();
     return true;
