@@ -1655,6 +1655,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     scr::TrackEditor::Colors edit_colors;
     int edit_hover = -1, edit_hover_edge = -1;
     std::array<float, 3> edit_drag_mid{};
+    int edit_axis = 1;  // what [ and ] turn about
+    bool edit_own_axes = false;
     std::string edit_note;  // the last thing done, shown under the help
     auto set_editing = [&](bool on) {
         if (on && !editor && track) {
@@ -1818,23 +1820,19 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
                         else if (editor->copy_pieces(-std::cos(a) * 300.0f, 0, -std::sin(a) * 300.0f)) edit_changed("COPIED");
                         else edit_note = "ONLY IN DEPTH PURE (P)";
-                    } else if (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET || k == SDLK_HOME ||
-                               k == SDLK_END || ev.key.scancode == SDL_SCANCODE_SEMICOLON || ev.key.scancode == SDL_SCANCODE_APOSTROPHE) {
-                        // [ ] turn it as seen from above, Home / End tilt it away from the eye or
-                        // towards it, ; ' roll it on the screen
+                    } else if (k == SDLK_R && !ev.key.repeat) {
+                        // R: the axis [ and ] turn about; Shift+R: the world's axes or the piece's own
+                        if (shift) edit_own_axes = !edit_own_axes;
+                        else edit_axis = (edit_axis + 1) % 3;
+                        edit_note = std::string("TURNS ABOUT ") + "XYZ"[edit_axis] + (edit_own_axes ? " (THE PIECE'S OWN)" : edit_axis == 1 ? " (UP)" : " (THE WORLD'S)");
+                    } else if (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET) {
                         const float by = shift ? 15.0f : ctrl ? 0.1f : 1.0f;
-                        const float a = fc_yaw * 3.1415927f / 1024.0f;
-                        const bool yaw = ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET;
-                        const bool tilt = k == SDLK_HOME || k == SDLK_END;
-                        const bool back = ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET || k == SDLK_END || ev.key.scancode == SDL_SCANCODE_APOSTROPHE;
-                        std::array<float, 3> axis{0, 1, 0};
-                        if (tilt) axis = {-std::cos(a), 0, -std::sin(a)};  // the screen's right
-                        else if (!yaw) axis = {std::sin(a), 0, -std::cos(a)};  // away from the eye
-                        if (k == SDLK_INSERT) {
-                        } else if (editor->selection().empty()) {
+                        if (editor->selection().empty()) {
                             edit_note = "PICK SOMETHING FIRST (K: THE WHOLE PIECE)";
-                        } else if (editor->rotate(axis, back ? -by : by)) {
-                            edit_changed("TURNED");
+                        } else if (editor->rotate(editor->axis(edit_axis, edit_own_axes), ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ? -by : by)) {
+                            char buf[96];
+                            std::snprintf(buf, sizeof buf, "TURNED ABOUT %c%s", "XYZ"[edit_axis], edit_own_axes ? " (THE PIECE'S OWN)" : "");
+                            edit_changed(buf);
                         }
                     } else if (k == SDLK_T && !ev.key.repeat) {
                         bool tiles = false;
@@ -2870,6 +2868,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_hover = edit_look || edges ? -1 : editor->pick_corner(cam, fb, &renderer3d, mx, my, radius);
                         edit_hover_edge = edit_look || !edges ? -1 : editor->pick_edge(cam, fb, &renderer3d, mx, my, radius);
                     }
+                    if (!editor->selection().empty())
+                        editor->draw_axis(cam, fb, editor->axis(edit_axis, edit_own_axes),
+                                          edit_axis == 0 ? edit_colors.gap : edit_axis == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
                     editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f);
                     const char* const kHelp[] = {
                         opt.pure_depth ? "EDIT MODE: DEPTH PURE (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK"
@@ -2877,7 +2878,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE PIECE",
                         "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
                         "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
-                        "[ ] TURN   HOME END TILT   ; ' ROLL   (SHIFT 15, CTRL 1/10 DEGREE)   K FIRST FOR THE PIECE",
+                        "[ ] TURN (SHIFT 15, CTRL 1/10 DEGREE)   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES   K FIRST FOR THE PIECE",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                     };

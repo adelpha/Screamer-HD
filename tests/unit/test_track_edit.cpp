@@ -337,6 +337,8 @@ TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours foll
         const auto p0 = e.position(corner(e, 1, 0, 0));  // (middle: 1000, 0, 5500)
         CHECK((distance(p0, {500.0f, 0.0f, 6500.0f}) < 1.0f));
         CHECK(e.edits().ops.back().kind == scr::MeshOp::Turn);
+        CHECK((distance(e.axis(0, false), {1, 0, 0}) < 1e-3f));
+        CHECK((distance(e.axis(0, true), {0, 0, -1}) < 1e-3f));  // (its own, turned with it)
         CHECK((e.edits().ops.back().at == std::array<int, 3>{0, 90000, 0}));
         for (size_t v = 0; v < 6; ++v) {
             CHECK(std::abs(scr::drawn_model(t, 1).parts[0].uvs[v][0] - part.uvs[v][0]) <= 1);

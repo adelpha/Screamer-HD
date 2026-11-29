@@ -1238,6 +1238,39 @@ bool TrackEditor::rotate(const std::array<float, 3>& axis, float degrees) {
     return true;
 }
 
+std::array<float, 3> TrackEditor::axis(int which, bool own) const {
+    std::array<float, 3> a{};
+    a[size_t(which)] = 1;
+    if (!own || selection_.empty() || selection_[0].empty()) return a;
+    const int p = corners_[size_t(selection_[0][0])].placement;
+    a = turn(rot_[size_t(p)], a[0], a[1], a[2]);
+    for (const MeshOp& op : edits_.ops)
+        if (op.kind == MeshOp::Turn && op.placement == p) a = turn(turn_matrix(op.at), a[0], a[1], a[2]);
+    return a;
+}
+
+void TrackEditor::draw_axis(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& axis, uint8_t color, uint8_t shadow) const {
+    std::array<float, 3> mid{};
+    if (!selected_middle(mid)) return;
+    // (as long as it looks: a fifth of the way to the eye)
+    const float dx = mid[0] - cam.x, dy = mid[1] - cam.y, dz = mid[2] - cam.z;
+    const float len = std::max(100.0f, std::sqrt(dx * dx + dy * dy + dz * dz) * 0.4f);
+    const ScreenProjection project(cam, fb);
+    const int r = std::max(1, fb.height() / 540);
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = -500; i <= 500; ++i) {
+            const float t = len * float(i) / 500.0f;
+            float x, y, z;
+            if (!project(mid[0] + axis[0] * t, mid[1] + axis[1] * t, mid[2] + axis[2] * t, x, y, z)) continue;
+            const int q = r + 1 - pass;
+            for (int v = -q; v <= q; ++v)
+                for (int u = -q; u <= q; ++u) {
+                    const int px = int(std::lround(x)) + u, py = int(std::lround(y)) + v;
+                    if (px >= 0 && py >= 0 && px < fb.width() && py < fb.height()) fb.at(px, py) = pass ? color : shadow;
+                }
+        }
+}
+
 bool TrackEditor::reset_selected() {
     const State before = state();
     for (const auto& item : selection_)

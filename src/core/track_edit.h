@@ -161,6 +161,10 @@ public:
     bool nudge(float dx, float dy, float dz);  // every selected corner, world axes
     // What is picked turned about its middle: axis (world, any length but nought) and degrees.
     bool rotate(const std::array<float, 3>& axis, float degrees);
+    // Axis 0..2 (x, y: up, z): the world's, or (own) those of the first picked piece as it stands now.
+    std::array<float, 3> axis(int which, bool own) const;
+    // A line along the axis through the middle of what is picked.
+    void draw_axis(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& axis, uint8_t color, uint8_t shadow) const;
     bool reset_selected();                     // back to the file's (or the weld's) position
     bool undo();
     bool redo();
