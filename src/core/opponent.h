@@ -149,8 +149,7 @@ public:
     float raw_frame_time = -1;   // g_frame_time_raw for the race timers (< 0: the frame time)
     float total_time = 0;        // PlayerCar 0x78c
     float lap_time = 0;          // PlayerCar 0x794
-    float best_lap = 10000.0f;
-    std::string best_lap_text = "00:00:00";
+    float best_lap = 10000.0f;   // PlayerCar 0x798
     std::vector<int> checkpoints_seen;
     int checkpoints_passed = 0;
     std::vector<Opponent> opponents;
@@ -158,7 +157,13 @@ public:
     std::vector<TrackMarker> markers;
     std::vector<OpponentDef> defs;
     int player_position = 1;
-    float track_record = 0;      // DAT_0011d268: the lap record ("new lap record" below it); 0 none
+    // DAT_0011d268: the lap to beat for "new lap record" (car_complete_lap): the track's best
+    // lap from the records (CHOICE.DAT), the ghost's lap in time attack, 0 (none) in the other
+    // special modes. record_text (s_00_00_00_00101f88) is what the HUD shows under BEST LAP:
+    // this record, from the start of the race and after each new one.
+    float track_record = 0;
+    std::string record_text = "00:00:00";
+    void set_lap_record(float t);  // race_init_player_car's sprintf
     int player_cue = 0;          // PlayerCar 0x678: the current marker's +0x10 flags (4: a bend ahead)
 
     // Announcer lines and sounds from this frame, for RaceAudio (cleared by update()).

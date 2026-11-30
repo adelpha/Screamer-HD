@@ -173,6 +173,14 @@ float Race::lerp(float value, float target, int k) const {
     return float((double(value) - double(target)) * double(pow_table(pow_row_, k)) + double(target));
 }
 
+void Race::set_lap_record(float t) {
+    track_record = t;
+    const int s = int(t);
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%02d:%02d:%02d", s / 60, s % 60, int((t - float(s)) * 100.0f));
+    record_text = buf;
+}
+
 void Race::start(const Track& track, const CarSetup& player_setup, const std::vector<CarSetup>& opponent_setups) {
     const size_t n = std::min({defs.size(), opponent_setups.size(), lines.empty() ? size_t(0) : lines.size() - 1});
     opponents.assign(n, Opponent{});
@@ -617,17 +625,12 @@ void Race::player_progress() {
         checkpoints_passed = 1;
         for (int k = 1; k < n; ++k) checkpoints_seen[size_t(k)] = 0;
         ++p.lap;
-        if (lap_time < best_lap) {
-            best_lap = lap_time;
-            const int s = int(best_lap);
-            char buf[32];
-            std::snprintf(buf, sizeof buf, "%02d:%02d:%02d", s / 60, s % 60, int((best_lap - float(s)) * 100.0f));
-            best_lap_text = buf;
-        }
-        // car_complete_lap: "new lap record", then "lap" (1 after a record, 2 the last lap).
+        if (lap_time < best_lap) best_lap = lap_time;
+        // car_complete_lap: "new lap record" (and the HUD's record), then "lap" (1 after a
+        // record, 2 the last lap).
         const bool record = lap_time < track_record;
         if (record) {
-            track_record = lap_time;
+            set_lap_record(lap_time);
             speech_cues.push_back({7, 3, 0.2f});
         }
         lap_time = 0;
