@@ -4,6 +4,7 @@
 #include "core/mipmaps.h"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <climits>
 #include <cmath>
@@ -133,6 +134,49 @@ std::array<uint8_t, 256> build_darken_table(const uint8_t* rgb6, float factor) {
             if (d < best) { best = d; best_j = j; }
         }
         out[size_t(i)] = uint8_t(best_j);
+    }
+    return out;
+}
+
+std::vector<ObjectTexture> object_textures(const Archive& archive, const MaterialLibrary& lib) {
+    std::vector<ObjectTexture> out(lib.materials().size());
+    std::vector<std::string> names;
+    for (const ArchiveEntry& e : archive.entries()) {
+        std::string n = e.name;
+        for (char& c : n) c = char(std::toupper(static_cast<unsigned char>(c)));
+        if (n.size() > 4 && n.compare(n.size() - 4, 4, ".3DX") == 0) names.push_back(n);
+    }
+    std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+        const bool ca = a.compare(0, 4, "AUTO") == 0, cb = b.compare(0, 4, "AUTO") == 0;
+        return ca != cb ? ca : a < b;
+    });
+    for (const std::string& n : names) {
+        const auto bytes = archive.read(n);
+        if (!bytes) continue;
+        const auto m = parse_model(bytes->data(), bytes->size());
+        if (!m) continue;
+        std::string stem = n.substr(0, n.size() - 4);
+        if (stem.compare(0, 5, "AAUTO") == 0) stem.erase(0, 1);  // (the menu's cars, MENU.DAT: the same models)
+        for (size_t pi = 0; pi < m->parts.size(); ++pi) {
+            for (size_t fi = 0; fi < m->parts[pi].faces.size(); ++fi) {
+                const Material* mat = lib.find(m->parts[pi].faces[fi].material);
+                if (!mat) continue;
+                ObjectTexture& o = out[size_t(mat - lib.materials().data())];
+                if (o.key) continue;
+                uint64_t h = 0xcbf29ce484222325ull;
+                const auto mix = [&](uint64_t v) {
+                    for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (8 * i)) & 0xff)) * 0x100000001b3ull;
+                };
+                for (char c : stem) mix(uint64_t(uint8_t(c)));
+                mix(0x6f626a);  // "obj"
+                mix(pi);
+                mix(fi);
+                o.key = ((h ^ (h >> 48)) & 0xffffffffffffull) | 1;  // (never 0)
+                o.object = stem;
+                o.part = m->parts[pi].name;
+                o.face = int(fi);
+            }
+        }
     }
     return out;
 }
@@ -490,6 +534,7 @@ std::optional<Track> load_track(const std::string& dat_path, const std::string& 
     t.darken075 = build_darken_table(col->data(), 0.75f);
     if (auto smg = a->read(name + ".SMG"); smg && smg->size() >= 64 * 256) t.shade_table = std::move(*smg);
     if (auto bck = a->read(name + ".BCK")) t.background = decode_pcx(*bck);
+    t.object_textures = object_textures(*a, *t.materials);
     t.mips = std::make_shared<const MipSet>(build_mipmaps(*t.materials, t.palette));
     weld_road_joints(t);
     return t;

@@ -1,0 +1,245 @@
+#pragma once
+// Hand-made fixes to how a track looks (ours): corners of the placed objects moved, kept in a
+// text file of their own per track file (e.g. TRACKS/MAP1H.TXT next to CHOICE.DAT), so the
+// game's files stay as they are. They only change what is drawn: like the automatic joint
+// welding (Track::welds), the moves go into the per-placement vertex shifts the renderer
+// applies, while the game's own sums (ground, collisions) keep the file's vertices.
+//
+// File format, one line per moved corner ('#' starts a comment):
+//   track MAP1H 1164                         the track file and its number of placements
+//   corner <placement> <x> <y> <z> <dx> <dy> <dz>
+// x, y, z: the corner in the object's own axes (whole units, as in the .UNR; every vertex of
+// the object's still parts at that spot moves with it); dx, dy, dz: how far it is moved from
+// where the file puts it, in world axes. A corner listed here is drawn there instead of where
+// the automatic welding would put it.
+//
+// The pure edits (TRACKS/MAP1H_PURE.TXT; built in: src/core/depth/*.txt) are a second set, used only
+// when the track is drawn by depth alone (Renderer::set_pure_depth), on top of the others. They
+// may also cut faces up, in this order, and move the new corners (spots as above):
+//   split <placement> <part> <face>              every edge halved, joined in the middle: one face
+//                                                per corner. The first takes the old one's number.
+//   point <placement> <part> <face> <x> <y> <z>  a corner added in the face (object axes); on an
+//                                                edge, or joined to every corner
+//   hide <placement> <part> <face>               the face not drawn
+//   copy <placement> <x> <y> <z>                 the placement once more, so far away (world axes);
+//                                                numbered on from the file's, only to be drawn
+//   tile <placement>                             its texture goes on where corners are moved (repeated
+//                                                or cut off) instead of stretching, or stretches again;
+//                                                the ground sheets and cliffs (Model::draw_class) do to begin with
+//   turn <placement> <x> <y> <z>                 all of it was turned (axis times thousandths of a degree,
+//                                                world axes; the corners' moves say where to): its
+//                                                texture turns with it
+
+#include "core/framebuffer.h"
+#include "core/render3d.h"
+#include "core/track.h"
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace scr {
+
+struct Born;
+
+struct CornerKey {
+    int placement = 0;
+    std::array<int, 3> spot{};  // object axes
+    auto operator<=>(const CornerKey&) const = default;
+};
+
+struct MeshOp {
+    enum Kind { Split, Point, Hide, Copy, Tile, Turn };
+    Kind kind = Split;
+    int placement = 0, part = 0, face = 0;
+    std::array<int, 3> at{};
+    bool operator==(const MeshOp&) const = default;
+};
+
+struct TrackEdits {
+    std::string track;    // e.g. "MAP1H"
+    size_t placements = 0;
+    std::map<CornerKey, std::array<float, 3>> corners;  // world-axis moves
+    std::vector<MeshOp> ops;                            // (pure edits only) in order
+
+    // False (and a message) for a malformed file or one made for another track file.
+    bool parse(const std::string& text, std::string* error = nullptr);
+    std::string serialize() const;
+    bool load(const std::string& path, std::string* error = nullptr);  // false also when missing
+    bool save(const std::string& path) const;                        // makes the folder
+};
+
+// Every corner of the track's placed objects that can be moved: one per spot of the still
+// parts (no part placement, not animated) of each placement.
+struct EditCorner {
+    int placement = 0;
+    std::array<int, 3> spot{};
+    std::vector<std::pair<uint16_t, uint16_t>> vertices;  // (part, vertex) at the spot
+    std::array<float, 3> file{};                          // world position as the file puts it
+    bool open = false;  // on an edge that no other face of its part shares (where pieces meet)
+};
+
+// Moves from the welding and the edits: t.welds becomes `base` (the automatic welds) with every
+// edited corner's vertices moved by its edit instead. Edits for placements or corners the track
+// does not have are left out. pure: the edits are the pure ones, base the welds with the others
+// in them; Track::depth_objects is made anew from them (else it is emptied).
+void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& base, const TrackEdits& edits, bool pure = false);
+
+// The pure edits built in for a track file ("MAP2H"), or empty.
+std::string builtin_pure_edits(const std::string& track);
+
+// The model drawn for a placement now (its own, or the one the pure edits made).
+const Model& drawn_model(const Track& t, size_t placement);
+
+// A face to work on: a placement's part and face (as numbered by the edits).
+struct FaceRef {
+    int placement = -1, part = 0, face = 0;
+    bool operator==(const FaceRef&) const = default;
+};
+
+
+// The edit mode's state and operations; nothing in it knows about windows or input.
+class TrackEditor {
+public:
+    // base: the automatic welds (Track::welds as load_track left them); edits: what the
+    // track's edit file held. Applies them to the track.
+    TrackEditor(Track& track, std::vector<std::vector<VertexShift>> base, TrackEdits edits, bool pure = false);
+    bool pure() const { return pure_; }
+
+    const TrackEdits& edits() const { return edits_; }
+    const std::vector<EditCorner>& corners() const { return corners_; }
+    const std::vector<std::pair<int, int>>& edges() const { return edges_; }
+    // Where the corner is drawn now (file position + its edit, or its weld).
+    std::array<float, 3> position(int corner) const;
+
+    // The corner (or edge) nearest to screen point mx, my within radius pixels, -1 if none.
+    // Corners hidden behind something drawn (by depth's last frame, which drew fb; may be null) are only
+    // taken when no visible one is near.
+    int pick_corner(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, float radius) const;
+    int pick_edge(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, float radius) const;
+
+    // The selection: items of one corner or two (an edge), in the order they were picked.
+    const std::vector<std::vector<int>>& selection() const { return selection_; }
+    void clear_selection() {
+        selection_.clear();
+        faces_.clear();
+    }
+    // The drawn face under mx, my nearest to the eye (placement -1: none).
+    FaceRef pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my) const;
+    // Picks a face: its corners are one item, and the mesh operations work on it.
+    void select_face(const FaceRef& f, bool add);
+    const std::vector<FaceRef>& selected_faces() const { return faces_; }
+    bool select_piece();  // every corner and face of the pieces that have something picked
+    // (pure edits) The pieces that have something picked once more, so far away (world axes), with
+    // their edits; the copies are picked then.
+    bool copy_pieces(float dx, float dy, float dz);
+    // (pure edits) The picked pieces' textures tiled, or stretched again; tiled: what they are now.
+    bool toggle_tiling(bool& tiled);
+    // Every picked face cut up (its parts are picked then); a corner added to the face at mx, my
+    // (picked then); the picked faces not drawn. Pure edits only: false otherwise.
+    bool split_faces();
+    bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
+    bool hide_faces();
+    // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.
+    void begin_drag();
+    void drag(float dx, float dy, float dz);
+    void end_drag();
+    bool dragging() const { return dragging_; }
+    bool selected_middle(std::array<float, 3>& middle) const;
+    // Adds the item, or takes it out when it is already selected (toggle), else replaces the selection.
+    void select(std::vector<int> item, bool add);
+
+    // Snapping: two corners, or two edges (each end with the nearer end of the other), meet
+    // half way (meet) or the second goes onto the first (join). With more or other items, all
+    // the corners go to their middle, or onto the first one picked. False if nothing moved.
+    bool meet() { return snap(false); }
+    bool join() { return snap(true); }
+    bool nudge(float dx, float dy, float dz);  // every selected corner, world axes
+    // What is picked turned about its middle: axis (world, any length but nought) and degrees.
+    bool rotate(const std::array<float, 3>& axis, float degrees);
+    // And made larger or smaller about its middle: along an axis (unit length), or (null) every way.
+    bool scale(const std::array<float, 3>* axis, float factor);
+    // Axis 0..2 (x, y: up, z): the world's, or (own) those of the first picked piece as it stands now.
+    std::array<float, 3> axis(int which, bool own) const;
+    // A line along the axis through the middle of what is picked.
+    void draw_axis(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& axis, uint8_t color, uint8_t shadow) const;
+    bool reset_selected();                     // back to the file's (or the weld's) position
+    bool undo();
+    bool redo();
+
+    // Joints the automatic welding left open: pairs of corners of neighbouring road pieces,
+    // each the other's nearest, further apart than `min_gap` units (now, with the edits);
+    // widest first. Worked out again after each change.
+    const std::vector<std::pair<int, int>>& gaps() const { return gaps_; }
+    // Selects the next (dir 1) or previous (-1) gap and returns its middle; false if there is none.
+    bool select_gap(int dir, std::array<float, 3>& middle);
+    float min_gap = 4.0f;
+
+    // Marks drawn over the picture: corners near the camera, the hovered and selected ones,
+    // selected edges and the open gaps. Colours are palette indices.
+    struct Colors {
+        uint8_t corner = 15, hover = 14, selected = 10, gap = 12, shadow = 0;
+    };
+    void draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
+                      const Colors& colors, float range = 3000.0f) const;
+
+    bool dirty() const { return dirty_; }  // changed since mark_saved()
+    void mark_saved() { dirty_ = false; }
+
+private:
+    bool snap(bool onto_first);
+    void set_position(int corner, const std::array<float, 3>& world);
+    struct State {
+        std::map<CornerKey, std::array<float, 3>> corners;
+        std::vector<MeshOp> ops;
+        bool operator==(const State&) const = default;
+    };
+    State state() const { return {edits_.corners, edits_.ops}; }
+    void remember(State before);  // for undo
+    void restore(const State& s);
+    void commit();   // after a change: apply, find the gaps
+    std::set<int> picked_pieces() const;
+    void select_pieces(const std::set<int>& pieces);
+    void rebuild();  // the corners and edges of the models as they are now; the picked ones kept
+    void move_born(const FaceRef& f, const Born& born);
+    FaceRef source_face(const FaceRef& drawn) const;
+    bool mesh_op(const MeshOp& op, std::vector<FaceRef>* made);
+    void find_gaps();
+
+    Track& track_;
+    std::vector<std::vector<VertexShift>> base_;  // the automatic welds
+    TrackEdits edits_;
+    std::vector<EditCorner> corners_;
+    std::vector<std::pair<int, int>> edges_;
+    std::vector<std::array<float, 3>> auto_pos_;  // per corner: where the welding draws it
+    std::vector<Mat3> rot_;                    // per placement (identity for those without corners)
+    std::map<CornerKey, int> index_;           // corner by key
+    std::vector<std::vector<int>> selection_;
+    std::vector<State> undo_, redo_;
+    std::vector<FaceRef> faces_;  // picked
+    bool pure_ = false, dragging_ = false;
+    State drag_from_;
+    std::vector<std::pair<int, std::array<float, 3>>> drag_pos_;
+    std::vector<std::pair<int, int>> gaps_;
+    int gap_at_ = -1;
+    bool dirty_ = false;
+};
+
+// The track's faces as lines, over the picture: those of the edited and early drawn pieces (the
+// ground sheets and cliff walls) in colors.hover, others in colors.corner. see_through: hidden
+// lines too.
+void draw_wireframe(const Track& t, const Camera& cam, Framebuffer& fb, const Renderer* depth, const TrackEditor::Colors& colors,
+                    bool see_through, float range = 40000.0f);
+
+// The edit mode's notes, in a small font of ours (letters, digits, a few signs), scale pixels a
+// font pixel, with a shadow.
+void draw_overlay_text(Framebuffer& fb, int x, int y, const std::string& text, uint8_t color, uint8_t shadow, int scale);
+
+// Palette indices nearest to the overlay's colours (white, yellow, green, red) in a palette.
+TrackEditor::Colors overlay_colors(const Palette& palette);
+
+} // namespace scr

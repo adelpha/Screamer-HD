@@ -28,6 +28,7 @@
 #include "core/model3d.h"
 #include "core/pcx.h"
 #include "core/render3d.h"
+#include "core/texture_pack.h"
 #include "core/track.h"
 
 #include <array>
@@ -82,7 +83,8 @@ private:
 // music; 0..kVolumeMax), then the music source (0 CD, 1 MIDI). A file without them (the
 // original's), or with fewer, gets the defaults for the rest.
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
-// view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps.
+// view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
+// texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures.
 constexpr int kVolumeMax = 10;
 
 // The VIDEO page's settings (main applies them; the detail stays in CHOICE.DAT's own bytes).
@@ -95,17 +97,35 @@ struct VideoSettings {
     int frame_limit = 0;         // pictures a second at most (0: no limit)
     bool lod = false;            // far models in the original's simpler versions (off: full detail)
     bool mipmaps = true;
+    bool opengl = false;         // the picture through OpenGL (--video-api opengl); off: SDL's renderer
+    bool hardware = false;       // the 3D view on the graphics card (--renderer3d hardware; needs opengl)
+    // the hardware renderer's quality (video::Quality): texture filter (nearest, bilinear,
+    // trilinear), anisotropic filtering (off, 2x .. 16x), multisampling (off, 2x, 4x, 8x), the
+    // view distance's fade as fog instead of the dither; and the picture scaled up to the window
+    // sharp (whole multiples, then smoothed), in whole multiples only, or smoothed
+    int filter = 0, aniso = 0, msaa = 0;
+    bool fog = false;
+    int scaling = 0;
+    bool textures = true;        // replacement textures (core/texture_pack.h), where there are any
+    int reflections = 2;         // the cars' reflections (hardware renderer): off, low, high
+    bool specular = true;        // the sun's highlights on them
+    bool pure_depth = false;     // depth alone decides what covers what on the tracks
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's
 // 320x200 and 640x400) and with widescreen also 16:9, 16:10 and wider, up to 8K.
 std::vector<std::pair<int, int>> video_resolutions(bool widescreen);
 
+constexpr size_t kPaintValues = size_t(kTintCars * kTintSchemes * kTintGroups);
+
 struct ChoiceFile {
     std::array<uint8_t, 0x460> raw{};
     std::array<int32_t, 4> volume{kVolumeMax, kVolumeMax, kVolumeMax, kVolumeMax};
     int32_t music_midi = 0;  // 1: the MIDI tunes on the FM synth even with the CD image there
     VideoSettings video;
+    // (ours) the cars' paint (Menu::paint): a colour (tint_presets(), 0: stock) per car model,
+    // paint scheme and tint group, in TintTable::at order
+    std::array<int32_t, kPaintValues> paint{};
     ChoiceFile();  // the defaults read_choice_dat uses without a file
     bool load(const std::string& path);
     bool save(const std::string& path) const;
@@ -222,8 +242,9 @@ public:
     void set_music_midi(bool midi);
     // Ours: the VIDEO page (OPTIONS > VIDEO) and its ADVANCED page (kVideoPage + 1).
     static constexpr int kVideoPage = 8;
-    enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kVsyncLine,
-                           kFpsLine, kFarModelsLine, kMipmapsLine };
+    enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,
+                           kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
+                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine };
     VideoSettings video() const;
     void set_video(const VideoSettings& v);
     // Set when Esc leaves the VIDEO page (main applies every change at once and clears it).
@@ -249,6 +270,17 @@ public:
     // The texts changed (main): the selected line flips over to show them (as an option's).
     void refresh() { if (flipping_ == 0) flipping_ = 1; }
     int page = 0;                    // DAT_0011fb5c
+    // (ours) Paint, on the car select (hardware renderer, with tint layers: core/texture_pack.h):
+    // Up opens the selected car's three tint groups, Up / Down picks one, Left / Right its colour
+    // (tint_presets(); 0: stock), Esc or Enter closes. Main shows the car in it (Pose::paint).
+    bool paint_enabled = false;
+    std::array<int32_t, kPaintValues> paint{};
+    bool paint_open() const { return paint_open_; }
+    bool paint_changed = false;  // the paint lines were closed (main saves)
+    // per car model and paint scheme (TintTable::at's car * kTintSchemes + scheme): bit g - 1 set
+    // where the textures have tint layers of group g (main); only those lines are shown, and
+    // no paint at all for a car without any
+    std::array<uint8_t, size_t(kTintCars * kTintSchemes)> paint_groups{};
     std::array<int, 20> selected{};  // DAT_0011fb04: selected line per page
     std::vector<int> page_stack;     // DAT_0012034c
     int mode = 0;                    // DAT_0011fac0
@@ -309,6 +341,12 @@ private:
     void update_item_zoom(Item& it, float dt);
     void update_item_slide(Item& it, float dt);
     void update_item_static(Item& it);
+    void arrow_item(int x, int y, bool down);
+    bool rebuild_ = false;  // (ours) the page's lines again (a scroll)
+    static constexpr int kVisibleLines = 6;
+    // lines shown of a page of count: all of up to six; a scrolling page five, with its arrows
+    // in the rows above and below them
+    static constexpr int visible_lines(int count) { return count <= kVisibleLines ? count : kVisibleLines - 1; }
     void hide_objects();
     void handle_keys(const MenuKeys& keys);
     void activate();
@@ -342,9 +380,17 @@ private:
     MenuAssets& a_;
     const PcxImage* backdrop_ = nullptr;
     int built_page_ = -1;     // DAT_0011fb60 (-2: rebuild after an option change)
+    // Ours: pages of more than kVisibleLines lines scroll. The first line shown per page, and
+    // which way the lines are sliding after a scroll (-1 up, 1 down, 0 none).
+    std::array<int, 20> scroll_{};
+    int slide_ = 0;
     int variant_ = 0;         // DAT_0011fab8
     int flipping_ = 0;        // DAT_0011fabc
     int last_key_ = 0;        // DAT_0011fb64
+    bool paint_open_ = false; // (ours) the paint lines are shown (Menu::paint)
+    int paint_line_ = 0;
+    bool paint_car_ = false;  // (draw) the car being drawn is the player's
+    std::vector<int> paint_lines() const;  // the selected car's tint groups (paint_groups)
     float wave_ = 0;          // DAT_0011d244
     int draw_mode_ = 0;       // DAT_001203b4
     int next_mode_ = 0;       // DAT_0011fac8

@@ -1,0 +1,56 @@
+#pragma once
+// The hardware renderer: fills the triangles the software renderer's geometry stage makes
+// (core/render3d.h, SceneSink) on the graphics card, in full colour, into a texture the size of
+// the picture. The presenter lays the software-drawn HUD over it (Framebuffer layer mode).
+//
+// What the CPU filler does per pixel is done per fragment: the same screen-space interpolation
+// of 1/z and texel/z, depth biases, edge sealing, the view-distance dither and the sky panorama.
+// The palette's colours are looked up when the textures are made; the translucent and darkening
+// materials (palette tables in the original) become a per-channel multiply-add fitted to the
+// tables and done by the blender (dual-source blending).
+
+#include "core/render3d.h"
+#include "video/gl_api.h"
+#include "video/presenter.h"
+
+#include <memory>
+
+namespace scr {
+class TexturePack;
+struct TintTable;
+}
+
+namespace scr::video {
+
+class GlScene final : public SceneSink {
+public:
+    GlScene();
+    ~GlScene() override;
+    bool init();
+    void draw_scene(const SceneFrame& frame) override;
+    // The track's textures made and uploaded now (a fraction of a second), not at its first frame.
+    void prepare(const Track& track) override;
+    bool takes_mesh() const override;
+    bool draw_cube(const SceneFrame& f, const Camera* cams) override;
+    // FILTER, ANISO, AA and FADE (Quality), from the next scene on.
+    void set_quality(const Quality& q);
+    // Replacement textures (null: none); the track's textures are made again when they change.
+    void set_textures(std::shared_ptr<const TexturePack> pack);
+    // The colours of the player's car's tint layers (applied at the next scene, a few ms).
+    void set_tints(const TintTable& tints);
+    // The next draw_scene()s go into this face (0..5) of the reflections' cube, -1 the picture.
+    void set_cube_face(int face) override;
+    GLuint cube_texture() const;  // (2D array, 6 layers; 0: none yet)
+    void set_sun(float x, float y, float z, float strength) override;
+    bool read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& h) override;
+    // The last scene drawn (RGBA, width x height, top row first), or 0.
+    GLuint texture() const;
+    int width() const;
+    int height() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d_;
+};
+
+} // namespace scr::video

@@ -302,10 +302,16 @@ void fill_tri(const FillContext& c, const Tri& t, const Fill& fl, int band0, int
     const VF vdiz = vset1(diz);
     const VF tie = vset1(1.0005f), one = vset1(1.0f), small = vset1(1e-3f);
     const VF vbias = vset1(fl.depth_bias);
+    const bool cap_iz = fl.cap_iz;
+    const VF viza = vset1(pa.iz), vizb = vset1(pb.iz), vizc = vset1(pc.iz);
     const bool fade = c.fade;
     const VF fade_iz = vset1(c.fade_iz), fade_start = vset1(c.fade_start), fade_range = vset1(c.fade_range);
     const bool writes_depth = fl.writes_depth;
     const bool painter = fl.painter != 0;
+    const VI vpart = viset1(fl.part & 63);
+    const bool wheel_part = (fl.part & 32) != 0;
+    const bool card_part = (fl.part & 16) != 0;
+    const VF vslack = vset1(c.car_slack);
     const bool true_depth = fl.bias_test_only != 0 && bias;
     const bool behind = fl.seal_behind && (e[0] != 0 || e[1] != 0 || e[2] != 0);
     const VF further = vset1(0.995f), none = vset1(0.0f);
@@ -476,7 +482,15 @@ void fill_tri(const FillContext& c, const Tri& t, const Fill& fl, int band0, int
                 }
                 // Coplanar surfaces (road decals on the road, shadows) are resolved like the
                 // original's painter's order: the later polygon wins near-ties.
-                VF tz = bias ? vdiv(iz, vmax(small, vsub(one, vmul(vbias, iz)))) : iz;
+                VF test_iz = iz;
+                if (cap_iz) {
+                    // (past an edge: the weights brought back to the triangle)
+                    const VF c0 = vmax(w0, none), c1 = vmax(w1, none), c2 = vmax(w2, none);
+                    const VF on = vdiv(vadd(vadd(vmul(c0, viza), vmul(c1, vizb)), vmul(c2, vizc)), vadd(vadd(c0, c1), c2));
+                    const VF in_tri = vand(vand(vcmpge(w0, none), vcmpge(w1, none)), vcmpge(w2, none));
+                    test_iz = vor(vand(in_tri, iz), vandnot(in_tri, vmin(iz, on)));
+                }
+                VF tz = bias ? vdiv(test_iz, vmax(small, vsub(one, vmul(vbias, test_iz)))) : test_iz;
                 if (behind) {
                     // (past the polygon's own edges: half a percent further away)
                     const VF inner = vand(vand(vcmpge(w0, none), vcmpge(w1, none)), vcmpge(w2, none));
@@ -493,11 +507,28 @@ void fill_tri(const FillContext& c, const Tri& t, const Fill& fl, int band0, int
                     for (int j = 0; j < left; ++j) d[j] = drow[x + j];
                     dz = vloadu(d);
                 }
-                // (a negative depth, an earlier polygon of the same car, is behind anything)
-                const int pass = in & vbits(vcmpnlt(vmul(tz, tie), dz));
+                int pass;
+                if (painter) {
+                    // A car's own pixels hold negated depths, their low six bits the part
+                    // (Fill::part). Over a face of the same part, and wherever a wheel is
+                    // drawn or drawn over, the original's order decides (always drawn); between
+                    // other parts the depth does, the later part winning while it is less than
+                    // car_slack behind.
+                    const VF car = vcmplt(dz, none);
+                    const VI tag = viand(vcast(dz), viset1(63));
+                    const VF same = wheel_part ? car : vand(car, vcastf(vior(vieq(tag, vpart), vieq(viand(tag, viset1(32)), viset1(32)))));
+                    const VF adz = vabs(dz);
+                    // (cards: no slack, against them or for them; see Renderer::set_car_slack)
+                    const VF cardpix = card_part ? vcastf(viset1(-1)) : vcastf(vieq(viand(tag, viset1(16)), viset1(16)));
+                    const VF reach = vor(vand(cardpix, adz), vandnot(cardpix, vdiv(adz, vadd(one, vmul(vslack, adz)))));
+                    const VF over_car = vor(same, vcmpnlt(tz, reach));  // (no tie tolerance between a car's parts)
+                    pass = in & vbits(vor(vand(car, over_car), vandnot(car, vcmpnlt(vmul(tz, tie), dz))));
+                } else {
+                    pass = in & vbits(vcmpnlt(vmul(tz, tie), dz));
+                }
                 if (!pass) continue;
                 if (true_depth) tz = iz;
-                if (painter) tz = vsub(none, tz);
+                if (painter) tz = vsub(none, vcastf(vior(viand(vcast(tz), viset1(~63)), vpart)));
 
                 if constexpr (K == Kind::Darken) {
                     for (int j = 0; j < kLanes; ++j)

@@ -89,10 +89,26 @@ private:
 };
 
 struct MipSet;
+class Archive;
+
+// A material of the objects the game loads onto every track (the .3DX files of the track's
+// archive: the cars AUTO00 .., then the rest by name): which object uses it first, and a key
+// from where (the object, part and face). The same car is the same objects on every track,
+// but its textures' texels differ a little from track to track (stray texels, palette
+// numbers), so the key, not the picture, says which texture it is (core/texture_pack.h).
+struct ObjectTexture {
+    uint64_t key = 0;    // 48 bits; 0: no object uses the material
+    std::string object;  // e.g. "AUTO00"
+    std::string part;    // the part's name (e.g. "MV_mauto", the body) and the face (the key's)
+    int face = 0;
+};
+std::vector<ObjectTexture> object_textures(const Archive& archive, const MaterialLibrary& lib);
 
 struct Track {
     std::vector<Model> objects;
     std::vector<Placement> placements;
+    uint64_t geometry_version = 0;  // (ours) counts up when what is drawn of it changes (track edits)
+    size_t own_placements = 0;  // (ours) how many of them are the file's, the rest copies to draw (track edits); 0: all
     // Slot-0 placements of each MMP cell in file order (collision_query_cell_objects), by
     // row * 256 + col.
     std::unordered_map<int, std::vector<int>> cells;
@@ -104,11 +120,17 @@ struct Track {
     // Per placement (or empty): the corners of road pieces moved to meet the neighbouring
     // piece's (weld_road_joints). For drawing only; the game's own sums use the file's vertices.
     std::vector<std::vector<VertexShift>> welds;
+    // (ours) The models drawn instead by depth alone (core/track_edit.h: faces cut up), and per
+    // placement which of them (-1 or empty: its own object). Their first vertices are the object's own.
+    std::vector<Model> depth_objects;
+    std::vector<int> depth_object;
+    std::vector<std::vector<std::vector<int>>> depth_faces;  // per depth object, part and face: its number for the edits
     std::optional<PcxImage> background;
     Palette palette{};
     std::vector<uint8_t> shade_table;          // MAPn.SMG, 64 x 256 (empty if missing)
     std::array<uint8_t, 256> darken{};        // build_darken_tables' x0.6 table (types 12/13)
     std::array<uint8_t, 256> darken075{};     // build_darken_tables' x0.75 table (HUD radar)
+    std::vector<ObjectTexture> object_textures;  // per material (object_textures)
 };
 
 // Palette remap to the nearest colour at `factor` brightness, as build_darken_tables does

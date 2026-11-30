@@ -51,13 +51,21 @@ enum : int {
     kTxSound = 0, kTxAnnouncer, kTxEngine, kTxEffects, kTxMusic, kTxCdMusic, kTxMidiMusic, kTxVideo,
     kTxFullscreen, kTxFullscreenOn, kTxWidescreen, kTxWidescreenOn, kTxResolution, kTxDistance, kTxVsync,
     kTxVsyncOn, kTxFpsLimit, kTxFarModels, kTxFarModelsSimple, kTxMipmaps, kTxMipmapsOn, kTxAdvanced,
-    kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults,
+    kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
+    kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
+    kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure,
 };
 const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUSIC", "CD MUSIC", "MIDI MUSIC", "VIDEO",
                                  "FULLSCREEN OFF", "FULLSCREEN ON", "WIDESCREEN OFF", "WIDESCREEN ON", "RES",
                                  "DISTANCE", "VSYNC OFF", "VSYNC ON", "FPS LIMIT", "FAR MODELS FULL",
                                  "FAR MODELS LOW", "MIPMAPS OFF", "MIPMAPS ON", "ADVANCED",
-                                 "CONTROLS", "KEYBOARD", "CONTROLLER", "RUMBLE OFF", "RUMBLE ON", "PAD", "DEFAULTS"};
+                                 "CONTROLS", "KEYBOARD", "CONTROLLER", "RUMBLE OFF", "RUMBLE ON", "PAD", "DEFAULTS",
+                                 "API DIRECT3D", "API OPENGL", "RENDER SOFTWARE", "RENDER HARDWARE",
+                                 "FILTER NEAREST", "FILTER BILINEAR", "FILTER TRILINEAR", "ANISO OFF", "ANISO 2X",
+                                 "ANISO 4X", "ANISO 8X", "ANISO 16X", "AA OFF", "AA 2X", "AA 4X", "AA 8X",
+                                 "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
+                                 "TEXTURES ORIGINAL", "TEXTURES CUSTOM", "REFLECTIONS OFF", "REFLECTIONS LOW",
+                                 "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE"};
 
 // The VIDEO page's steps: view distance (times the original's far clip; 0: no limit) and the
 // frame limit (0: none).
@@ -87,11 +95,24 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxResolution, kActionChoice, 0, 0},
          {kOwnText + kTxDistance, kActionChoice, 2, int(std::size(kViewSteps)) - 1},
          {5, 1234, 2, 2},  // MENU.TXT's LOW / MID / HI DETAIL
+         {kOwnText + kTxRenderer, 1234, 0, 1},  // the 3D view in software or on the graphics card
          {kOwnText + kTxAdvanced, kActionAdvanced, 0, 0}},
         {{kOwnText + kTxVsync, 1234, 1, 1},
          {kOwnText + kTxFpsLimit, kActionChoice, 0, int(std::size(kFpsSteps)) - 1},
          {kOwnText + kTxFarModels, 1234, 0, 1},
-         {kOwnText + kTxMipmaps, 1234, 1, 1}},
+         {kOwnText + kTxMipmaps, 1234, 1, 1},
+         {kOwnText + kTxApi, 1234, 0, 1},  // how the picture reaches the screen: SDL's renderer or OpenGL
+         // the hardware renderer's: texture filter, anisotropic filtering, multisampling, the
+         // view distance's fade; and how the picture is scaled up to the window
+         {kOwnText + kTxFilter, 1234, 0, 2},
+         {kOwnText + kTxAniso, 1234, 0, 4},
+         {kOwnText + kTxAa, 1234, 0, 3},
+         {kOwnText + kTxFade, 1234, 0, 1},
+         {kOwnText + kTxScale, 1234, 0, 2},
+         {kOwnText + kTxTextures, 1234, 1, 1},  // replacement textures (core/texture_pack.h)
+         {kOwnText + kTxRefl, 1234, 2, 2},      // the cars' reflections (video::Quality)
+         {kOwnText + kTxSpec, 1234, 1, 1},      // the sun's highlights on them
+         {kOwnText + kTxDepth, 1234, 0, 1}},    // Renderer::set_pure_depth
         // 10 (ours) CONTROLS, 11 its KEYBOARD and 12 its CONTROLLER pages (one line per action,
         // the text from Menu::bind_text)
         {{kOwnText + kTxKeyboard, kActionKeyboard, 0, 0},
@@ -139,6 +160,7 @@ bool MenuAssets::load(const std::string& menu_dat, const std::string& graf_dat, 
     if (!scene.materials) return false;
     scene.palette = palette_from_vga(col->data());
     scene.darken = build_darken_table(col->data(), 0.6f);
+    scene.object_textures = object_textures(*m, *scene.materials);  // (AAUTO00 as AUTO00: the race's names)
     auto model = [&](const std::string& n) -> std::optional<Model> {
         auto b = m->read(n);
         return b ? parse_model(b->data(), b->size()) : std::nullopt;
@@ -251,7 +273,7 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 14;                      // the four volumes, music_midi, the VIDEO page (9)
+constexpr size_t kExtValues = 22 + kPaintValues + 3;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth
 }
 
 std::vector<std::pair<int, int>> video_resolutions(bool widescreen) {
@@ -342,7 +364,20 @@ bool ChoiceFile::load(const std::string& path) {
             case 11: video.frame_limit = std::clamp(v, 0, 1000); break;
             case 12: video.lod = v != 0; break;
             case 13: video.mipmaps = v != 0; break;
-            default: break;
+            case 14: video.opengl = v != 0; break;
+            case 15: video.hardware = v != 0; break;
+            case 16: video.filter = std::clamp(v, 0, 2); break;
+            case 17: video.aniso = std::clamp(v, 0, 4); break;
+            case 18: video.msaa = std::clamp(v, 0, 3); break;
+            case 19: video.fog = v != 0; break;
+            case 20: video.scaling = std::clamp(v, 0, 2); break;
+            case 21: video.textures = v != 0; break;
+            default:
+                if (i >= 22 && i < 22 + kPaintValues) paint[i - 22] = std::clamp(v, 0, 255);
+                if (i == 22 + kPaintValues) video.reflections = std::clamp(v, 0, 2);
+                if (i == 23 + kPaintValues) video.specular = v != 0;
+                if (i == 24 + kPaintValues) video.pure_depth = v != 0;
+                break;
             }
         }
     }
@@ -367,6 +402,18 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[11] = video.frame_limit;
     ext[12] = video.lod;
     ext[13] = video.mipmaps;
+    ext[14] = video.opengl;
+    ext[15] = video.hardware;
+    ext[16] = video.filter;
+    ext[17] = video.aniso;
+    ext[18] = video.msaa;
+    ext[19] = video.fog;
+    ext[20] = video.scaling;
+    ext[21] = video.textures;
+    std::copy(paint.begin(), paint.end(), ext.begin() + 22);
+    ext[22 + kPaintValues] = video.reflections;
+    ext[23 + kPaintValues] = video.specular;
+    ext[24 + kPaintValues] = video.pure_depth;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -410,6 +457,7 @@ void Menu::load_choice(const ChoiceFile& c) {
     option_entry(1).value = std::clamp(c.get(0x010), 0, option_entry(1).max);
     option_entry(2).value = std::clamp(c.get(0x014), 0, 3);
     set_video(c.video);
+    paint = c.paint;
     for (size_t i = 0; i < c.volume.size(); ++i) pages[kSoundPage][i].value = std::clamp(c.volume[i], 0, kVolumeMax);
     pages[kSoundPage][kMusicSourceLine].value = c.music_midi ? 1 : 0;
     cars_unlocked = std::clamp(c.get(0x42c), 0, 2);
@@ -436,6 +484,7 @@ ChoiceFile Menu::save_choice() const {
     c.set(0x010, option(1));
     c.set(0x014, option(2));
     c.video = video();
+    c.paint = paint;
     const auto v = volumes();
     std::copy(v.begin(), v.end(), c.volume.begin());
     c.music_midi = music_midi() ? 1 : 0;
@@ -819,6 +868,17 @@ VideoSettings Menu::video() const {
     v.frame_limit = kFpsSteps[std::clamp(p(kFpsLine).value, 0, int(std::size(kFpsSteps)) - 1)];
     v.lod = p(kFarModelsLine).value != 0;
     v.mipmaps = p(kMipmapsLine).value != 0;
+    v.opengl = p(kApiLine).value != 0;
+    v.hardware = p(kRendererLine).value != 0;
+    v.filter = p(kFilterLine).value;
+    v.aniso = p(kAnisoLine).value;
+    v.msaa = p(kAaLine).value;
+    v.fog = p(kFadeLine).value != 0;
+    v.scaling = p(kScaleLine).value;
+    v.textures = p(kTexturesLine).value != 0;
+    v.reflections = p(kReflLine).value;
+    v.specular = p(kSpecLine).value != 0;
+    v.pure_depth = p(kDepthLine).value != 0;
     return v;
 }
 
@@ -842,6 +902,17 @@ void Menu::set_video(const VideoSettings& v) {
     p(kFpsLine).value = f;
     p(kFarModelsLine).value = v.lod ? 1 : 0;
     p(kMipmapsLine).value = v.mipmaps ? 1 : 0;
+    p(kApiLine).value = v.opengl ? 1 : 0;
+    p(kRendererLine).value = v.hardware ? 1 : 0;
+    p(kFilterLine).value = std::clamp(v.filter, 0, 2);
+    p(kAnisoLine).value = std::clamp(v.aniso, 0, 4);
+    p(kAaLine).value = std::clamp(v.msaa, 0, 3);
+    p(kFadeLine).value = v.fog ? 1 : 0;
+    p(kScaleLine).value = std::clamp(v.scaling, 0, 2);
+    p(kTexturesLine).value = v.textures ? 1 : 0;
+    p(kReflLine).value = std::clamp(v.reflections, 0, 2);
+    p(kSpecLine).value = v.specular ? 1 : 0;
+    p(kDepthLine).value = v.pure_depth ? 1 : 0;
 }
 
 void Menu::set_resolutions(bool widescreen, int w, int h) {
@@ -934,6 +1005,23 @@ void Menu::draw_text(const std::string& s) {
         const int px = block_.x0, py = block_.y0;
         block_.x0 = int(double(py) * s0 + double(px) * c0);
         block_.y0 = int(double(py) * c0 - double(px) * s0);
+    }
+}
+
+void Menu::arrow_item(int x, int y, bool down) {
+    // (ours) a scrolling page's arrow, beside its first or last line: the font's V, turned over for up
+    for (Item& it : items) {
+        if (it.ch != -1) continue;
+        it = Item{};
+        it.ch = 'V' - 0x20;
+        it.row = -1;
+        it.x0 = it.x1 = x;
+        it.y0 = it.y1 = y;
+        it.turned = 0;
+        it.angle = 0;
+        it.az = down ? 0.0f : kPi;
+        it.k = 0;
+        return;
     }
 }
 
@@ -1032,7 +1120,7 @@ void Menu::update_item_slide(Item& it, float dt) {
 void Menu::build_page_items(float dt) {
     // menu_build_page_items
     const auto& entries = pages[size_t(page)];
-    if (built_page_ != page) {
+    if (built_page_ != page || rebuild_) {
         // Ours: a page with lines longer than 15 letters (the original's are 13 at most) is
         // seen from further back, so that they fit; the VIDEO page as for its longest size
         size_t longest = 0;
@@ -1041,33 +1129,60 @@ void Menu::build_page_items(float dt) {
             Entry res = pages[kVideoPage][kResolutionLine];
             for (res.value = 0; res.value < int(res_list_.size()); ++res.value) longest = std::max(longest, entry_text(res).size());
         }
-        const int z = longest > 15 ? int(float(kCameraZ) * float(longest + 1) / 16.0f) : kCameraZ;
+        const float across = longest > 15 ? float(longest + 1) / 16.0f : 1.0f;
+        const int z = across > 1.0f ? int(float(kCameraZ) * across) : kCameraZ;
         if (to_[2] != z) {
             from_[2] = int(cam_.z);
             to_[2] = z;
             cam_t_ = 1.0f;
         }
+        // (ours) at most kVisibleLines lines, from scroll_ on, the selected one among them
+        const int count = int(entries.size());
+        const int shown = visible_lines(count);
+        int& first = scroll_[size_t(page)];
+        const int sel = selected[size_t(page)];
+        first = std::clamp(std::clamp(first, sel - shown + 1, sel), 0, count - shown);
         for (Item& it : items) it.ch = -1;
-        block_.row = 0;
-        block_.ypos = 8 - int(entries.size());
+        block_.row = first;
+        block_.ypos = 8 - shown;
         block_.centred = 1;
         block_.phase = 0;
-        block_.x0 = kVariants[variant_][0];
-        block_.y0 = kVariants[variant_][1];
-        block_.z0 = kVariants[variant_][2];
+        const bool sliding = slide_ != 0 && built_page_ == page;
+        rebuild_ = false;
+        block_.x0 = sliding ? 0 : kVariants[variant_][0];
+        block_.y0 = sliding ? 0 : kVariants[variant_][1];
+        block_.z0 = sliding ? 0 : kVariants[variant_][2];
         block_.spin = 0.09f;
-        block_.sx = kVariants[variant_][3];
-        block_.sy = kVariants[variant_][4];
-        for (size_t i = 0; i < entries.size(); ++i) {
-            block_.turned = int(i) != selected[size_t(page)];
-            draw_text(entry_text(entries[i]));
+        block_.sx = sliding ? 0 : kVariants[variant_][3];
+        block_.sy = sliding ? 0 : kVariants[variant_][4];
+        for (int i = first; i < first + shown; ++i) {
+            block_.turned = i != sel;
+            draw_text(entry_text(entries[size_t(i)]));
             ++block_.row;
             block_.ypos += 2;
         }
-        if (++variant_ > 7) variant_ = 0;
+        if (sliding) {
+            // a scroll: every line slides a line's height (two rows) from where it was
+            for (Item& it : items) {
+                if (it.ch == -1) continue;
+                it.x0 = it.x1;
+                it.y0 = it.y1 - slide_ * 2 * 0x180;
+                it.z0 = it.z1;
+                it.timer = 0;
+                it.speed = 6.0f;
+            }
+        } else if (++variant_ > 7) {
+            variant_ = 0;
+        }
+        slide_ = 0;
+        // (and the arrows: more lines above or below)
+        // (in the rows above and below the lines, which a scrolling page leaves free)
+        if (first > 0) arrow_item(0, (8 - shown - 1) * -0x180 + 0x820 + 0x60, false);
+        if (first + shown < count) arrow_item(0, (8 + shown - 1) * -0x180 + 0x820 - 0xc0, true);
     }
     // menu_hide_page_items: the selected line faces front
-    for (Item& it : items) it.turned = it.row == selected[size_t(page)] ? 0 : 1;
+    for (Item& it : items)
+        if (it.row >= 0) it.turned = it.row == selected[size_t(page)] ? 0 : 1;  // (row -1: a scroll arrow)
     wave_ = dt * 9.42477798f + wave_;
     if (25.132741928f < wave_) wave_ = 0;
     if (built_page_ == -2) {
@@ -1510,6 +1625,32 @@ void Menu::handle_keys(const MenuKeys& k) {
         notice_ = 0;
         return;
     }
+    if (mode == 2 && paint_enabled && (paint_open_ || key == 1) && !paint_lines().empty()) {
+        // ours: the car's paint (see Menu::paint)
+        last_key_ = key;
+        const int n = int(tint_presets().size());
+        const size_t base = TintTable::at(car / 2 % kTintCars, car & 1, 1);
+        const std::vector<int> lines = paint_lines();
+        paint_line_ = std::clamp(paint_line_, 0, int(lines.size()) - 1);
+        if (!paint_open_) {
+            paint_open_ = true;
+            paint_line_ = 0;
+            sounds.push_back(2);
+        } else if (key == 0x20 || key == 0x10) {
+            paint_open_ = false;
+            paint_changed = true;
+            sounds.push_back(0);
+        } else if (key == 1 || key == 2) {
+            const int to = std::clamp(paint_line_ + (key == 1 ? -1 : 1), 0, int(lines.size()) - 1);
+            if (to != paint_line_) sounds.push_back(1);
+            paint_line_ = to;
+        } else if (key == 4 || key == 8) {
+            int32_t& v = paint[base + size_t(lines[size_t(paint_line_)] - 1)];
+            v = ((v + (key == 4 ? -1 : 1)) % n + n) % n;
+            sounds.push_back(6);
+        }
+        return;
+    }
     if (key == 0x20) {
         last_key_ = key;
         switch (mode) {
@@ -1572,6 +1713,14 @@ void Menu::handle_keys(const MenuKeys& k) {
             } else if (key == 2 && sel < int(pages[size_t(page)].size()) - 1) {
                 ++sel;
                 sounds.push_back(1);
+            }
+            // (ours) past the lines shown: the page scrolls a line, the lines sliding
+            const int shown = visible_lines(int(pages[size_t(page)].size()));
+            int& first = scroll_[size_t(page)];
+            if (sel < first || sel >= first + shown) {
+                slide_ = sel < first ? -1 : 1;
+                first = sel < first ? sel : sel - shown + 1;
+                rebuild_ = true;  // (in place: build_page_items)
             }
         } else if (mode == 6) {
             // the records page: which total's replay Enter plays
@@ -1756,6 +1905,23 @@ void Menu::draw_car_select(MenuUi& s) {
     const MenuCar& c = a_.car_info[size_t(car)];
     centre(c.name, h0 * 3, 0, 2);
     centre(text(kAutomatic + c.transmission), h0 * -5 + 200, 0, 2);
+    const std::vector<int> lines = paint_enabled ? paint_lines() : std::vector<int>{};
+    if (paint_open_ && !lines.empty()) {
+        // ours: the car's paint, in place of its figures (its tint groups only)
+        const size_t base = TintTable::at(car / 2 % kTintCars, car & 1, 1);
+        const auto& presets = tint_presets();
+        int y = h1 * -5 + 0xd2;
+        for (size_t li = 0; li < lines.size(); ++li) {
+            const int g = lines[li];
+            const int v = std::clamp(int(paint[base + size_t(g - 1)]), 0, int(presets.size()) - 1);
+            std::string line = "TINT " + std::to_string(g) + " " + presets[size_t(v)].name;  // (the group, as the files name it)
+            if (int(li) == paint_line_) line = "< " + line + " >";
+            centre(line, y, 1, 2);
+            y += h1;
+        }
+        return;
+    }
+    if (!lines.empty()) centre("UP: PAINT", h0 * 4 + 2, 1, 2);
     const int w = s.measure(a_.fonts, std::string(size_t(std::max({text(kMaxSpeed).size(), text(kGrip).size(), text(kAcceleration).size()})), 'A'), 1);
     const int x = (320 - (w + 0x40)) >> 1;
     int y = h1 * -5 + 0xd2;
@@ -1772,6 +1938,14 @@ void Menu::draw_car_select(MenuUi& s) {
     // the arrows, lit while the camera moves that way
     if (car != 0) s.sprite(a_.sprites, (to_[0] <= from_[0] || cam_t_ <= 0.5f) ? 0 : 2, 8, 100);
     if (0xb + cars_unlocked != car) s.sprite(a_.sprites, (from_[0] <= to_[0] || cam_t_ <= 0.5f) ? 1 : 3, 0xee, 100);
+}
+
+std::vector<int> Menu::paint_lines() const {
+    std::vector<int> out;
+    const size_t i = size_t((car / 2 % kTintCars) * kTintSchemes + (car & 1));
+    for (int g = 1; g <= kTintGroups; ++g)
+        if (i < paint_groups.size() && (paint_groups[i] >> (g - 1) & 1)) out.push_back(g);
+    return out;
 }
 
 void Menu::draw_track_select(MenuUi& s) {
@@ -1801,7 +1975,13 @@ void Menu::draw_name_entry(MenuUi& s) {
 void Menu::draw(Framebuffer& fb, Renderer& renderer) {
     cam_.center_y = 100.0f;
     renderer.begin(a_.scene, cam_, fb, 0);
-    if (backdrop_) {
+    if (backdrop_ && renderer.sink()) {
+        // (ours) the hardware renderer: the backdrop behind the 3D view it draws (the picture
+        // here is only what lies over it)
+        renderer.set_backdrop(&*backdrop_);
+        fb.palette() = backdrop_->palette();
+        fb.scene_brightness = brightness;
+    } else if (backdrop_) {
         // the backdrop (nearest-scaled when the framebuffer is not its size)
         // (each source column worked out once; each row that repeats the one above it copied)
         const PcxImage& bg = *backdrop_;
@@ -1850,10 +2030,15 @@ void Menu::draw(Framebuffer& fb, Renderer& renderer) {
         p.ay = float(int(s.ay * kToUnits) & 0x7ff);
         p.az = float(int(s.az * kToUnits) & 0x7ff);
         p.animation = animation;
+        p.paint = paint_car_;
         renderer.draw_model(m, p);
     };
     for (size_t i = 0; i < car_models.size(); ++i)
-        if (i / 2 < a_.cars.size()) shown(car_models[i], a_.cars[i / 2], (i & 1) ? 0xe000 : 0x6000);
+        if (i / 2 < a_.cars.size()) {
+            paint_car_ = int(i) == car;  // (ours) the player's car in its paint (Pose::paint)
+            shown(car_models[i], a_.cars[i / 2], (i & 1) ? 0xe000 : 0x6000);
+        }
+    paint_car_ = false;
     for (size_t i = 0; i < map_models.size(); ++i)
         if (i % 6 < a_.maps.size()) shown(map_models[i], a_.maps[i % 6], 0x6000);
     renderer.finish();

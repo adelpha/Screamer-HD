@@ -10,7 +10,13 @@ reproduced bit for bit, so the original's replay files play back identically.
 > or Steam release). This is an unofficial fan project, not affiliated with or endorsed by the
 > owners of Screamer. No licence is granted; see the [disclaimer](#disclaimer).
 
-Version **1.0** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
+Version **1.1** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
+
+# Screenshots
+<p align="center">
+<img src="screenshots/screamer_20261127_162319.png" alt="Screenshot1" width="300"> <img src="screenshots/screamer_20261127_162531.png" alt="Screenshot2" width="300"> <img src="screenshots/screamer_20261127_162611.png" alt="Screenshot3" width="300">
+<img src="screenshots/screamer_20261127_162751.png" alt="Screenshot4" width="300"> <img src="screenshots/screamer_20261127_162822.png" alt="Screenshot5" width="300"> <img src="screenshots/screamer_20261127_162955.png" alt="Screenshot6" width="300">
+</p>
 
 ---
 
@@ -63,7 +69,7 @@ Version **1.0** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
   look.
 - **Fast multi-core software renderer** with SSE2 and AVX2 builds of its pixel filler.
 - **Sound**: the original's sound effects and announcer, CD music played straight from the CD
-  image, or the original's MIDI music through an emulated OPL3 (Sound Blaster 16) chip and a
+  image or from the CD's tracks ripped to MP3/FLAC/OGG/WAV, or the original's MIDI music through an emulated OPL3 (Sound Blaster 16) chip and a
   port of HMI's own MIDI driver. Separate volumes for announcer, engine, effects and music.
 - **Controllers**: gamepads, wheels, pedals and joysticks, hot-plugging, rumble, analog or
   digital axes, and a rebinding screen for keyboard and controller. Your old `CONTROLS.CFG`
@@ -81,7 +87,7 @@ Version **1.0** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 | Cores | 2 or more recommended | The 3D view is drawn on every CPU thread. The game logic itself is tiny. |
 | Graphics | Any GPU with Direct3D 11, Vulkan or OpenGL | The 3D scene is drawn by the CPU; the GPU only scales and shows the finished picture. At 4K and above a fast CPU matters more than the GPU. |
 | Sound | Any sound device | Optional (`--mute`). |
-| Disk | About 10 MB for the program | Plus your Screamer install, and its CD image if you want CD music. |
+| Disk | About 10 MB for the program | Plus your Screamer install, and its CD image or ripped music tracks if you want CD music. |
 | Game | **Your own copy of Screamer** | DOS CD (full install), GOG or Steam. |
 
 As a rough guide, 1080p at 60+ fps works on any recent quad-core CPU; 4K at high refresh rates
@@ -91,7 +97,7 @@ game always steps at its own fixed rate.
 
 ## Installing
 
-1. **Download** `ScreamerHD-1.0-win64.zip` from the release page and unzip it anywhere, for
+1. **Download** `ScreamerHD-1.1-win64.zip` from the release page and unzip it anywhere, for
    example `C:\Games\ScreamerHD`.
 2. **Copy your Screamer files** into the `SCREAMER` folder inside it, so that it looks like
    this:
@@ -107,13 +113,31 @@ game always steps at its own fixed rate.
        CONFIG\
        REPLAYS\    (optional: your old replays and records)
        SCREAM.cue  (optional: CD music, with SCREAM.bin)
+       MUSIC\      (optional: CD music as MP3/FLAC/OGG/WAV files, see below)
        ...
    ```
 
    Where to find them:
    - **DOS CD**: the folder you installed the game to (usually `C:\SCREAMER`). Do a full
      install so that `GFX` and `DATA` are on the hard disk. For CD music, also make an image
-     of the CD as `SCREAM.cue` + `SCREAM.bin` (cue/bin, raw 2352-byte sectors).
+     of the CD as `SCREAM.cue` + `SCREAM.bin` (cue/bin, raw 2352-byte sectors), or rip its
+     music tracks to files in a `MUSIC` folder (next point).
+   - **CD music as audio files**: if you have ripped the CD's music to MP3, FLAC, Ogg Vorbis or
+     WAV files (with any CD ripper), put them in a folder called `MUSIC` inside the game folder,
+     named by their CD track number:
+
+     ```
+     SCREAMER\
+       MUSIC\
+         02.flac  03.flac  04.flac  05.flac  06.flac  07.flac  08.flac
+     ```
+
+     The usual names rippers give work as they are: `02 - Title.mp3`, `Track02.flac`,
+     `track02.cdda.wav`, `Screamer - 02 - Title.ogg`. The CD's track 1 is the game's data, so
+     the music is tracks 2 to 8; a rip that numbered the music from 1 (`01` to `07`) is
+     recognised and moved up by one. Any sample rate, mono or stereo. A track in the `MUSIC`
+     folder is played instead of the same track of a CD image, so you can also replace single
+     tracks; tracks it does not have still come from the image if there is one.
    - **GOG / Steam**: the game's install folder. Their CD image (`SCREAM.DAT` and
      `SCREAM.gog`) is used for the CD music automatically.
 
@@ -163,12 +187,49 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 | F8 | Photo mode: freeze the race, hide the HUD and fly a free camera (see below) |
 | F9 / Shift+F9 | Next / previous view distance |
 | F10 | Mipmaps on/off |
+| F11 | The profiler: frame graph, frames a second and what takes the time |
 | F12 | Save a screenshot to `Pictures\Screamer` |
 | Esc | End the race (asks PLAY AGAIN?) / leave the panel / leave a replay |
 
 Photo mode (F8): W/S forward and back, A/D sideways, E or Space up, Q or C down, arrow keys
 to look around, Shift moves 5x faster, Ctrl 5x slower. F12 takes the picture; F8 or Esc goes
 back to the race.
+
+**Track edit mode** (Tab in photo mode): fix gaps and misaligned corners of the track by hand.
+The mouse points (hold the right button to look around); WASD and the rest still fly.
+
+| Key | Action |
+| --- | --- |
+| Click / Shift+click | Pick a corner / add one to the picked (click it again to take it out) |
+| Ctrl+click | Pick an edge (both its corners); Ctrl+Shift+click adds one |
+| F / Shift+F | Pick the face under the mouse (all its corners) / add one |
+| K | Pick all of the piece (its corners and faces) something is picked of |
+| N | Copy the piece something is picked of (only to look at: the car does not drive on it); the copy is picked, to be dragged (DEPTH PURE only) |
+| Drag | Move what is picked across the screen (Shift: up and down; Ctrl: along the ground) |
+| B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
+| V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
+| H | Hide the picked faces (DEPTH PURE only) |
+| T | The piece's texture tiles where you move its corners, or stretches with them; ground sheets and cliffs tile to begin with (DEPTH PURE only) |
+| Mouse wheel, [ / ] | Turn what is picked about the axis shown, 1 degree (Shift: 15, Ctrl: a tenth; K first for the whole piece) |
+| O | The wheel (and [ / ]) scales instead: 5% a step (Shift: 50%, Ctrl: 1%); again: turns |
+| R / Shift+R | The next axis (x red, y - up - green, z yellow; scaling: or every way) / the world's axes or the piece's own |
+| P | Swap DEPTH ORIGINAL and PURE, which have edits of their own |
+| X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |
+| M | Two corners (or two edges, end to end) meet half way; more than two: all meet in their middle |
+| J | The second corner (or edge) is moved onto the first |
+| Arrows, Page Up / Down | Nudge the picked corners 1 unit (Shift: 8, Ctrl: a quarter) away from you, sideways, up or down |
+| Del / Backspace | Put the picked corners back where they were |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| G / Shift+G | Fly to the next / previous gap the automatic welding left open (red) |
+| Esc | Drop the picked corners (with none picked: leave photo mode) |
+| Tab | Leave the edit mode |
+
+Every change is saved at once to `TRACKS\MAPnH.TXT` (with DEPTH PURE: `MAPnH_PURE.TXT`, which is
+only used with it, on top of the other) next to your saves
+(`%APPDATA%\ScreamerHD`; one file per track and detail level) and used every time the track is
+drawn. The game's files are not changed, and the edits only change the picture: the car drives on
+the track's own surface whatever you move, so races stay exactly as in the original. Delete the
+file to undo everything; `--track-edits off` leaves the edits out.
 
 ### Menus
 
@@ -194,7 +255,7 @@ Everything from the DOS game's menus works as it did:
 - **Replays**: every race is recorded; an instant replay is offered after a single race.
 - **Options**: detail (LOW / MID / HI), the original's options, plus new SOUND, VIDEO and
   CONTROLS pages.
-- **Network game** shows a "not supported" notice; multiplayer is not part of 1.0.
+- **Network game** shows a "not supported" notice; multiplayer is not supported yet.
 - **Cheats** typed in the menus work as in the original (unlock the secret car, all tracks,
   other obstacles, stop the clock, mirror and upside-down worlds).
 
@@ -252,6 +313,60 @@ The 3D view is drawn by a new software renderer, not a copy of the original's co
 - **HUD and menus**: the original's 320x200 graphics, or the 640x400 set of the original's
   high-resolution `STARTH.EXE` when the picture has 400 lines or more (`--ui`).
 
+### Replacement textures
+
+With the hardware renderer, any texture of the game can be replaced by a full-colour PNG, at
+the original size or any whole multiple of it (4x, 8x ...):
+
+1. Run `texextract.exe` once. It writes every texture of the game to `textures_original`
+   beside the program, sorted into `cars\AUTO00` ... (named after the model part and face using them: `MV_mauto` is the body, `fauto` / `rauto` the front and back, the short ones the wheels; `_paint1` / `_paint2`: the car's first or second paint scheme, as the two cars of each model wear them), `objects\...` (smoke, shadows, the
+   moving scenery) and `tracks\MAP1` ... with `road`, `scenery`, `sky`, `other` and `unused`
+   folders (`low` holds what the low-detail tracks have of their own), plus `textures.csv`
+   listing each texture's size, type and what uses it.
+2. Copy the ones you want to change into a `textures` folder beside the program (any
+   subfolders) and edit them. Keep the `_<12 hex digits>` part of the file name: it names the
+   texture, and `_f<N>` right after it a frame of an animated one and every frame showing the same picture (a car's 8 frames are mostly two pictures, one per paint scheme; a file without `_f` serves every frame). Anything before or after is free: `MAP1_sky_<hash>_edit.png` works.
+3. OPTIONS > VIDEO > ADVANCED > TEXTURES CUSTOM uses them (the default); TEXTURES ORIGINAL
+   turns them off. Turning them on again reads the folder again, so edits show without a
+   restart.
+
+A car's or object's texture is named after the part of the model that uses it, so one file
+changes it on every track (each track's copy differs by a stray texel or so). A track's
+texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha. The
+translucent and darkening materials (glass, shadows, smoke) work through the palette's
+tables and cannot be replaced. The software renderer always draws the originals.
+`--textures DIR` reads another folder, `--textures off` none.
+
+#### Reflections and highlights
+
+With the hardware renderer the cars reflect the world: a cube of the track around the player's
+car is drawn on the graphics card (all six faces every picture; larger with HIGH) and every
+car samples it, strongest in the glass, less in the paint and least in the wheels; the car select
+shows a studio instead (a `studio.png` in the textures folder replaces it: all round in one picture twice as wide as high, straight up along its top edge). HIGHLIGHTS adds the sun's on top. No sky shows where its sun is:
+in photo mode (F8) **N** puts it where the camera looks (so it can be matched to the shadows
+painted on the buildings); it is kept per track in SUNS.TXT beside CHOICE.DAT.
+
+A car's texture may come with a gloss map, a greyscale picture named like it with `_gloss` after the
+frame (`MV_mauto_21_paint1_<hash>_f0_gloss.png`): white reflects the most, mid grey about what
+paint does without one, black not at all. It replaces nothing by itself.
+
+#### Paint: tintable cars
+
+A car texture can also come as layers, so that the player's car can be repainted:
+greyscale `_tint1`, `_tint2`, `_tint3` layers and an optional `_notint` layer, named like the
+texture with the layer after the frame (`MV_mauto_21_paint2_<hash>_f4_tint3.png`). Each layer
+covers its own texels (the rest transparent); tint layers take their group's colour, the
+`_notint` layer stays as it is. Layers win over a plain file for the same frame. A group's
+average grey shows exactly the chosen colour; darker greys come out darker, lighter ones
+towards white, so the shading and highlights stay.
+
+On the car select (RENDER HARDWARE), **Up** opens the selected car's paint (shown for a car and
+paint scheme with tint layers, one line per tint group they have): Up/Down picks a TINT, Left/Right steps through the colours (STOCK, then RED ... BLACK), Esc or Enter
+closes and saves. The car on the screen shows it as you go, and in a race only your car wears
+it; the other cars keep the stock paint. STOCK is the original's colour, or the colour a
+`tints.txt` in the `textures` folder gives, e.g. `AUTO00 1=#1040e0 2=#ffd000` (first paint
+scheme) and `AUTO00/2 3=#c81010` (second).
+
 ### Display, resolution and widescreen
 
 The 3D scene is drawn at the **render size** (OPTIONS > VIDEO > RES, or `--render-size`) and
@@ -282,13 +397,18 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 - **The announcer**: countdown, wrong way, taking the lead, lapping, bends ahead and the rest.
 - **CD music**: the original's soundtrack is CD audio. It is played straight from the CD image
   (`SCREAM.cue`/`.bin`, or `SCREAM.DAT`/`.gog` as GOG and Steam ship it), the same tracks the
-  game picks for the menu, the intro and each track.
+  game picks for the menu, the intro and each track. Instead of an image, the CD's tracks can
+  be MP3, FLAC, Ogg Vorbis or WAV files in a `MUSIC` folder in the game folder, named by CD
+  track number (`02.flac` to `08.flac`, see [Installing](#installing)); a track found there is
+  played in place of the image's. The menu plays track 4, the intro track 3, and the six
+  tracks 3, 5, 6, 3, 5, 6.
 - **MIDI music**: the original's MIDI versions (for players without the CD) from
   `DATA\MUSIC.DAT`, played on an emulated Yamaha OPL3 (the Sound Blaster 16's FM chip,
   [Nuked-OPL3](https://github.com/tgies/Nuked-OPL3-fast)) driven by a register-for-register
   port of HMI's original OPL3 MIDI driver, so it sounds as the DOS game did on a Sound Blaster.
 - OPTIONS > SOUND: separate **ANNOUNCER, ENGINE (yours), EFFECTS and MUSIC** volumes (0-10),
-  and **CD MUSIC / MIDI MUSIC**. Without a CD image the MIDI music plays automatically.
+  and **CD MUSIC / MIDI MUSIC**. Without a CD image or `MUSIC` folder the MIDI music plays
+  automatically.
 - The P panel in a race works in both modes: track buttons, the volumes, and EJECT switches
   between CD and MIDI music.
 
@@ -330,8 +450,15 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 The menus are the original's 3D menus, rebuilt. New pages:
 
 - **OPTIONS > SOUND**: ANNOUNCER, ENGINE, EFFECTS, MUSIC volumes; CD MUSIC / MIDI MUSIC.
-- **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, DETAIL; ADVANCED: VSYNC,
-  FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS.
+- **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, DETAIL, RENDER (SOFTWARE/HARDWARE:
+  the 3D view drawn by the CPU or on the graphics card with OpenGL); ADVANCED: VSYNC,
+  FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, API (DIRECT3D/OPENGL: how the picture reaches
+  the screen; switching makes the window again), and for the hardware renderer FILTER
+  (NEAREST/BILINEAR/TRILINEAR), ANISO (OFF to 16X), AA (OFF/2X/4X/8X), FADE (DITHER/FOG), and
+  SCALE (SHARP/PIXEL/SMOOTH: how a picture smaller than the window is enlarged) and TEXTURES
+  (ORIGINAL/CUSTOM: replacement textures, see above), REFLECTIONS (OFF/LOW/HIGH: the scene round
+  the player's car reflected in the cars' paint, glass and wheels) and HIGHLIGHTS (OFF/ON: the
+  sun on them). Pages with more than six lines scroll.
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
 
 DETAIL works as in the original: LOW loads the low-detail track and has no moving scenery;
@@ -372,12 +499,15 @@ settings for that run.
 | `--detail high\|low` | High- or low-detail track files. |
 | `--level N` | Opponent level 0-4 (default 1). |
 | `--renderer NAME` | SDL renderer: `direct3d11`, `direct3d12`, `vulkan`, `opengl`, `software`, `gpu`. |
+| `--renderer3d software\|hardware` | The 3D view drawn by the CPU (default) or on the graphics card with OpenGL (OPTIONS > VIDEO > RENDER). |
+| `--video-api sdl\|opengl` | The picture through SDL's renderer (default) or the game's own OpenGL 3.3 context (OPTIONS > VIDEO > ADVANCED > API). |
+| `--textures on\|off\|DIR` | Replacement textures from the `textures` folder beside the program, or from DIR (hardware renderer; OPTIONS > VIDEO > ADVANCED > TEXTURES). |
 | `--threads N` | Threads drawing the 3D view (default: all CPU threads). |
 | `--mute` | No sound at all. |
 | `--volumes A,E,F,M` | Announcer, engine, effects, music volumes 0-10. |
 | `--sfx-volume N`, `--music-volume N` | Overall effects / CD music volume 0-100. |
 | `--no-music`, `--no-speech` | No music / no announcer. |
-| `--music-source cd\|midi\|auto` | CD audio, MIDI on the OPL3, or CD when the image is there. |
+| `--music-source cd\|midi\|auto` | CD audio (image or `MUSIC` folder), MIDI on the OPL3, or CD when there is CD audio. |
 | `--audio-filter linear\|nearest` | Smooth or original-style resampling of the effects. |
 | `--replay FILE` | Play back a `.RPL` replay (with `--track` for its track). |
 | `--save-dir DIR` | Keep settings and replays in DIR instead of `%APPDATA%`. |
@@ -445,8 +575,10 @@ settings for that run.
 
 - **"Game files not found"**: the folder given (or `SCREAMER` next to `screamer.exe`) must
   contain `GFX` and `DATA` directly, not in a subfolder.
-- **No music**: the CD music needs the CD image next to the game files. Switch OPTIONS > SOUND
-  to MIDI MUSIC to use the built-in MIDI music instead.
+- **No music**: the CD music needs the CD image next to the game files, or the ripped tracks
+  in a `MUSIC` folder there, named by CD track number (`02` to `08`). The log (see below) says
+  how many ripped tracks were found. Switch OPTIONS > SOUND to MIDI MUSIC to use the built-in
+  MIDI music instead.
 - **Slow at high resolutions**: lower RES or DISTANCE in OPTIONS > VIDEO, or turn widescreen
   off. Check that the game uses AVX2 (`screamer.exe --perf` from a command prompt prints
   timings).
@@ -518,6 +650,15 @@ reasonable range of vision, but you can go nuts if you want.
 A: I'm sure you get it by now but: fill rate. A pixel not drawn is time saved. This is just 
 how the game was built. Fixing it would require remodelling the tracks.
 
+**Q: Why can I sometimes see objects through the track/scenery?**
+
+A: The game has no depth buffer. It divides the world into cells, determines which faces should 
+draw from 16 lookup tables per cell which are selected based on which direction the camera
+is facing. The scene is then renders from back to front (painter's algorithm) This system falls down
+in a few scenarios so they implemented some clever solutions (hacks) to improve the look while
+maintaining framerate. The solutions they came up with are not perfect, but in 320x200 and 640x400
+it didn't really matter. It matters more now.
+
 **Q: Why only a software renderer?**
 
 A: I was intrigued by how far performance could be pushed with a software rendering solution.
@@ -558,3 +699,8 @@ If you are a rights holder and have concerns, please contact the repository owne
   GNU LGPL 2.1: the OPL3 emulation, shipped as its own `opl3.dll`, which you may replace with
   your own build. Its licence and the exact source used are in `LICENSES\` and
   `third_party\Nuked-OPL3-fast\` in the release.
+- [dr_libs](https://github.com/mackron/dr_libs) (dr_mp3, dr_flac, dr_wav) by David Reid, public
+  domain or MIT-0: MP3, FLAC and WAV decoding for the `MUSIC` folder. Licence in
+  `LICENSES\dr_libs.txt`.
+- [stb_vorbis](https://github.com/nothings/stb) by Sean Barrett, public domain or MIT: Ogg
+  Vorbis decoding for the `MUSIC` folder. Licence in `LICENSES\stb_vorbis.txt`.

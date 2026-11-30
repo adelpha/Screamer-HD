@@ -1,3 +1,12 @@
+# The audio decoders for ripped CD music (third-party single-file libraries; warnings off).
+add_library(audio_decoders STATIC core/audio_decoders.c)
+target_include_directories(audio_decoders SYSTEM PUBLIC ${dr_libs_SOURCE_DIR} ${stb_SOURCE_DIR})
+if(MSVC)
+  target_compile_options(audio_decoders PRIVATE /W0)
+else()
+  target_compile_options(audio_decoders PRIVATE -w)
+endif()
+
 # Engine-side code that is independent of the window/frontend. Unit tests link this.
 add_library(screamer_core STATIC
   core/animations.cpp
@@ -29,7 +38,10 @@ add_library(screamer_core STATIC
   core/replay.cpp
   core/sim_clock.cpp
   core/testpattern.cpp
+  core/texture_pack.cpp
   core/track.cpp
+  core/track_edit.cpp
+  core/track_mesh.cpp
 )
 # The AVX2 build of the pixel filler: this file only, used when the CPU has AVX2.
 if(MSVC)
@@ -37,8 +49,24 @@ if(MSVC)
 else()
   set_source_files_properties(core/render3d_fill_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
 endif()
+# The tracks' geometry edits for drawing by depth alone, built in (builtin_pure_edits).
+file(GLOB DEPTH_PATCHES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/depth/*.txt)
+set(DEPTH_INC "")
+set(DEPTH_LIST "")
+foreach(f IN LISTS DEPTH_PATCHES)
+  get_filename_component(n ${f} NAME_WE)
+  file(READ ${f} HEX_BYTES HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," HEX_BYTES "${HEX_BYTES}")
+  string(APPEND DEPTH_INC "const unsigned char k${n}[] = {${HEX_BYTES}};\n")
+  string(APPEND DEPTH_LIST "{\"${n}\", k${n}, sizeof k${n}}, ")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${f})
+endforeach()
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/depth_patches.inc
+  CONTENT "@DEPTH_INC@struct BuiltinPatch { const char* name; const unsigned char* bytes; size_t size; };\nconst BuiltinPatch kPatches[] = {@DEPTH_LIST@{\"\", nullptr, 0}};\n" @ONLY)
+target_include_directories(screamer_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_include_directories(screamer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(screamer_core PUBLIC SDL3::SDL3 nuked_opl3)
+target_link_libraries(screamer_core PRIVATE audio_decoders)
 if(SCREAMER_DIST)
   set(SCREAMER_EMBEDDED_DATA_DIR "")  # a package looks next to itself, not on the build machine
 else()
@@ -52,8 +80,21 @@ target_compile_definitions(screamer_core PUBLIC
 # The game executable: console subsystem, so headless runs log to stdout; in release packages
 # (SCREAMER_DIST) a Windows-subsystem program, which takes its parent's console for logs
 # (attach_parent_console) and pipes as given.
-add_executable(screamer main.cpp input.cpp debug_report.cpp)
-target_link_libraries(screamer PRIVATE screamer_core)
+add_executable(screamer main.cpp input.cpp debug_report.cpp
+  video/gl_api.cpp
+  video/gl_prof.cpp
+  video/gl_scene.cpp
+  video/presenter_gl.cpp
+  video/presenter_sdl.cpp
+)
+# What the cars reflect on the car select, built in (video/gl_scene.cpp).
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/video/assets/studio.png STUDIO_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," STUDIO_BYTES "${STUDIO_HEX}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/studio_png.inc CONTENT "${STUDIO_BYTES}" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS video/assets/studio.png)
+target_include_directories(screamer PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+find_package(OpenGL REQUIRED)
+target_link_libraries(screamer PRIVATE screamer_core OpenGL::GL)
 if(SCREAMER_DIST AND WIN32)
   set_target_properties(screamer PROPERTIES WIN32_EXECUTABLE ON)
   target_compile_definitions(screamer PRIVATE SCREAMER_GUI_SUBSYSTEM=1)
@@ -64,3 +105,9 @@ add_executable(imgcmp tools/imgcmp.cpp debug_report.cpp)
 target_link_libraries(imgcmp PRIVATE screamer_core)
 add_executable(tracecmp tools/tracecmp.cpp debug_report.cpp)
 target_link_libraries(tracecmp PRIVATE screamer_core)
+# Texture extractor (texture replacements, core/texture_pack.h).
+add_executable(texextract tools/texextract.cpp debug_report.cpp)
+target_link_libraries(texextract PRIVATE screamer_core)
+# Finds where the renderer's depth tricks change the picture (docs/HARNESS.md).
+add_executable(depthcheck tools/depthcheck.cpp debug_report.cpp)
+target_link_libraries(depthcheck PRIVATE screamer_core)

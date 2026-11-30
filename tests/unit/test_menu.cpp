@@ -237,7 +237,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     c.music_midi = 1;
     c.set(0x14, 2);
     REQUIRE(c.save(path.string()));
-    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + 14 * 4);  // 4 volumes, music, 9 VIDEO settings
+    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (25 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth
     scr::ChoiceFile d;
     REQUIRE(d.load(path.string()));
     CHECK((d.volume == std::array<int32_t, 4>{3, 0, 7, 10}));
@@ -428,8 +428,13 @@ TEST_CASE("menu: OPTIONS > VIDEO and its settings in CHOICE.DAT") {
     press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.right = true; });  // DISTANCE MAX wraps to 1X
     CHECK(m.video().view_distance == 1.0f);
+    press([](scr::MenuKeys& k) { k.down = true; });
+    press([](scr::MenuKeys& k) { k.down = true; });
+    CHECK(!m.video().hardware);
+    press([](scr::MenuKeys& k) { k.enter = true; });  // RENDER HARDWARE
+    CHECK(m.video().hardware);
     // the ADVANCED page
-    for (int i = 0; i < 2; ++i) press([](scr::MenuKeys& k) { k.down = true; });
+    press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });
     REQUIRE(m.page == scr::Menu::kVideoPage + 1);
     run(m, 60);
@@ -441,6 +446,10 @@ TEST_CASE("menu: OPTIONS > VIDEO and its settings in CHOICE.DAT") {
     press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // FAR MODELS LOW
     CHECK(m.video().lod);
+    for (int i = 0; i < 2; ++i) press([](scr::MenuKeys& k) { k.down = true; });
+    CHECK(!m.video().opengl);
+    press([](scr::MenuKeys& k) { k.enter = true; });  // API OPENGL
+    CHECK(m.video().opengl);
     press([](scr::MenuKeys& k) { k.esc = true; });
     CHECK(m.page == scr::Menu::kVideoPage);
     CHECK(!m.video_apply);  // (only leaving VIDEO itself applies)
@@ -554,7 +563,8 @@ TEST_CASE("menu: OPTIONS > CONTROLS asks main for bindings and shows its texts")
     run(m, 60);
     int letters = 0;
     for (const auto& it : m.items) letters += it.ch != -1;
-    CHECK(letters == int(std::string("ACCELPADRTBRAKEPADLTLEFTRIGHTGEARUPGEARDOWNLOOKBACK").size()) + 2 + 2 + 1 + 1 + 1);
+    // (seven lines: the page scrolls, five shown and the arrow below them)
+    CHECK(letters == int(std::string("ACCELPADRTBRAKEPADLTLEFTRIGHTGEARUP").size()) + 2 + 2 + 1 + 1);
     press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // BRAKE: main waits for a button
     REQUIRE(m.bind_request.has_value());

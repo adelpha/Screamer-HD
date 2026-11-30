@@ -48,6 +48,34 @@ struct Mat3 {
 
 // Scroll state of an object's environment-mapped glass (instance +0x24..+0x38 in the game):
 // the object's movement, turned into camera space, accumulates into a texture offset.
+// Object space -> world for a placed object, as the renderer turns it (the yaw negated).
+Mat3 placement_rotation(float ax, float ay, float az);
+
+// Where world points land in fb as Renderer draws them with cam: pixel position and 1/depth
+// (the depth buffer's measure). False when the point lies behind the near plane.
+class ScreenProjection {
+public:
+    ScreenProjection(const Camera& cam, const Framebuffer& fb);
+    bool operator()(float x, float y, float z, float& sx, float& sy, float& iz) const;
+
+private:
+    Mat3 view_{};
+    float ex_, ey_, ez_, cx_, cy_, fx_, fy_;
+};
+inline bool project_point(const Camera& cam, const Framebuffer& fb, float x, float y, float z, float& sx, float& sy, float& iz) {
+    return ScreenProjection(cam, fb)(x, y, z, sx, sy, iz);
+}
+
+// World -> camera space for the camera: c = M * (v - eye); the camera looks down -z, camera +x
+// is screen left, +y screen up (Renderer::begin).
+Mat3 view_matrix(const Camera& cam);
+
+// (ours) The reflections' cube: six cameras at a point, 90 degrees across each way, for a
+// picture 5/6 as wide as high with Framebuffer::wide set (kCubeFaceW x kCubeFaceH, or any of that
+// shape). The hardware renderer finds a direction's face and texel with their view matrices.
+constexpr int kCubeFaceW = 160, kCubeFaceH = 192;
+Camera cube_face_camera(float x, float y, float z, int face, float far_depth);
+
 struct EnvScroll {
     float acc[3]{};
     int prev[3]{};
@@ -66,6 +94,9 @@ struct Pose {
     // placements: record +0x3c): picks the frame of material types 10/11, the car windows'
     // reflections (frames * value >> 16): 0 open sky, 0x8000 / 0xff00 tunnels and the like.
     int32_t reflection = 0;
+    // (ours) The player's car: drawn with its tinted paint, where the hardware renderer has it
+    // (core/texture_pack.h, tint layers); the software renderer ignores it.
+    bool paint = false;
     // object_transform_float: parts flagged 0x2000 get reflection UVs every frame for their
     // type 10/11 faces (the car glass). env keeps the scroll between frames; env_rate is how fast
     // movement scrolls it (0.002 on the road, 0.03 off it, set by car_apply_surface; 0.008
@@ -115,6 +146,73 @@ constexpr int material_frame(int frames, int32_t animation, int32_t anim_counter
 }
 
 class WorkerPool;
+struct TrackMesh;
+
+// The hardware renderer: with a SceneSink set, finish() hands it the frame's triangles (screen
+// space, as the pixel filler would get them) instead of filling pixels. The batches come in
+// drawing order; within a batch the triangles are in drawing order too.
+// (tools) Where a Fill comes from (Renderer::set_trace_sources).
+struct FillSource {
+    int32_t placement = -1;        // the track's placement, -1: not one
+    uint16_t part = 0, face = 0;   // of its model
+    int32_t list_pos = 0;          // the face's place in the part's draw order for this view
+    float part_key = 0;            // where the original's order puts the part in its object (cell_load_objects)
+    float bias = 0;                // the pose's depth_bias
+};
+struct SceneBatch {
+    enum Kind : uint8_t {
+        Normal,    // depth-tested and written
+        Painter,   // a car: its polygons cover each other in their order whatever their depths
+                   // (tested against the rest of the scene), its depths written afterwards
+        BiasTest,  // Pose::bias_test_only: the bias decides what is drawn, the real depth is written
+        Deferred,  // translucent and darkening polygons, far to near: tested, no depth written
+    };
+    Kind kind;
+    const detail::Tri* tris;
+    size_t tri_count;
+    const detail::Fill* fills;  // Tri::fill indexes these
+    const std::array<float, 9>* normals = nullptr;  // (ours) per Tri, its corners' camera-space normals
+    const FillSource* sources = nullptr;            // (tools) per Fill, or null
+};
+struct SceneFrame {
+    const Track* track;
+    const Camera* cam;
+    int width, height;  // the picture's (Framebuffer)
+    bool wide;
+    float unit_x;       // Framebuffer::unit_x
+    uint8_t sky;        // the sky colour where the track has no background panorama
+    bool sky_tilt;      // the panorama turns with the camera's roll
+    bool fade;          // the view-distance fade (see detail::FillContext)
+    float fade_iz, fade_start, fade_range;
+    bool mipmaps;
+    float mip_sharpness;
+    float car_slack;  // Renderer::set_car_slack (Painter batches)
+    const PcxImage* backdrop;  // Renderer::set_backdrop (null: the sky)
+    // (SceneSink::takes_mesh) the track's placements, before the batches: the parts of the mesh in view
+    const TrackMesh* mesh;
+    const std::vector<std::array<int, 2>>* mesh_ranges;  // first triangle, count
+    int32_t anim_counter;
+    std::vector<SceneBatch> batches;
+};
+class SceneSink {
+public:
+    virtual ~SceneSink() = default;
+    virtual void draw_scene(const SceneFrame& frame) = 0;
+    // The track's placements come as a TrackMesh (SceneFrame::mesh) instead of triangles.
+    virtual bool takes_mesh() const { return false; }
+    // All six faces of the reflections' cube (cube_face_camera) at once, from the mesh. False: not
+    // possible here (then set_cube_face and draw_scene, one by one).
+    virtual bool draw_cube(const SceneFrame&, const Camera*) { return false; }
+    // What the track needs drawn made ready (while it loads, not at its first frame).
+    virtual void prepare(const Track&) {}
+    // (ours) The next frames go into a face (0..5) of the reflections' cube (cube_face_camera),
+    // -1 the picture again.
+    virtual void set_cube_face(int) {}
+    // (ours) The sun for the cars' highlights: towards it (world, y up), and how strong (0: none).
+    virtual void set_sun(float, float, float, float) {}
+    // (testing) a face of the cube as drawn: RGBA, top row first
+    virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
+};
 
 // Objects and parts whose bounding sphere lies wholly outside the view are skipped. The draw
 // calls only note what to draw; flush_geometry() (or finish()) then transforms, clips and
@@ -131,6 +229,9 @@ public:
     void set_textures(bool on) { textures_ = on; }
     // The original's distant versions of objects (off: always the full detail).
     void set_lod(bool on) { lod_ = on; }
+    // (ours) Depth alone decides what covers what on the track (with Track::depth_objects); off:
+    // the pieces the original draws early count as further away.
+    void set_pure_depth(bool on) { pure_depth_ = on; }
     // Squeezed textures drawn from their smaller versions (Track::mips; ours). sharpness: a
     // version is used once a pixel covers 1 / sharpness of its texels (1: only when a whole
     // texel would be skipped; 2: as soon as texels are smaller than pixels).
@@ -155,6 +256,15 @@ public:
     // the half that does is drawn (ours); off: the whole face by its one normal, as the
     // original, which leaves a hole where such a face is skipped.
     void set_folded_faces(bool on) { folded_faces_ = on; }
+    // A car's parts cover its earlier parts (the original's order: far to near, the wheels
+    // first) only where they are less than this many units behind them; elsewhere the depth
+    // decides (ours: parts sorted nearer, such as spoiler supports, drew over the wing). The
+    // faces within a part keep the original's order. 1e30: the original's order everywhere.
+    void set_car_slack(float units) { car_slack_ = units; }
+    // A car part's cards (Face::card) are drawn after the part's other faces and covered by
+    // them only where behind them (ours); off: in the original's face order.
+    void set_car_cards(bool on) { car_cards_ = on; }
+    float car_slack() const { return car_slack_; }
     void set_mipmaps(bool on, float sharpness = 1.4f) { mipmaps_ = on; mip_sharpness_ = sharpness; }
     // Threads that fill pixels (<= 0: one per hardware thread, the default).
     void set_threads(int threads);
@@ -163,13 +273,48 @@ public:
     enum class FillPath { Auto, Sse2, Avx2 };
     bool set_fill_path(FillPath path);
     const char* fill_path_name() const;
+    // 1/depth of what was drawn at pixel x, y in the last finished frame (0: sky; ours, for
+    // telling whether a point is hidden).
+    float depth_at(int x, int y) const;
     WorkerPool* pool() { return pool_.get(); }
     // Skipped frames (a game step that is not shown): begin .. finish do nothing.
     void set_skip(bool skip) { skip_ = skip; }  // the fill threads, for other per-pixel work
     void set_anim_counter(int32_t counter) { anim_counter_ = counter; }  // SimClock::anim_counter()
+    // Where finish() sends the frame instead of filling the Framebuffer (null: fill it here).
+    // The Framebuffer passed to begin() then only gives the picture's size and shape.
+    void set_sink(SceneSink* sink) { sink_ = sink; }
+    // (with a sink) a picture behind the 3D view, stretched over it, in its own palette (the
+    // menus' backdrops); for the next finish() only
+    void set_backdrop(const PcxImage* b) { backdrop_ = b; }
+    SceneSink* sink() const { return sink_; }
+    // (tools, with a sink) SceneBatch::sources are filled in.
+    void set_trace_sources(bool on) { trace_ = on; }
+    // (with a sink that takes it) The placements as a mesh kept on the graphics card; off: as triangles
+    // made on the CPU every frame.
+    void set_static_mesh(bool on) { static_mesh_ = on; }
+    // Shares the mesh of another renderer (the cube's the main view's).
+    void share_mesh(const Renderer& from) {
+        mesh_ = from.mesh_;
+        mesh_of_ = from.mesh_of_;
+        mesh_version_ = from.mesh_version_;
+        mesh_options_ = from.mesh_options_;
+        pure_depth_ = from.pure_depth_;
+        seal_all_edges_ = from.seal_all_edges_;
+        weld_joints_ = from.weld_joints_;
+        folded_faces_ = from.folded_faces_;
+        face_lists_ = from.face_lists_;
+        textures_ = from.textures_;
+        clamp_edges_ = from.clamp_edges_;
+        static_mesh_ = from.static_mesh_;
+    }
 
     // Clears, draws the background panorama and every placement of the track.
     // Equivalent to begin() + draw_placements() + finish().
+    // The same with a sink that takes the track's mesh, without what is not in it (the reflections).
+    // False: no mesh, nothing drawn.
+    bool draw_mesh(const Track& track, const Camera& cam, Framebuffer& fb);
+    // The reflections' cube round a point, the track to far_depth. False: not possible here.
+    bool draw_cube(const Track& track, float x, float y, float z, float far_depth, Framebuffer& fb);
     RenderStats draw_track(const Track& track, const Camera& cam, Framebuffer& fb, uint8_t sky = 0);
 
     // Lower-level use: begin a frame, draw the track and extra objects (cars), then finish,
@@ -197,6 +342,7 @@ private:
     struct ClipVert {
         float x, y, z;  // camera space
         float u, v;     // texels
+        float nx = 0, ny = 0, nz = 0;  // (ours) the smooth normal, camera space (Face::smooth; the hardware renderer's)
     };
     struct Deferred {
         uint32_t first, count;  // in deferred_verts_
@@ -221,6 +367,9 @@ private:
         std::vector<ClipVert> deferred_verts;
         std::vector<Fill> fills;
         std::vector<Tri> tris;
+        std::vector<std::array<float, 9>> tri_normals;  // (with a sink) each Tri's corners' normals (ClipVert::nx ..)
+        std::vector<FillSource> sources;  // (trace_) per Fill
+        FillSource source;                // and of the polygon being drawn
         std::vector<std::array<int, 2>> tri_rows;  // each triangle's first and last row (for the fill threads to pick theirs)
         std::vector<float> wx, wy, wz;
         std::vector<std::array<int, 2>> env_uv;
@@ -231,8 +380,12 @@ private:
         // polygon's depths negated, which marks the car's own pixels (anything is in front of
         // a negative depth); finish() puts them right when the car is done.
         bool painter = false;
+    bool paint = false;           // (Pose::paint) the job's model has its tinted paint (Fill::paint)
+        uint8_t part = 0;             // (painter) the car's part being drawn (Fill::part)
         bool bias_test_only = false;  // Pose::bias_test_only of the model being drawn
+        bool meshed = false;          // a placement whose mesh_face()s the sink draws
         std::vector<size_t> part_order;
+        std::vector<uint16_t> face_seq;  // the faces of the part being drawn, in order
         std::vector<float> part_keys;
         RenderStats stats{};
         void clear();
@@ -279,6 +432,7 @@ private:
     detail::FillRowsFn fill_rows_ = nullptr;  // null: not chosen yet (Auto)
     bool textures_ = true;
     bool lod_ = false;
+    bool pure_depth_ = false;
     bool mipmaps_ = false;
     bool clamp_edges_ = true;
     bool seal_all_edges_ = false;
@@ -286,12 +440,27 @@ private:
     bool sky_tilt_ = true;
     bool face_lists_ = true;
     bool folded_faces_ = true;
+    float car_slack_ = 64.0f;
+    bool car_cards_ = true;
     float mip_sharpness_ = 1.4f;
     bool skip_ = false;
     bool fade_ = false;            // the view-distance fade is on this frame
     float fade_iz_ = 0;            // 1 / (128 + fade_depth): pixels with a smaller 1/z are in the fade
     float fade_start_ = 0, fade_range_ = 1;
     int32_t anim_counter_ = 0;
+    SceneSink* sink_ = nullptr;
+    bool trace_ = false;
+    bool static_mesh_ = true;
+    bool use_mesh_ = false;  // this frame: the placements from mesh_
+    std::shared_ptr<TrackMesh> mesh_;
+    const Track* mesh_of_ = nullptr;
+    uint64_t mesh_version_ = 0;
+    std::array<bool, 7> mesh_options_{};
+    std::vector<std::array<int, 2>> mesh_ranges_;
+    void find_mesh();
+    SceneFrame scene_frame() const;
+    void mesh_visible();
+    const PcxImage* backdrop_ = nullptr;
 };
 
 } // namespace scr
