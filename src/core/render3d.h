@@ -398,6 +398,7 @@ private:
         uint8_t part = 0;             // (painter) the car's part being drawn (Fill::part)
         bool bias_test_only = false;  // Pose::bias_test_only of the model being drawn
         bool car_by_depth = false;    // a car by plain depth (set_car_depth)
+        std::array<float, 3> ground{};  // and the ground under it (Fill::ground)
         bool meshed = false;          // a placement whose mesh_face()s the sink draws
         std::vector<size_t> part_order;
         std::vector<uint16_t> face_seq;  // the faces of the part being drawn, in order

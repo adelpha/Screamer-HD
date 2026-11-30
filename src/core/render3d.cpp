@@ -521,6 +521,24 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
     g.car = 0;
     g.painter = painter;
     g.car_by_depth = car_by_depth && sink_;
+    g.ground = {};
+    if (g.car_by_depth && rot.m[1][1] > 0.7f) {
+        // The plane through the car's wheels on the road, a little higher (the road rises towards the
+        // nose at the foot of a hill): the bodywork that leans below it counts as on it, so that the
+        // road does not hide it, as in the original, which draws a car over the road. Walls do.
+        constexpr float kAbove = 40.0f;
+        float px, py, pz, nx, ny, nz;
+        const Mat3& r = rot;
+        apply(view_, pose.x + kAbove * r.m[0][1] - cam_->x, pose.y + kAbove * r.m[1][1] - cam_->y, pose.z + kAbove * r.m[2][1] - cam_->z, px, py, pz);
+        apply(view_, r.m[0][1], r.m[1][1], r.m[2][1], nx, ny, nz);
+        const float k = nx * px + ny * py + nz * pz - 128.0f * nz;  // (less the eye: z = 128)
+        if (k < -1.0f) {
+            const float scale = float(fb_->height()) / 200.0f;
+            const float f = cam_->focal * scale, fx = cam_->focal * fb_->unit_x();
+            const float cx = float(fb_->width()) * 0.5f, cy = cam_->center_y * scale;
+            g.ground = {-nx / fx / k, -ny / f / k, (nx * cx / fx + ny * cy / f - nz) / k};
+        }
+    }
     g.paint = pose.paint;
     g.bias_test_only = pose.bias_test_only;
     std::vector<size_t>& part_order = g.part_order;
@@ -602,23 +620,10 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             g.source.part_key = -std::sqrt(bx * bx + by * by + bz * bz) * 0.5f + (!part.name.empty() && part.name[0] == 'Z' ? 8192.0f : 0.0f);
         }
         const size_t nv = part.vertices.size();
-        constexpr float kCarGround = 6.0f;
-        const bool on_ground = car_by_depth && pose.parts && !part.wheel;
         g.wx.resize(nv); g.wy.resize(nv); g.wz.resize(nv);
         for (size_t i = 0; i < nv; ++i) {
             float rx, ry, rz;
             apply(prot, part.vertices[i].x, part.vertices[i].y, part.vertices[i].z, rx, ry, rz);
-            if (on_ground) {
-                // (a car by depth) the leaning body stays above the ground its wheels stand on; the
-                // original draws it over the road whatever the depths
-                rx += ox; ry += oy; rz += oz;
-                const float h = (rx + cam_->x - pose.x) * rot.m[0][1] + (ry + cam_->y - pose.y) * rot.m[1][1] + (rz + cam_->z - pose.z) * rot.m[2][1];
-                if (const float up = kCarGround - h; up > 0) {
-                    rx += up * rot.m[0][1]; ry += up * rot.m[1][1]; rz += up * rot.m[2][1];
-                }
-                apply(view_, rx, ry, rz, g.wx[i], g.wy[i], g.wz[i]);
-                continue;
-            }
             apply(view_, rx + ox, ry + oy, rz + oz, g.wx[i], g.wy[i], g.wz[i]);
         }
         if (pose.shifts && chosen == &full)
@@ -1112,6 +1117,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.depth_bias = depth_bias;
     fill.painter = g.painter ? 1 : 0;
     fill.part = g.painter || g.car_by_depth ? g.part : 0;
+    if (g.car_by_depth && g.part == 0) std::copy(g.ground.begin(), g.ground.end(), fill.ground);
     fill.paint = g.paint ? 1 : 0;
     // (ours) a car's surfaces for the hardware renderer's reflections: 1 paint, 2 glass, 3 wheels
     fill.reflect = !g.car ? 0 : g.car == 2 ? 3 : mat && (mat->type >> 1) == 5 ? 2 : 1;

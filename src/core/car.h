@@ -166,7 +166,7 @@ public:
     // their suspension height less body_lift, the front wheels steered (steer / (1.5 max)) and
     // every wheel rolled by speed / 15 a frame.
     int32_t wheel_roll = 0;
-    void part_poses(const Model& model, const CarParts& cp, std::vector<PartPose>& out, bool advance = true);
+    void part_poses(const Model& model, const CarParts& cp, std::vector<PartPose>& out, bool advance = true, float lean = 1.0f);
     float smoke_timer = 0;          // +0x304
     uint32_t frame_counter = 0;     // g_frame_counter (the frames this car has run)
     bool skid_sound = false;   // car_update_skid / crash state 5: the skid noise (sfx 0) plays

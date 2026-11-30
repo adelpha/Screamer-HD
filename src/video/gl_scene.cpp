@@ -52,9 +52,10 @@ struct Vertex {
     // a sealed sliver's moved-out edges meet far beyond its corners, and are cut off there.
     float x0, y0, x1, y1;
     float iza, izb, izc;  // Fill::cap_iz: the corners' 1/z (0: not)
+    float ground;         // Fill::ground here (0: none)
     float nxz, nyz, nzz;  // (ours) the smooth normal (camera space) times 1/z: interpolated like u/z
 };
-static_assert(sizeof(Vertex) == 104);
+static_assert(sizeof(Vertex) == 108);
 
 enum Flags : int16_t { kClampUv = 1, kSealBehind = 2, kTexels = 4, kTrueDepth = 8, kReflectShift = 5, kGloss = 128 };  // (bits 5-6: Fill::reflect)
 
@@ -68,6 +69,8 @@ layout(location = 5) in vec2 a_layer;   // the layer's width and height
 layout(location = 8) in vec3 a_izs;     // the corners' 1/z, 0: the plane's past the edges
 layout(location = 6) in vec4 a_box;     // the pixels the triangle may cover: x0, y0, x1, y1 (inclusive)
 layout(location = 7) in vec3 a_nz;      // the normal / z
+layout(location = 9) in float a_ground; // the ground's 1/z (a car by depth), 0: none
+noperspective out float v_ground;
 noperspective out vec3 v_nz;
 uniform vec2 u_size;
 noperspective out float v_iz;
@@ -95,6 +98,7 @@ void main() {
     v_box = a_box;
     v_izs = a_izs;
     v_nz = a_nz;
+    v_ground = a_ground;
 }
 )";
 
@@ -112,6 +116,7 @@ uniform vec4 u_lens;       // cx, cy, fx, fy
 uniform float u_slack;     // pixels the road's edges are moved out
 uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
+noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
 noperspective out vec2 v_uvz;
@@ -333,6 +338,7 @@ flat in vec3 v_izs;
 flat in int v_plain;
 in vec2 v_uv;
 noperspective in vec3 v_nz;
+noperspective in float v_ground;
 uniform sampler2D u_shade;    // 64 x 2: multiply, add (the translucency table, fitted)
 // (ours) the cars' reflections and highlights
 uniform sampler2DArray u_cube;   // the cube's faces (cube_face_camera)
@@ -473,6 +479,8 @@ void main() {
     float tz = bias != 0.0 ? diz / max(1e-3, 1.0 - bias * diz) : diz;
     // pixels past the polygon's own edges (sealing): as if a little further away
     if ((flags & 2) != 0 && any(lessThan(v_w, vec3(0.0)))) tz *= 0.995;
+    // below the ground: on it (a little of the distance kept, so that nearer faces still win)
+    if (v_ground > tz) tz = 1.0 / mix(1.0 / v_ground, 1.0 / tz, 0.02);
     gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
 
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
@@ -1751,6 +1759,7 @@ struct GlScene::Impl {
             v.iz = wt[0] * a.iz + wt[1] * b.iz + wt[2] * c.iz;
             v.uz = wt[0] * a.uz + wt[1] * b.uz + wt[2] * c.uz;
             v.vz = wt[0] * a.vz + wt[1] * b.vz + wt[2] * c.vz;
+            v.ground = fl.ground[0] * v.x + fl.ground[1] * v.y + fl.ground[2];
             v.w0 = wt[0];
             v.w1 = wt[1];
             v.w2 = wt[2];
@@ -1854,6 +1863,8 @@ bool GlScene::init() {
     gl::VertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, iza)));
     gl::EnableVertexAttribArray(7);
     gl::VertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, nxz)));
+    gl::EnableVertexAttribArray(9);
+    gl::VertexAttribPointer(9, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, ground)));
     gl::BindVertexArray(0);
     return glGetError() == GL_NO_ERROR;
 }

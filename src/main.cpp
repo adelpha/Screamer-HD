@@ -75,6 +75,7 @@ struct Options {
     bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
     bool car_depth = false;         // --car-depth on|off|UNITS: the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
+    float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 8 with --car-depth)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
@@ -415,6 +416,7 @@ bool parse_args(int argc, char** argv, Options& o) {
                 if (const size_t e = v.find(',', c + 1); e != std::string::npos) o.car_cover = float(std::atof(v.c_str() + e + 1));
             }
         }
+        else if (a == "--body-lean") o.body_lean = float(std::atof(next("--body-lean")));
         else if (a == "--car-cards") o.car_cards = std::string(next("--car-cards")) != "off";
         else if (a == "--filter") {
             const std::string v = next("--filter");
@@ -977,6 +979,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             cam.x = float(p.x); cam.y = float(p.y) - 400.0f; cam.z = float(p.z); cam.yaw = float(p.ay);
         }
     }
+    // how much of the original's body lean is drawn (sideways up to 18 degrees)
+    const auto body_lean = [&]() { return opt.body_lean > 0 ? opt.body_lean / 18.0f : opt.car_depth ? 8.0f / 18.0f : 1.0f; };
     struct CarInstance {
         scr::Model model;
         scr::Pose pose;
@@ -1008,6 +1012,18 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             pose.y = cam.y - 196.0f;
             pose.ay = cam.yaw + 1024.0f - 256.0f;
         }
+        if (std::isnan(pose.y)) {
+            // (Y "nan": on the ground, as tilted as it is)
+            const scr::Mat3 r = scr::placement_rotation(0, pose.ay, 0);
+            const auto at = [&](float lx, float lz) {
+                return scr::ground_height(*track, pose.x + r.m[0][0] * lx + r.m[0][2] * lz, pose.z + r.m[2][0] * lx + r.m[2][2] * lz).value_or(0.0f);
+            };
+            const float x0 = at(-220, 0), x1 = at(220, 0), z0 = at(0, -450), z1 = at(0, 450);
+            constexpr float kToUnits = 1024.0f / 3.1415927f;
+            pose.y = (x0 + x1 + z0 + z1) / 4;
+            pose.ax = -std::atan((z1 - z0) / 900.0f) * kToUnits;
+            pose.az = std::atan((x1 - x0) / 440.0f) * kToUnits;
+        }
         pose.animation = int32_t(animation);
         cars.push_back({std::move(*model), pose, {}});
         // its body leaning as a car's does on the road (the angles of Car's lean_*, radians)
@@ -1016,7 +1032,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                        std::sscanf(spec.c_str() + comma + 1, "%*f,%*f,%*f,%*f,%*x,%f,%f", &leaning.lean_pitch,
                                    &leaning.lean_roll) == 2) {
             const scr::Model& m = cars.back().model;
-            leaning.part_poses(m, scr::find_car_parts(m), cars.back().parts, false);
+            leaning.part_poses(m, scr::find_car_parts(m), cars.back().parts, false, body_lean());
         }
     }
     // --scene drive: the player car with the ported physics and the chase camera.
@@ -2662,7 +2678,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             renderer3d.draw_model(*smoke_model, spose);
                         }
                     // the car's part table (lean, suspension, steering, wheel roll)
-                    player->race.player.part_poses(player->model, player->model_parts, player->part_poses, step && !freecam);
+                    player->race.player.part_poses(player->model, player->model_parts, player->part_poses, step && !freecam, body_lean());
                     pose.parts = &player->part_poses;
                     if ((player->camera.car_visible || freecam) && !opt.attract) {
                         if (shadow) renderer3d.draw_model(*shadow, sh);
