@@ -31,7 +31,8 @@ enum Section : int {
     Cube,         // the reflections' cube (hardware renderer)
     Hud,          // HUD, overlays, menus
     Upload,       // the framebuffer into the texture (palette conversion)
-    Present,      // scaling to the window and presenting (includes waiting for vsync)
+    Present,      // scaling to the window and presenting
+    Wait,         // waiting for the screen or the graphics card (waited())
     Other,        // the rest of the loop
     kCount
 };
@@ -45,6 +46,9 @@ void reset();
 
 uint64_t now_ns();
 void add(Section s, uint64_t ns);
+// Of the section being timed, so much was only waiting for the graphics card or the screen (a call
+// that the driver holds up while it has queued enough).
+void waited(uint64_t ns);
 void count(const char* name, double n);
 // A frame is over. drawn: a new picture was made, else only the loop went round.
 void frame_done(bool stepped);

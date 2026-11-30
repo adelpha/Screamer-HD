@@ -2065,10 +2065,19 @@ void GlScene::draw_scene(const SceneFrame& f) {
     glStencilMask(0xff);
     glClearDepth(0.0);
     glClearStencil(0);
-    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     {
+        // (the first calls of a frame are where the driver waits when it has queued enough)
+        const prof::Zone z("clear");
+        const uint64_t w0 = prof::on() ? prof::now_ns() : 0;
+        glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        if (w0) prof::waited(prof::now_ns() - w0);
+    }
+    {
+        const prof::Zone pz("sky");
         const gl::GpuZone z("sky");
+        const uint64_t w0 = prof::on() ? prof::now_ns() : 0;
         d.draw_sky(f);
+        if (w0) prof::waited(prof::now_ns() - w0);
     }
 
     const bool cube_bound = !cube && d.quality.reflections > 0 && d.cube_tex && d.cube_drawn[5];
@@ -2150,7 +2159,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
         glBlendFunc(GL_ONE, GL_SRC1_COLOR);
         if (samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         gl::BindVertexArray(d.sky_vao);
+        const prof::Zone md("mesh draw");
+        const uint64_t w0 = prof::on() ? prof::now_ns() : 0;
         gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
+        if (w0) prof::waited(prof::now_ns() - w0);
     }
     if (!d.verts.empty()) {
     uniforms(d.scene_prog, d.loc, d.scene_sky_loc);

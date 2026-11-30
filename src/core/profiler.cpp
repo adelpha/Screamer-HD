@@ -21,7 +21,7 @@ namespace {
 constexpr size_t kTraceFrames = 300;   // kept for the trace
 constexpr size_t kMaxSamples = 100000;  // frames a number's history is kept for
 const char* const kNames[kCount] = {"events", "game step", "blending", "3D geometry", "3D fill", "reflections cube", "HUD/overlays",
-                                    "texture upload", "present+vsync", "other"};
+                                    "texture upload", "present+vsync", "vsync/GPU wait", "other"};
 
 struct Stat;
 struct Node {
@@ -95,6 +95,7 @@ Stat& stat(const std::string& path, const char* name, int depth, bool ms) {
 }
 
 uint64_t g_ns[kCount]{};
+uint64_t g_waited = 0;
 std::deque<std::vector<Event>> g_trace_frames;
 std::vector<Event> g_frame_events;
 std::vector<Event> g_gpu_events;
@@ -214,8 +215,14 @@ void Zone::end() {
     }
 }
 
+void waited(uint64_t ns) { g_waited += ns; }
+
 void add(Section s, uint64_t ns) {
     if (!on()) return;
+    const uint64_t w = std::min(g_waited, ns);
+    g_waited = 0;
+    ns -= w;
+    g_ns[Wait] += w;
     g_ns[s] += ns;
     if (g_trace) {
         const uint64_t t = now_ns();
