@@ -214,7 +214,11 @@ public:
     void draw_loading(Framebuffer& fb, int map);
     // One frame of frontend_draw_frame (keys, camera, page) at frame time dt.
     void update(const MenuKeys& keys, float dt);
-    void draw(Framebuffer& fb, Renderer& renderer);
+    // alpha < 1 (ours): between the last two updates' states, 0 the one before, 1 the last, as the
+    // races' pictures between steps.
+    void draw(Framebuffer& fb, Renderer& renderer, float alpha = 1.0f);
+    // The last draw's palette fade (blended as the rest).
+    float shown_brightness() const { return shown_brightness_; }
     const PcxImage* backdrop() const { return backdrop_; }  // the page's backdrop (ours: widescreen's side bars)
 
     // Sound effects requested this frame (indices into MENU.DTR's SOUND_FX: menu1..menu9).
@@ -317,6 +321,7 @@ public:
         float timer = 0;          // +0x60
         int ix = 0, iy = 0, iz = 0;  // the object instance
         float iax = 0, iay = 0, iaz = 0;
+        bool cut = false;            // (ours) new in this step: not blended with the slot's last letter
     };
     std::array<Item, 320> items{};  // (the original has 80; ours has longer pages)
 
@@ -353,7 +358,7 @@ private:
     void update_camera(float dt);
     void fade(float dt);
     void start_race();
-    void draw_title_scroll(MenuUi& s);
+    void draw_title_scroll(MenuUi& s, float logo1, float logo2);
     void draw_car_select(MenuUi& s);
     void draw_track_select(MenuUi& s);
     void draw_name_entry(MenuUi& s);
@@ -417,6 +422,19 @@ private:
     float fade_rate_ = 0.6f;      // DAT_00120374
     int fade_dir_ = 0;            // DAT_0011fac4: 1 in, -1 out, 0 done
     float logo1_x_ = 0, logo2_x_ = 0;
+    // (ours) what the last step but one showed, for draw's alpha; cut_: this step put up another page
+    struct View {
+        Camera cam;
+        std::array<Item, 320> items{};
+        std::array<Shown, 14> car_models{};
+        std::array<Shown, 12> map_models{};
+        float logo1_x = 0, logo2_x = 0, brightness = 0;
+        const PcxImage* backdrop = nullptr;
+        int draw_mode = -1;
+    };
+    View prev_;
+    bool cut_ = true;
+    float shown_brightness_ = 0;
     Camera cam_;
 };
 
