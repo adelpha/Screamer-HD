@@ -73,6 +73,7 @@ public:
     void set_clip(int x0, int y0, int x1, int y1);  // surface units, end exclusive
     void reset_clip();
     void pixel(int x, int y, uint8_t c);
+    void run(int x, int y, const uint8_t* c, int n);       // pixel(x + i, y, c[i]), a whole run at once
     void line(int x0, int y0, int x1, int y1, uint8_t c);  // draw_clipped_line
     void rle(const std::vector<uint8_t>& pkc);               // rle_copy
     void sprite(const HudSprites& s, int index, int x, int y);
@@ -94,6 +95,7 @@ private:
     bool extend_ = false;
     std::vector<int> xs_;  // int(x * sx_): the framebuffer column where pixel x + pad_ starts
     std::vector<int> ys_;
+    std::vector<uint8_t> row_;  // run(): a row of the framebuffer
     int clip_[4]{0, 0, 320, 200};
 };
 
