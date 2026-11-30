@@ -107,6 +107,7 @@ std::vector<ObjectTexture> object_textures(const Archive& archive, const Materia
 struct Track {
     std::vector<Model> objects;
     std::vector<Placement> placements;
+    size_t own_placements = 0;  // (ours) how many of them are the file's, the rest copies to draw (track edits); 0: all
     // Slot-0 placements of each MMP cell in file order (collision_query_cell_objects), by
     // row * 256 + col.
     std::unordered_map<int, std::vector<int>> cells;
@@ -118,6 +119,11 @@ struct Track {
     // Per placement (or empty): the corners of road pieces moved to meet the neighbouring
     // piece's (weld_road_joints). For drawing only; the game's own sums use the file's vertices.
     std::vector<std::vector<VertexShift>> welds;
+    // (ours) The models drawn instead by depth alone (core/track_edit.h: faces cut up), and per
+    // placement which of them (-1 or empty: its own object). Their first vertices are the object's own.
+    std::vector<Model> depth_objects;
+    std::vector<int> depth_object;
+    std::vector<std::vector<std::vector<int>>> depth_faces;  // per depth object, part and face: its number for the edits
     std::optional<PcxImage> background;
     Palette palette{};
     std::vector<uint8_t> shade_table;          // MAPn.SMG, 64 x 256 (empty if missing)

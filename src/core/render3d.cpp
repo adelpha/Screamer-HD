@@ -230,24 +230,27 @@ void Renderer::draw_placement_range(Geo& g, size_t i0, size_t i1) {
         const Placement& p = all[i];
         const float dx = float(p.x) - cam_->x, dz = float(p.z) - cam_->z;
         if (std::fabs(dx) > cam_->far_distance || std::fabs(dz) > cam_->far_distance) continue;
-        const Model& m = track_->objects[size_t(p.object)];
+        const int instead = pure_depth_ && i < track_->depth_object.size() ? track_->depth_object[i] : -1;
+        const Model& m = instead >= 0 ? track_->depth_objects[size_t(instead)] : track_->objects[size_t(p.object)];
         Pose pose{float(p.x), float(p.y), float(p.z), float(p.ax), float(p.ay), float(p.az), p.animation, p.reflection};
         // The original draws whole objects far to near (cell by cell) without a depth
         // buffer, and the track relies on the order: flat ground quads beside the road are
         // drawn before the road and its verges, which cover them where the quad pokes
         // through. (Only ground below the eye: flat ceilings overhead keep their depth.)
-        if (p.slot != 0 && m.flat && float(p.y + m.flat_y) < cam_->y) pose.depth_bias = -kFlatGroundBias;
+        if (!pure_depth_ && p.slot != 0 && m.flat && float(p.y + m.flat_y) < cam_->y) pose.depth_bias = -kFlatGroundBias;
         // The objects the original itself draws early (vis_sort_cells: as if so much further
         // away), the ground sheets and the cliff faces under a road: what lies up to that far
         // behind them is drawn over them. A cliff's top edge stands above the road it carries
         // and is only hidden by the road, the verge and the hills beyond being painted on top.
         static constexpr float kClassBias[5] = {0.0f, 6000.0f, 3200.0f, 24000.0f, 800.0f};
 
-        if (m.draw_class >= 1 && m.draw_class <= 4) pose.depth_bias = std::min(pose.depth_bias, -kClassBias[m.draw_class]);
+        if (!pure_depth_ && m.draw_class >= 1 && m.draw_class <= 4) pose.depth_bias = std::min(pose.depth_bias, -kClassBias[m.draw_class]);
         // (road pieces; some stretches of road are listed with the scenery)
         pose.seal_edges = p.slot == 0 || (m.has_strips && !seal_all_edges_);
-        if (weld_joints_ && i < track_->welds.size() && !track_->welds[i].empty()) pose.shifts = &track_->welds[i];
+        if ((weld_joints_ || instead >= 0) && i < track_->welds.size() && !track_->welds[i].empty()) pose.shifts = &track_->welds[i];
+        g.source.placement = int32_t(i);
         draw_model_into(g, m, pose, nullptr);
+        g.source.placement = -1;
     }
 }
 
@@ -301,6 +304,8 @@ void Renderer::Geo::clear() {
     tris.clear();
     tri_normals.clear();
     tri_rows.clear();
+    sources.clear();
+    source = {};
     stats = {};
     edge_slack = 0;
     painter = false;
@@ -452,6 +457,14 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
         // nearer wheels after the body, over the dark wheel-arch faces just outside them, and
         // the hub disc (..x, on the outside) after the tyre (..i).
         const float bias = pose.depth_bias + (part.wheel && !painter ? kWheelBias + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+        if (trace_) {
+            float bx, by, bz;
+            apply(prot, float(part.bound_x), float(part.bound_y), float(part.bound_z), bx, by, bz);
+            bx += ox; by += oy; bz += oz;
+            g.source.part = uint16_t(pi);
+            g.source.bias = bias;
+            g.source.part_key = -std::sqrt(bx * bx + by * by + bz * bz) * 0.5f + (!part.name.empty() && part.name[0] == 'Z' ? 8192.0f : 0.0f);
+        }
         const size_t nv = part.vertices.size();
         g.wx.resize(nv); g.wy.resize(nv); g.wz.resize(nv);
         for (size_t i = 0; i < nv; ++i) {
@@ -522,6 +535,15 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
             if (face_lists_ && list_index >= 0 && !((f.lists >> list_index) & 1)) continue;
+            if (trace_) {
+                g.source.face = seq[si];
+                g.source.list_pos = int32_t(si);
+                if (list_index >= 0) {
+                    const auto& list = part.draw_order[size_t(list_index)];
+                    const auto at = std::find(list.begin(), list.end(), seq[si]);
+                    if (at != list.end()) g.source.list_pos = int32_t(at - list.begin());
+                }
+            }
             // Back-face test like object_build_polygons: dot(vertex - eye, normal) >= 0 draws.
             float nx, ny, nz;
             apply(prot, float(f.normal[0]), float(f.normal[1]), float(f.normal[2]), nx, ny, nz);
@@ -640,7 +662,7 @@ RenderStats Renderer::finish() {
             const Geo& o = job_geo_[k];
             if (o.tris.empty()) continue;
             const SceneBatch::Kind kind = o.painter ? SceneBatch::Painter : o.bias_test_only ? SceneBatch::BiasTest : SceneBatch::Normal;
-            f.batches.push_back({kind, o.tris.data(), o.tris.size(), o.fills.data(), o.tri_normals.size() == o.tris.size() ? o.tri_normals.data() : nullptr});
+            f.batches.push_back({kind, o.tris.data(), o.tris.size(), o.fills.data(), o.tri_normals.size() == o.tris.size() ? o.tri_normals.data() : nullptr, trace_ ? o.sources.data() : nullptr});
         }
         if (!g.tris.empty()) f.batches.push_back({SceneBatch::Deferred, g.tris.data(), g.tris.size(), g.fills.data(), g.tri_normals.size() == g.tris.size() ? g.tri_normals.data() : nullptr});
         sink_->draw_scene(f);
@@ -648,6 +670,7 @@ RenderStats Renderer::finish() {
         g.tri_normals.clear();
         g.tri_rows.clear();
         g.fills.clear();
+        g.sources.clear();
         job_count_ = 0;
         return g.stats;
     }
@@ -952,6 +975,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.bias_test_only = g.bias_test_only ? 1 : 0;
     fill.edge_slack = fill.writes_depth ? g.edge_slack : 0.0f;
     fill.seal_behind = open_edges != 0xff;
+    fill.cap_iz = pure_depth_ && fill.edge_slack > 0;
     // A painted line of the road, far enough to be thinner than a pixel, would be drawn in
     // dots (a pixel is filled when its centre is inside): it reaches past all its edges by what
     // it lacks to a pixel's width, over the road faces beside it. Only to three times its
@@ -970,6 +994,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
             fill.edge_slack = (std::min(1.0f, width * kStripWiden) - width) * 0.5f;
             fill.depth_bias += kStripBias;
             fill.seal_behind = false;
+            fill.cap_iz = false;
             sealed.fill(true);
         }
     }    // mat10_draw takes its frame from the instance's +0x3c word, the others from the
@@ -1028,7 +1053,10 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
         g.tri_rows.push_back({y0, y1});
         used = true;
     }
-    if (used) g.fills.push_back(fill);
+    if (used) {
+        g.fills.push_back(fill);
+        if (trace_) g.sources.push_back(g.source);
+    }
 }
 
 Mat3 placement_rotation(float ax, float ay, float az) { return rotation(ax, -ay, az); }

@@ -302,6 +302,8 @@ void fill_tri(const FillContext& c, const Tri& t, const Fill& fl, int band0, int
     const VF vdiz = vset1(diz);
     const VF tie = vset1(1.0005f), one = vset1(1.0f), small = vset1(1e-3f);
     const VF vbias = vset1(fl.depth_bias);
+    const bool cap_iz = fl.cap_iz;
+    const VF viza = vset1(pa.iz), vizb = vset1(pb.iz), vizc = vset1(pc.iz);
     const bool fade = c.fade;
     const VF fade_iz = vset1(c.fade_iz), fade_start = vset1(c.fade_start), fade_range = vset1(c.fade_range);
     const bool writes_depth = fl.writes_depth;
@@ -480,7 +482,15 @@ void fill_tri(const FillContext& c, const Tri& t, const Fill& fl, int band0, int
                 }
                 // Coplanar surfaces (road decals on the road, shadows) are resolved like the
                 // original's painter's order: the later polygon wins near-ties.
-                VF tz = bias ? vdiv(iz, vmax(small, vsub(one, vmul(vbias, iz)))) : iz;
+                VF test_iz = iz;
+                if (cap_iz) {
+                    // (past an edge: the weights brought back to the triangle)
+                    const VF c0 = vmax(w0, none), c1 = vmax(w1, none), c2 = vmax(w2, none);
+                    const VF on = vdiv(vadd(vadd(vmul(c0, viza), vmul(c1, vizb)), vmul(c2, vizc)), vadd(vadd(c0, c1), c2));
+                    const VF in_tri = vand(vand(vcmpge(w0, none), vcmpge(w1, none)), vcmpge(w2, none));
+                    test_iz = vor(vand(in_tri, iz), vandnot(in_tri, vmin(iz, on)));
+                }
+                VF tz = bias ? vdiv(test_iz, vmax(small, vsub(one, vmul(vbias, test_iz)))) : test_iz;
                 if (behind) {
                     // (past the polygon's own edges: half a percent further away)
                     const VF inner = vand(vand(vcmpge(w0, none), vcmpge(w1, none)), vcmpge(w2, none));

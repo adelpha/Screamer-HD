@@ -80,6 +80,7 @@ struct Options {
     bool seal_all = false;          // --seal-edges all|open
     bool weld_joints = true;        // --weld-joints on|off
     bool track_edits = true;        // --track-edits on|off: the hand-made corner moves of TRACKS\<track>.TXT (ours)
+    std::string pure_edits_file;    // --pure-edits-file: the same for the edits of --depth pure (TRACKS\\<track>_PURE.TXT)
     std::string track_edits_file;   // --track-edits-file: that file instead (also in headless runs)
     bool sky_tilt = true;           // --sky-tilt on|off
     bool face_lists = true;         // --face-lists on|off
@@ -107,6 +108,7 @@ struct Options {
     bool car_cards = true;          // --car-cards off: Renderer::set_car_cards
     bool textures = true;           // --textures: replacement textures (core/texture_pack.h; hardware renderer)
     int reflections = 2;            // --reflections off|low|high: the cars' reflections cube (hardware renderer)
+    bool pure_depth = false;        // --depth pure: depth alone decides what covers what on the track
     std::string dump_cube;          // --dump-cube PREFIX: the reflections cube's faces at the last frame (PNG)
     std::string textures_dir;       // --textures DIR; empty: "textures" beside the program
     std::string aspect = "4:3";     // 4:3 | stretch | square | wide
@@ -227,6 +229,7 @@ void print_usage() {
         "  --msaa 0|2|4|8       multisampling, with alpha to coverage (hardware renderer)\n"
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
         "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
+        "  --depth original|pure  pure: depth alone decides what covers what on the track\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
@@ -375,6 +378,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--smooth-turn") o.smooth_turn = std::string(next("--smooth-turn")) != "off";
         else if (a == "--weld-joints") o.weld_joints = std::string(next("--weld-joints")) != "off";
         else if (a == "--track-edits") o.track_edits = std::string(next("--track-edits")) != "off";
+        else if (a == "--pure-edits-file") o.pure_edits_file = next("--pure-edits-file");
         else if (a == "--track-edits-file") o.track_edits_file = next("--track-edits-file");
         else if (a == "--mip-sharpness") o.mip_sharpness = float(std::atof(next("--mip-sharpness")));
         else if (a == "--threads") o.threads = std::atoi(next("--threads"));
@@ -408,6 +412,7 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.reflections = v == "high" ? 2 : v == "low" ? 1 : 0;
             o.quality.reflections = o.reflections;
         }
+        else if (a == "--depth") o.pure_depth = std::string(next("--depth")) == "pure";
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
         else if (a == "--textures") {
@@ -556,6 +561,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.textures = o.textures;
     v.reflections = o.reflections;
     v.specular = o.quality.specular;
+    v.pure_depth = o.pure_depth;
     return v;
 }
 
@@ -588,6 +594,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--textures")) o.textures = v.textures;
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
     if (take("--specular")) o.quality.specular = v.specular;
+    if (take("--depth")) o.pure_depth = v.pure_depth;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
 }
@@ -859,6 +866,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     std::vector<std::vector<scr::VertexShift>> weld_base;  // the track's automatic welds, before the edits
     scr::TrackEdits track_edits;
     std::string track_edits_path;  // where the edits are kept (empty: nowhere)
+    scr::TrackEdits pure_edits;    // and those used by depth alone, on top of them
+    std::string pure_edits_path;
+    // the track as --depth says
+    const auto apply_edits = [&]() {
+        scr::apply_track_edits(*track, weld_base, track_edits);
+        if (!opt.pure_depth) return;
+        const auto welds = track->welds;
+        scr::apply_track_edits(*track, welds, pure_edits, true);
+    };
     if (opt.scene == "track" || drive) {
         if (game_dir) {
             if (auto path = scr::resolve_game_file(*game_dir, "GFX/" + opt.track + opt.detail + ".DAT")) track = scr::load_track(*path, opt.track);
@@ -888,6 +904,24 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     track_edits_path.clear();  // (and not overwritten)
                 }
             }
+            pure_edits.track = track_edits.track;
+            pure_edits.placements = track_edits.placements;
+            if (!opt.pure_edits_file.empty()) pure_edits_path = opt.pure_edits_file;
+            else if (!shared.choice_path.empty())
+                pure_edits_path = (std::filesystem::path(shared.choice_path).parent_path() / "TRACKS" / (track_edits.track + "_PURE.TXT")).string();
+            const scr::TrackEdits none = pure_edits;
+            if (!pure_edits_path.empty() && std::filesystem::exists(pure_edits_path, ec)) {
+                if (pure_edits.load(pure_edits_path, &err)) {
+                    SDL_Log("pure edits: %zu corners, %zu faces from %s", pure_edits.corners.size(), pure_edits.ops.size(), pure_edits_path.c_str());
+                } else {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "pure edits %s not used: %s", pure_edits_path.c_str(), err.c_str());
+                    pure_edits = none;
+                    pure_edits_path.clear();
+                }
+            } else if (!pure_edits.parse(scr::builtin_pure_edits(track_edits.track))) {
+                pure_edits = none;
+            }
+            apply_edits();
         }
         // Tracks 7-12 (g_race_options & 8): the same scenery, driven the other way. The racing
         // lines, markers, obstacles and the rest come from DATA/MAPnI.DAT, and
@@ -1190,7 +1224,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
     };
-    std::map<std::string, Sun> suns{{"MAP3", {0.45f, 0.75f, 0.48f, 0.35f}}, {"MAP4", {0.3f, 0.85f, 0.3f, 0.25f}}};
+    std::map<std::string, Sun> suns{{"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
+                                    {"MAP3", {0.45f, 0.75f, 0.48f, 0.35f}}, {"MAP4", {0.3f, 0.85f, 0.3f, 0.25f}}};
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
@@ -1264,6 +1299,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     renderer3d.set_sky_tilt(opt.sky_tilt);
     renderer3d.set_face_lists(opt.face_lists);
     renderer3d.set_folded_faces(opt.folded_faces);
+    renderer3d.set_pure_depth(opt.pure_depth && track);
     renderer3d.set_car_slack(opt.car_slack);
     renderer3d.set_car_cards(opt.car_cards);
 
@@ -1608,29 +1644,83 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // puts the second onto the first, the arrows and PgUp/PgDn nudge (Shift 8 units, Ctrl a
     // quarter), Del puts back, Ctrl+Z / Ctrl+Y undo / redo, G / Shift+G the next open gap. Every
     // change is saved at once. Drawing only: the game's sums keep the track file's corners.
+    // B cuts the picked faces up, V adds a corner under the mouse, F picks the face there, K all of
+    // the piece, H hides faces; the left button held drags what is picked (Shift up and down, Ctrl
+    // along the ground). P swaps DEPTH ORIGINAL and PURE, which have edits of their own (cutting up only
+    // in PURE). X: the track's faces as lines over the picture, alone, or through everything.
     bool editing = false, edit_look = false;
+    int wire = 0;  // 1 over the picture, 2 alone, 3 alone and through everything
+    bool edit_press = false;
+    float edit_press_x = 0, edit_press_y = 0;
     std::unique_ptr<scr::TrackEditor> editor;
     scr::TrackEditor::Colors edit_colors;
     int edit_hover = -1, edit_hover_edge = -1;
+    std::array<float, 3> edit_drag_mid{};
+    int edit_axis = 1;  // what the wheel (or [ and ]) turns about
+    bool edit_own_axes = false;
+    bool edit_scale = false;  // O: the wheel scales instead,
+    int edit_scale_axis = 3;  // along this axis (3: every way)
+    bool edit_scale_own = true;
     std::string edit_note;  // the last thing done, shown under the help
     auto set_editing = [&](bool on) {
         if (on && !editor && track) {
-            editor = std::make_unique<scr::TrackEditor>(*track, weld_base, track_edits);
+            // (in PURE: the pure edits, over the welds with the others in them)
+            apply_edits();
+            if (opt.pure_depth) {
+                scr::apply_track_edits(*track, weld_base, track_edits);
+                const auto welds = track->welds;
+                editor = std::make_unique<scr::TrackEditor>(*track, welds, pure_edits, true);
+            } else {
+                editor = std::make_unique<scr::TrackEditor>(*track, weld_base, track_edits);
+            }
             edit_colors = scr::overlay_colors(track->palette);
         }
         editing = on && editor;
+        edit_press = false;
         edit_look = false;
         edit_hover = edit_hover_edge = -1;
         if (window && !opt.headless) SDL_SetWindowRelativeMouseMode(window, freecam && !editing);
-        edit_note = !editing ? "" : track_edits_path.empty() ? "NOT SAVED: NO PLACE FOR THE FILE" : "SAVED TO " + track_edits_path;
+        const std::string& path = opt.pure_depth ? pure_edits_path : track_edits_path;
+        edit_note = !editing ? "" : path.empty() ? "NOT SAVED: NO PLACE FOR THE FILE" : "SAVED TO " + path;
+    };
+    auto set_pure = [&](bool on) {
+        if (on == opt.pure_depth) return;
+        // (the editor's edits are the ones kept)
+        if (editor) (editor->pure() ? pure_edits : track_edits) = editor->edits();
+        editor.reset();
+        opt.pure_depth = on;
+        renderer3d.set_pure_depth(on);
+        shared.saved_video.pure_depth = on;
+        apply_edits();
+        if (editing) set_editing(true);
     };
     auto edit_changed = [&](const char* what) {
         char buf[96];
         std::snprintf(buf, sizeof buf, "%s  %zu GAPS LEFT", what, editor->gaps().size());
         edit_note = buf;
-        if (!track_edits_path.empty()) {
-            if (editor->edits().save(track_edits_path)) editor->mark_saved();
-            else edit_note = "CANNOT SAVE " + track_edits_path;
+        const std::string& path = editor->pure() ? pure_edits_path : track_edits_path;
+        if (!path.empty()) {
+            if (editor->edits().save(path)) editor->mark_saved();
+            else edit_note = "CANNOT SAVE " + path;
+        }
+    };
+    // what is picked turned about the axis, so many steps ([ and ], the mouse wheel)
+    auto edit_turn = [&](float steps, bool shift, bool ctrl) {
+        char buf[96];
+        if (editor->selection().empty()) {
+            edit_note = "PICK SOMETHING FIRST (K: THE WHOLE PIECE)";
+        } else if (edit_scale) {
+            // 5 percent a step (Shift 50, Ctrl 1)
+            const float by = std::pow(shift ? 1.5f : ctrl ? 1.01f : 1.05f, steps);
+            const auto ax = editor->axis(edit_scale_axis % 3, edit_scale_own);
+            if (editor->scale(edit_scale_axis < 3 ? &ax : nullptr, by)) {
+                std::snprintf(buf, sizeof buf, "SCALED %s%s", edit_scale_axis == 3 ? "EVERY WAY" : edit_scale_axis == 0 ? "ALONG X" : edit_scale_axis == 1 ? "ALONG Y" : "ALONG Z",
+                              edit_scale_axis < 3 && edit_scale_own ? " (THE PIECE'S OWN)" : "");
+                edit_changed(buf);
+            }
+        } else if (editor->rotate(editor->axis(edit_axis, edit_own_axes), (shift ? 15.0f : ctrl ? 0.1f : 1.0f) * steps)) {
+            std::snprintf(buf, sizeof buf, "TURNED ABOUT %c%s", "XYZ"[edit_axis], edit_own_axes ? " (THE PIECE'S OWN)" : "");
+            edit_changed(buf);
         }
     };
     // window position (SDL's) -> framebuffer pixel
@@ -1735,6 +1825,68 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (shift ? editor->redo() : editor->undo()) edit_changed(shift ? "REDONE" : "UNDONE");
                     } else if (k == SDLK_Y && ctrl) {
                         if (editor->redo()) edit_changed("REDONE");
+                    } else if (k == SDLK_P && !ev.key.repeat) {
+                        set_pure(!opt.pure_depth);
+                    } else if (k == SDLK_X && !ev.key.repeat) {
+                        wire = (wire + 1) % 4;
+                    } else if (k == SDLK_B && !ev.key.repeat) {
+                        if (editor->selected_faces().empty()) edit_note = "PICK A FACE FIRST (F)";
+                        else if (editor->split_faces()) edit_changed("CUT UP");
+                        else edit_note = editor->pure() ? "CANNOT CUT THAT UP" : "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_H && !ev.key.repeat) {
+                        if (editor->selected_faces().empty()) edit_note = "PICK A FACE FIRST (F)";
+                        else if (editor->hide_faces()) edit_changed("HIDDEN");
+                        else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_N && !ev.key.repeat) {
+                        // the copy a little to the right of the screen
+                        const float a = fc_yaw * 3.1415927f / 1024.0f;
+                        if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
+                        else if (editor->copy_pieces(-std::cos(a) * 300.0f, 0, -std::sin(a) * 300.0f)) edit_changed("COPIED");
+                        else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_R && !ev.key.repeat) {
+                        // R: the axis the wheel turns about or scales along; Shift+R: the world's axes or the piece's own
+                        if (edit_scale) {
+                            if (shift) edit_scale_own = !edit_scale_own;
+                            else edit_scale_axis = (edit_scale_axis + 1) % 4;
+                            edit_note = edit_scale_axis == 3 ? std::string("SCALES EVERY WAY")
+                                                             : std::string("SCALES ALONG ") + "XYZ"[edit_scale_axis] + (edit_scale_own ? " (THE PIECE'S OWN)" : edit_scale_axis == 1 ? " (UP)" : " (THE WORLD'S)");
+                        } else {
+                            if (shift) edit_own_axes = !edit_own_axes;
+                            else edit_axis = (edit_axis + 1) % 3;
+                            edit_note = std::string("TURNS ABOUT ") + "XYZ"[edit_axis] + (edit_own_axes ? " (THE PIECE'S OWN)" : edit_axis == 1 ? " (UP)" : " (THE WORLD'S)");
+                        }
+                    } else if (k == SDLK_O && !ev.key.repeat) {
+                        edit_scale = !edit_scale;
+                        edit_note = edit_scale ? "WHEEL SCALES" : "WHEEL TURNS";
+                    } else if (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET) {
+                        edit_turn(ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ? -1.0f : 1.0f, shift, ctrl);
+                    } else if (k == SDLK_T && !ev.key.repeat) {
+                        bool tiles = false;
+                        if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
+                        else if (editor->toggle_tiling(tiles)) edit_changed(tiles ? "TEXTURE TILES" : "TEXTURE STRETCHES");
+                        else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_K && !ev.key.repeat) {
+                        if (editor->select_piece()) edit_note = "THE WHOLE PIECE";
+                    } else if ((k == SDLK_F || k == SDLK_V) && !ev.key.repeat) {
+                        float wx, wy, mx, my;
+                        SDL_GetMouseState(&wx, &wy);
+                        mouse_to_fb(wx, wy, mx, my);
+                        const scr::FaceRef f = editor->pick_face(cam, fb, mx, my);
+                        if (f.placement < 0) {
+                            edit_note = "NOTHING THERE";
+                        } else if (k == SDLK_F) {
+                            editor->select_face(f, shift);
+                            char buf[80];
+                            const scr::Model& m = track->objects[size_t(track->placements[size_t(f.placement)].object)];
+                            std::snprintf(buf, sizeof buf, "FACE %d OF %s (PIECE %d)  %zu PICKED", f.face,
+                                          size_t(f.part) < m.parts.size() ? m.parts[size_t(f.part)].name.c_str() : "?", f.placement,
+                                          editor->selected_faces().size());
+                            edit_note = buf;
+                        } else if (editor->add_point(f, cam, fb, mx, my)) {
+                            edit_changed("CORNER ADDED");
+                        } else {
+                            edit_note = editor->pure() ? "CANNOT ADD A CORNER THERE" : "ONLY IN DEPTH PURE (P)";
+                        }
                     } else if (k == SDLK_G && !ev.key.repeat) {
                         std::array<float, 3> mid{};
                         if (editor->select_gap(shift ? -1 : 1, mid)) {
@@ -1774,6 +1926,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (track && !menu && !paused && prompt < 0 && !ev.key.repeat &&
                     (ev.key.key == SDLK_F8 || (freecam && ev.key.key == SDLK_ESCAPE))) {
                     set_freecam(!freecam);
+                    break;
+                }
+                if (freecam && !editing && ev.key.key == SDLK_G && !ev.key.repeat && track) {
+                    // photo mode: the track drawn the original's way or by depth alone
+                    set_pure(!opt.pure_depth);
+                    break;
+                }
+                if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {
+                    wire = (wire + 1) % 4;
                     break;
                 }
                 if (freecam && !editing && ev.key.key == SDLK_N && !ev.key.repeat) {
@@ -1828,6 +1989,14 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     screenshot_pending = true;  // saved once the next frame is drawn
                 }
                 break;
+            case SDL_EVENT_MOUSE_WHEEL:
+                if (freecam && editing && !editor->dragging() && !editor->selection().empty()) {
+                    // (Shift may turn the wheel sideways)
+                    const float steps = ev.wheel.y != 0 ? ev.wheel.y : ev.wheel.x;
+                    const SDL_Keymod mod = SDL_GetModState();
+                    if (steps != 0) edit_turn(steps, (mod & SDL_KMOD_SHIFT) != 0, (mod & SDL_KMOD_CTRL) != 0);
+                }
+                break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP:
                 if (freecam && editing) {
@@ -1838,12 +2007,36 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (window && !opt.headless) SDL_SetWindowRelativeMouseMode(window, down);
                         float ignore_x, ignore_y;
                         SDL_GetRelativeMouseState(&ignore_x, &ignore_y);
+                    } else if (ev.button.button == SDL_BUTTON_LEFT && !down) {
+                        edit_press = false;
+                        if (editor->dragging()) {
+                            editor->end_drag();
+                            edit_changed("MOVED");
+                        }
                     } else if (ev.button.button == SDL_BUTTON_LEFT && down) {
                         const SDL_Keymod mod = SDL_GetModState();
                         const bool add = (mod & SDL_KMOD_SHIFT) != 0;
                         float mx, my;
                         mouse_to_fb(ev.button.x, ev.button.y, mx, my);
                         const float radius = float(fb.height()) / 40.0f;
+                        // (pressed on something picked: it may be dragged)
+                        const auto is_picked = [&](int c) {
+                            for (const auto& item : editor->selection())
+                                for (const int k : item)
+                                    if (k == c) return true;
+                            return false;
+                        };
+                        edit_press = true;
+                        edit_press_x = mx;
+                        edit_press_y = my;
+                        if (const int c = editor->pick_corner(cam, fb, &renderer3d, mx, my, radius); !add && !(mod & SDL_KMOD_CTRL) && c >= 0 && is_picked(c)) {
+                            break;
+                        }
+                        if (!add && !(mod & SDL_KMOD_CTRL) && !editor->selected_faces().empty() && editor->pick_corner(cam, fb, &renderer3d, mx, my, radius) < 0) {
+                            const scr::FaceRef f = editor->pick_face(cam, fb, mx, my);
+                            const auto& fs = editor->selected_faces();
+                            if (std::find(fs.begin(), fs.end(), f) != fs.end()) break;
+                        }
                         if (mod & SDL_KMOD_CTRL) {
                             const int e = editor->pick_edge(cam, fb, &renderer3d, mx, my, radius);
                             if (e >= 0) editor->select({editor->edges()[size_t(e)].first, editor->edges()[size_t(e)].second}, add);
@@ -2045,6 +2238,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (opt.hold.find("editmeet") != std::string::npos && editor->meet()) edit_changed("MET HALF WAY");
                     }
                 }
+                if (step && frame == 150 && opt.hold.find("wire") != std::string::npos) {
+                    // --hold wire: photo mode with the faces drawn as lines (headless checks)
+                    set_freecam(true);
+                    wire = opt.hold.find("wireonly") != std::string::npos ? 2 : 1;
+                    if (!opt.camera.empty()) std::sscanf(opt.camera.c_str(), "%f,%f,%f,%f,%f", &fc_x, &fc_y, &fc_z, &fc_yaw, &fc_pitch);
+                    if (fc_pitch > 1024) fc_pitch -= 2048;
+                }
                 if (freecam) {
                     // photo mode: move the free camera, nothing else moves
                     const bool* keys = SDL_GetKeyboardState(nullptr);
@@ -2053,8 +2253,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     SDL_GetRelativeMouseState(&mx, &my);
                     if (opt.headless || (editing && !edit_look)) mx = my = 0;  // (edit mode: the mouse points)
                     const float turn = 600.0f * dt;  // 2048 units per turn
-                    fc_yaw -= mx * 1.5f;
-                    fc_pitch -= my * 1.5f;
+                    fc_yaw -= mx * 0.5f;
+                    fc_pitch -= my * 0.5f;
                     if (!editing) {  // (edit mode: the arrows nudge)
                         if (keys[SDL_SCANCODE_LEFT]) fc_yaw += turn;
                         if (keys[SDL_SCANCODE_RIGHT]) fc_yaw -= turn;
@@ -2269,7 +2469,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
                 // the hardware renderer: the 3D view on the graphics card, the HUD over it here
                 // (not in track edit mode: picking and its markers need the software renderer's depths)
-                scr::SceneSink* const hw_sink = opt.hardware && !(freecam && editing) ? presenter().scene_sink() : nullptr;
+                scr::SceneSink* const hw_sink = opt.hardware && !(freecam && (editing || wire)) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
                 if (hw_sink) fb.clear_layer();
@@ -2653,6 +2853,44 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hud->draw(fb, hs, track->darken075, clock.frame_time(), clock.pow_table_row(), rear_view && player->camera.hud_view == 1 ? 2 : player->camera.hud_view,
                               radar, step);
                 }
+                if (freecam && wire) {
+                    const scr::TrackEditor::Colors wc = scr::overlay_colors(track->palette);
+                    if (wire >= 2) fb.clear(wc.shadow);
+                    scr::draw_wireframe(*track, cam, fb, &renderer3d, wc, wire == 3);
+                }
+                if (freecam && editing && editor && edit_press && !edit_look && !opt.headless && window) {
+                    // dragging what is picked: across the screen at its distance, Shift up and down,
+                    // Ctrl along the ground
+                    float wx, wy, mx, my;
+                    SDL_GetMouseState(&wx, &wy);
+                    mouse_to_fb(wx, wy, mx, my);
+                    const float px = mx - edit_press_x, py = my - edit_press_y;
+                    std::array<float, 3> mid{};
+                    if (!editor->dragging() && std::hypot(px, py) > float(fb.height()) / 120.0f && editor->selected_middle(mid)) {
+                        edit_drag_mid = mid;
+                        editor->begin_drag();
+                    }
+                    if (editor->dragging()) {
+                        const scr::Mat3 vm = scr::view_matrix(cam);
+                        const auto& m = edit_drag_mid;
+                        const float depth = -(vm.m[2][0] * (m[0] - cam.x) + vm.m[2][1] * (m[1] - cam.y) + vm.m[2][2] * (m[2] - cam.z)) + 128.0f;
+                        const float d = std::max(depth, 200.0f);
+                        const float ux = -px * d / (cam.focal * fb.unit_x()), uy = -py * d / (cam.focal * float(fb.height()) / 200.0f);
+                        float dx = vm.m[0][0] * ux + vm.m[1][0] * uy, dy = vm.m[0][1] * ux + vm.m[1][1] * uy, dz = vm.m[0][2] * ux + vm.m[1][2] * uy;
+                        const SDL_Keymod mod = SDL_GetModState();
+                        if (mod & SDL_KMOD_SHIFT) {
+                            dx = dz = 0;
+                            dy = uy;
+                        } else if (mod & SDL_KMOD_CTRL) {
+                            // up the screen: away from the eye
+                            const float a = cam.yaw * 3.1415927f / 1024.0f;
+                            dx = vm.m[0][0] * ux + std::sin(a) * uy * 3.0f;
+                            dz = vm.m[0][2] * ux - std::cos(a) * uy * 3.0f;
+                            dy = 0;
+                        }
+                        editor->drag(dx, dy, dz);
+                    }
+                }
                 if (freecam && editing && editor) {
                     // the edit mode's marks: what the mouse is over (Ctrl: edges), the picked, the gaps
                     if (!opt.headless && window) {
@@ -2664,10 +2902,20 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_hover = edit_look || edges ? -1 : editor->pick_corner(cam, fb, &renderer3d, mx, my, radius);
                         edit_hover_edge = edit_look || !edges ? -1 : editor->pick_edge(cam, fb, &renderer3d, mx, my, radius);
                     }
-                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors);
-                    static const char* const kHelp[] = {
-                        "EDIT MODE   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
-                        "CLICK PICKS A CORNER   SHIFT ADDS   CTRL PICKS AN EDGE",
+                    if (!editor->selection().empty())
+                        for (int k = 0; k < 3; ++k)
+                            if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
+                                editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
+                                                  k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
+                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f);
+                    const char* const kHelp[] = {
+                        opt.pure_depth ? "EDIT MODE: DEPTH PURE (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK"
+                                       : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
+                        "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE WHOLE PIECE",
+                        "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
+                        "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
+                        edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
+                                   : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                     };
@@ -2853,6 +3101,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     now.textures = mv.textures;
                     now.reflections = mv.reflections;
                     now.specular = mv.specular;
+                    now.pure_depth = mv.pure_depth;
                     const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                     now.widescreen = mv.widescreen;
                     now.view_distance = mv.view_distance;
