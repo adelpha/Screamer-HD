@@ -232,6 +232,7 @@ SceneFrame Renderer::scene_frame() const {
     f.mipmaps = mipmaps_;
     f.mip_sharpness = mip_sharpness_;
     f.car_slack = car_slack_;
+    f.car_cover = car_cover_;
     f.backdrop = backdrop_;
     f.mesh = use_mesh_ ? mesh_.get() : nullptr;
     f.mesh_ranges = &mesh_ranges_;
@@ -426,6 +427,7 @@ void Renderer::Geo::clear() {
     paint = false;
     bias_test_only = false;
     meshed = false;
+    car_by_depth = false;
 }
 
 // A material that is all black (every texel of its first frame, or its flat colour).
@@ -518,6 +520,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
     const bool car_by_depth = model.car && !pose.billboard && car_depth_;
     g.car = 0;
     g.painter = painter;
+    g.car_by_depth = car_by_depth && sink_;
     g.paint = pose.paint;
     g.bias_test_only = pose.bias_test_only;
     std::vector<size_t>& part_order = g.part_order;
@@ -599,10 +602,23 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             g.source.part_key = -std::sqrt(bx * bx + by * by + bz * bz) * 0.5f + (!part.name.empty() && part.name[0] == 'Z' ? 8192.0f : 0.0f);
         }
         const size_t nv = part.vertices.size();
+        constexpr float kCarGround = 6.0f;
+        const bool on_ground = car_by_depth && pose.parts && !part.wheel;
         g.wx.resize(nv); g.wy.resize(nv); g.wz.resize(nv);
         for (size_t i = 0; i < nv; ++i) {
             float rx, ry, rz;
             apply(prot, part.vertices[i].x, part.vertices[i].y, part.vertices[i].z, rx, ry, rz);
+            if (on_ground) {
+                // (a car by depth) the leaning body stays above the ground its wheels stand on; the
+                // original draws it over the road whatever the depths
+                rx += ox; ry += oy; rz += oz;
+                const float h = (rx + cam_->x - pose.x) * rot.m[0][1] + (ry + cam_->y - pose.y) * rot.m[1][1] + (rz + cam_->z - pose.z) * rot.m[2][1];
+                if (const float up = kCarGround - h; up > 0) {
+                    rx += up * rot.m[0][1]; ry += up * rot.m[1][1]; rz += up * rot.m[2][1];
+                }
+                apply(view_, rx, ry, rz, g.wx[i], g.wy[i], g.wz[i]);
+                continue;
+            }
             apply(view_, rx + ox, ry + oy, rz + oz, g.wx[i], g.wy[i], g.wz[i]);
         }
         if (pose.shifts && chosen == &full)
@@ -737,6 +753,11 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             // (a car by depth) the black linings of its wheel arches, which stick out past the bodywork
             // and the wheels: as if further away
             const float lining = car_by_depth && !part.wheel && mat && lib && linings_[size_t(mat - lib->materials().data())] ? -car_lining_bias_ : 0.0f;
+            // (its underside too: that is only in front of a wheel where it is nearer)
+            if (g.car_by_depth) {
+                const float len = std::sqrt(float(f.normal[0]) * f.normal[0] + float(f.normal[1]) * f.normal[1] + float(f.normal[2]) * f.normal[2]);
+                g.part = part.wheel || lining != 0.0f || float(f.normal[1]) > 0.5f * len ? 1 : 0;
+            }
             const Mode mode = material_mode(mat);
             if (split && n == size_t(f.count)) {
                 // only the halves that face the eye, as triangles
@@ -782,7 +803,7 @@ RenderStats Renderer::finish() {
         for (size_t k = 0; k < job_count_; ++k) {
             const Geo& o = job_geo_[k];
             if (o.tris.empty()) continue;
-            const SceneBatch::Kind kind = o.painter ? SceneBatch::Painter : o.bias_test_only ? SceneBatch::BiasTest : SceneBatch::Normal;
+            const SceneBatch::Kind kind = o.painter ? SceneBatch::Painter : o.car_by_depth ? SceneBatch::Car : o.bias_test_only ? SceneBatch::BiasTest : SceneBatch::Normal;
             f.batches.push_back({kind, o.tris.data(), o.tris.size(), o.fills.data(), o.tri_normals.size() == o.tris.size() ? o.tri_normals.data() : nullptr, trace_ ? o.sources.data() : nullptr});
         }
         if (!g.tris.empty()) f.batches.push_back({SceneBatch::Deferred, g.tris.data(), g.tris.size(), g.fills.data(), g.tri_normals.size() == g.tris.size() ? g.tri_normals.data() : nullptr});
@@ -1090,7 +1111,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.writes_depth = mode != Mode::Translucent && mode != Mode::Darken;
     fill.depth_bias = depth_bias;
     fill.painter = g.painter ? 1 : 0;
-    fill.part = g.painter ? g.part : 0;
+    fill.part = g.painter || g.car_by_depth ? g.part : 0;
     fill.paint = g.paint ? 1 : 0;
     // (ours) a car's surfaces for the hardware renderer's reflections: 1 paint, 2 glass, 3 wheels
     fill.reflect = !g.car ? 0 : g.car == 2 ? 3 : mat && (mat->type >> 1) == 5 ? 2 : 1;

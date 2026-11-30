@@ -2030,6 +2030,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
     for (size_t bi = 0; bi < f.batches.size(); ++bi) {
         const SceneBatch& b = f.batches[bi];
         const size_t first = d.verts.size();
+        if (b.kind == SceneBatch::Car) {
+            ranges.emplace_back(first, 0);
+            continue;
+        }
         for (size_t i = 0; i < b.tri_count; ++i) {
             const detail::Fill& fl = b.fills[b.tris[i].fill];
             const size_t at = d.verts.size();
@@ -2041,6 +2045,20 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
         ranges.emplace_back(first, d.verts.size() - first);
     }
+    // the cars by plain depth: the wheels and linings of all of them, then their bodywork
+    const size_t cars_at = d.verts.size();
+    size_t car_bodies_at = cars_at;
+    for (int body = 0; body < 2; ++body) {
+        car_bodies_at = body ? d.verts.size() : cars_at;
+        for (const SceneBatch& b : f.batches) {
+            if (b.kind != SceneBatch::Car) continue;
+            for (size_t i = 0; i < b.tri_count; ++i) {
+                const detail::Fill& fl = b.fills[b.tris[i].fill];
+                if ((fl.part != 0) != (body != 0)) d.add_tri(b.tris[i], fl, b.normals ? &b.normals[i] : nullptr);
+            }
+        }
+    }
+    const size_t cars_end = d.verts.size();
 
     build.reset();
     if (prof::on()) {
@@ -2181,7 +2199,43 @@ void GlScene::draw_scene(const SceneFrame& f) {
     glBlendFunc(GL_ONE, GL_SRC1_COLOR);
     if (samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     // consecutive Normal batches in one draw
+    bool cars_drawn = cars_end == cars_at;
+    const auto draw_cars = [&]() {
+        // The wheels and linings by their own depths, then as if car_cover further away while the
+        // bodywork is drawn, so that it covers them where it leans into them; their own depths again
+        // where it left them (stencil 1).
+        cars_drawn = true;
+        const gl::GpuZone z("cars");
+        const auto part = [&](size_t from, size_t to) {
+            if (from == to) return;
+            prof::count("draw calls", 1);
+            glDrawArrays(GL_TRIANGLES, GLint(from), GLsizei(to - from));
+        };
+        const auto depths = [&](float add, GLenum op) {
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthFunc(GL_ALWAYS);
+            glStencilFunc(GL_EQUAL, 1, 0xff);
+            glStencilOp(GL_KEEP, op, op);
+            gl::Uniform1f(d.loc.u_bias_add, add);
+            part(cars_at, car_bodies_at);
+            gl::Uniform1f(d.loc.u_bias_add, 0.0f);
+            glDepthFunc(GL_GEQUAL);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        };
+        glDepthMask(GL_TRUE);
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_ALWAYS, 1, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        part(cars_at, car_bodies_at);
+        depths(-f.car_cover, GL_KEEP);
+        glStencilFunc(GL_ALWAYS, 0, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        part(car_bodies_at, cars_end);
+        depths(0.0f, GL_ZERO);
+        glDisable(GL_STENCIL_TEST);
+    };
     for (size_t bi = 0; bi < f.batches.size();) {
+        if (!cars_drawn && f.batches[bi].kind == SceneBatch::Deferred) draw_cars();
         const SceneBatch::Kind kind = f.batches[bi].kind;
         const size_t first = ranges[bi].first;
         size_t count = ranges[bi].second;
@@ -2275,6 +2329,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glDisable(GL_STENCIL_TEST);
             break;
+        case SceneBatch::Car: break;  // (draw_cars)
         case SceneBatch::Deferred:
             glDepthMask(GL_FALSE);
             draw();
@@ -2282,6 +2337,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
             break;
         }
     }
+    if (!cars_drawn) draw_cars();
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);

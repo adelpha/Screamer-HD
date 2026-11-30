@@ -166,6 +166,8 @@ struct SceneBatch {
                    // (tested against the rest of the scene), its depths written afterwards
         BiasTest,  // Pose::bias_test_only: the bias decides what is drawn, the real depth is written
         Deferred,  // translucent and darkening polygons, far to near: tested, no depth written
+        Car,       // a car by plain depth (Renderer::set_car_depth); its wheels and the linings of
+                   // their arches (Fill::part 1) as if car_cover further away for its bodywork
     };
     Kind kind;
     const detail::Tri* tris;
@@ -187,6 +189,7 @@ struct SceneFrame {
     bool mipmaps;
     float mip_sharpness;
     float car_slack;  // Renderer::set_car_slack (Painter batches)
+    float car_cover;  // Renderer::set_car_depth (Car batches)
     const PcxImage* backdrop;  // Renderer::set_backdrop (null: the sky)
     // (SceneSink::takes_mesh) the track's placements, before the batches: the parts of the mesh in view
     const TrackMesh* mesh;
@@ -266,8 +269,11 @@ public:
     void set_car_cards(bool on) { car_cards_ = on; }
     float car_slack() const { return car_slack_; }
     // (ours) Cars by plain depth, like everything else, the wheels as if so much nearer (the hub discs
-    // a little more); off: in the original's order (set_car_slack).
-    void set_car_depth(bool on, float wheel_bias = 0.0f, float lining_bias = 0.0f) {
+    // a little more) and the black linings of their arches so much further; off: in the original's
+    // order (set_car_slack). The bodywork covers the wheels and linings that are less than `cover` in
+    // front of it (a leaning body goes into its wheels; the original draws the wheels first).
+    void set_car_depth(bool on, float wheel_bias = 0.0f, float lining_bias = 0.0f, float cover = 0.0f) {
+        car_cover_ = cover;
         car_lining_bias_ = lining_bias;
         car_depth_ = on;
         car_wheel_bias_ = wheel_bias;
@@ -391,6 +397,7 @@ private:
     bool paint = false;           // (Pose::paint) the job's model has its tinted paint (Fill::paint)
         uint8_t part = 0;             // (painter) the car's part being drawn (Fill::part)
         bool bias_test_only = false;  // Pose::bias_test_only of the model being drawn
+        bool car_by_depth = false;    // a car by plain depth (set_car_depth)
         bool meshed = false;          // a placement whose mesh_face()s the sink draws
         std::vector<size_t> part_order;
         std::vector<uint16_t> face_seq;  // the faces of the part being drawn, in order
@@ -451,7 +458,7 @@ private:
     float car_slack_ = 64.0f;
     bool car_cards_ = true;
     bool car_depth_ = false;
-    float car_wheel_bias_ = 0.0f, car_lining_bias_ = 0.0f;
+    float car_wheel_bias_ = 0.0f, car_lining_bias_ = 0.0f, car_cover_ = 0.0f;
     bool car_lining(const Material& m) const;
     const Track* linings_of_ = nullptr;
     std::vector<uint8_t> linings_;  // per material: car_lining
