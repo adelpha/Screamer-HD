@@ -265,6 +265,13 @@ public:
     // them only where behind them (ours); off: in the original's face order.
     void set_car_cards(bool on) { car_cards_ = on; }
     float car_slack() const { return car_slack_; }
+    // (ours) Cars by plain depth, like everything else, the wheels as if so much nearer (the hub discs
+    // a little more); off: in the original's order (set_car_slack).
+    void set_car_depth(bool on, float wheel_bias = 0.0f, float lining_bias = 0.0f) {
+        car_lining_bias_ = lining_bias;
+        car_depth_ = on;
+        car_wheel_bias_ = wheel_bias;
+    }
     void set_mipmaps(bool on, float sharpness = 1.4f) { mipmaps_ = on; mip_sharpness_ = sharpness; }
     // Threads that fill pixels (<= 0: one per hardware thread, the default).
     void set_threads(int threads);
@@ -380,6 +387,7 @@ private:
         // polygon's depths negated, which marks the car's own pixels (anything is in front of
         // a negative depth); finish() puts them right when the car is done.
         bool painter = false;
+        uint8_t car = 0;              // a car's part being drawn (Fill::reflect): 1 the body, 2 a wheel
     bool paint = false;           // (Pose::paint) the job's model has its tinted paint (Fill::paint)
         uint8_t part = 0;             // (painter) the car's part being drawn (Fill::part)
         bool bias_test_only = false;  // Pose::bias_test_only of the model being drawn
@@ -442,6 +450,11 @@ private:
     bool folded_faces_ = true;
     float car_slack_ = 64.0f;
     bool car_cards_ = true;
+    bool car_depth_ = false;
+    float car_wheel_bias_ = 0.0f, car_lining_bias_ = 0.0f;
+    bool car_lining(const Material& m) const;
+    const Track* linings_of_ = nullptr;
+    std::vector<uint8_t> linings_;  // per material: car_lining
     float mip_sharpness_ = 1.4f;
     bool skip_ = false;
     bool fade_ = false;            // the view-distance fade is on this frame

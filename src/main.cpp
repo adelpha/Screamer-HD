@@ -73,6 +73,8 @@ struct Options {
     bool hidden = false;            // --hidden: as --headless, but the real video driver and renderer on a window that is never shown
     std::string upload;             // --upload: how the picture gets to the renderer (index | rgba; empty: index when the renderer can)
     bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
+    bool car_depth = false;         // --car-depth on|off|UNITS: the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
+    float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
     std::string profile;            // --profile PREFIX: the whole profile to PREFIX.txt, .csv and .json at the end
@@ -402,6 +404,12 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--capture-every") o.capture_every = std::strtoull(next("--capture-every"), nullptr, 10);
         else if (a == "--capture-dir") o.capture_dir = next("--capture-dir");
         else if (a == "--renderer") o.renderer = next("--renderer");
+        else if (a == "--car-depth") {
+            const std::string v = next("--car-depth");
+            o.car_depth = v != "off";
+            o.car_wheel_bias = v == "on" || v == "off" ? 0.0f : float(std::atof(v.c_str()));
+            if (const size_t c = v.find(','); c != std::string::npos) o.car_lining_bias = float(std::atof(v.c_str() + c + 1));
+        }
         else if (a == "--car-cards") o.car_cards = std::string(next("--car-cards")) != "off";
         else if (a == "--filter") {
             const std::string v = next("--filter");
@@ -1312,6 +1320,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     renderer3d.set_static_mesh(opt.static_mesh);
     renderer3d.set_car_slack(opt.car_slack);
     renderer3d.set_car_cards(opt.car_cards);
+    renderer3d.set_car_depth(opt.car_depth, opt.car_wheel_bias, opt.car_lining_bias);
 
     // --scene menu: the front end (kept by main across races)
     scr::Menu* menu = nullptr;
@@ -1954,6 +1963,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (freecam && !editing && ev.key.key == SDLK_G && !ev.key.repeat && track) {
                     // photo mode: the track drawn the original's way or by depth alone
                     set_pure(!opt.pure_depth);
+                    break;
+                }
+                if (freecam && !editing && ev.key.key == SDLK_V && !ev.key.repeat && track) {
+                    // photo mode: the cars in the original's order or by plain depth
+                    opt.car_depth = !opt.car_depth;
+                    renderer3d.set_car_depth(opt.car_depth, opt.car_wheel_bias, opt.car_lining_bias);
                     break;
                 }
                 if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {

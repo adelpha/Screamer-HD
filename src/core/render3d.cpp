@@ -148,6 +148,11 @@ void Renderer::begin(const Track& track, const Camera& cam, Framebuffer& fb, uin
     placements_pending_ = false;
     geometry_done_ = false;
     job_count_ = 0;
+    if (car_depth_ && track.materials && (linings_of_ != &track || linings_.size() != track.materials->materials().size())) {
+        linings_of_ = &track;
+        linings_.clear();
+        for (const Material& m : track.materials->materials()) linings_.push_back(car_lining(m) ? 1 : 0);
+    }
     if (!pool_) pool_ = std::make_unique<WorkerPool>();
     if (!sink_) depth_.resize(size_t(fb.width()) * size_t(fb.height()));
     const int w = fb.width(), h = fb.height();
@@ -417,9 +422,24 @@ void Renderer::Geo::clear() {
     stats = {};
     edge_slack = 0;
     painter = false;
+    car = 0;
     paint = false;
     bias_test_only = false;
     meshed = false;
+}
+
+// A material that is all black (every texel of its first frame, or its flat colour).
+bool Renderer::car_lining(const Material& m) const {
+    const auto dark = [&](uint8_t c) {
+        const Rgb& p = track_->palette[c];
+        return int(p.r) + p.g + p.b <= 60;
+    };
+    if (!track_->materials || m.width <= 0 || m.height <= 0) return dark(m.color);
+    if (!dark(m.color)) return false;
+    int bright = 0;
+    for (int v = 0; v < m.height; ++v)
+        for (int u = 0; u < m.width; ++u) bright += dark(track_->materials->texel(m, u, v, 0)) ? 0 : 1;
+    return bright * 10 < m.width * m.height;
 }
 
 void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
@@ -494,7 +514,9 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
     // object_compute_depth's key): far to near by the distance of the part's centre, the
     // tyres (three-letter names ending in i) as if 4000 units further and the hub discs
     // (ending in x) 1000, so the wheels come first and the bodywork goes over them.
-    const bool painter = model.car && !pose.billboard;
+    const bool painter = model.car && !pose.billboard && !car_depth_;
+    const bool car_by_depth = model.car && !pose.billboard && car_depth_;
+    g.car = 0;
     g.painter = painter;
     g.paint = pose.paint;
     g.bias_test_only = pose.bias_test_only;
@@ -565,7 +587,9 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
         // A car's wheels: the original sorts an object's parts by distance and draws the
         // nearer wheels after the body, over the dark wheel-arch faces just outside them, and
         // the hub disc (..x, on the outside) after the tyre (..i).
-        const float bias = pose.depth_bias + (part.wheel && !painter ? kWheelBias + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+        if (painter || car_by_depth) g.car = part.wheel ? 2 : 1;
+        const float wheel_bias = car_by_depth ? car_wheel_bias_ : kWheelBias;
+        const float bias = pose.depth_bias + (part.wheel && !painter ? wheel_bias + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
         if (trace_) {
             float bx, by, bz;
             apply(prot, float(part.bound_x), float(part.bound_y), float(part.bound_z), bx, by, bz);
@@ -710,6 +734,9 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             }
             if (n < 3) continue;
             ++g.stats.faces;
+            // (a car by depth) the black linings of its wheel arches, which stick out past the bodywork
+            // and the wheels: as if further away
+            const float lining = car_by_depth && !part.wheel && mat && lib && linings_[size_t(mat - lib->materials().data())] ? -car_lining_bias_ : 0.0f;
             const Mode mode = material_mode(mat);
             if (split && n == size_t(f.count)) {
                 // only the halves that face the eye, as triangles
@@ -720,7 +747,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
                         g.deferred.push_back({uint32_t(g.deferred_verts.size()), 3u, mat, f.color, pose.animation, pose.reflection, depth, bias});
                         g.deferred_verts.insert(g.deferred_verts.end(), tri.begin(), tri.end());
                     } else {
-                        draw_polygon(g, tri.data(), 3, mat, f.color, pose.animation, pose.reflection, bias, seal_all_edges_ ? uint8_t(0xff) : uint8_t(0));
+                        draw_polygon(g, tri.data(), 3, mat, f.color, pose.animation, pose.reflection, bias + lining, seal_all_edges_ ? uint8_t(0xff) : uint8_t(0));
                     }
                 }
                 continue;
@@ -731,7 +758,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
                 g.deferred_verts.insert(g.deferred_verts.end(), poly.begin(), poly.begin() + ptrdiff_t(n));
                 continue;
             }
-            draw_polygon(g, poly.data(), n, mat, f.color, pose.animation, pose.reflection, bias, seal_all_edges_ ? uint8_t(0xff) : uint8_t(f.open_edges | (f.strip ? 0x40 : 0)));
+            draw_polygon(g, poly.data(), n, mat, f.color, pose.animation, pose.reflection, bias + lining, seal_all_edges_ ? uint8_t(0xff) : uint8_t(f.open_edges | (f.strip ? 0x40 : 0)));
         }
     }
 }
@@ -1066,7 +1093,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.part = g.painter ? g.part : 0;
     fill.paint = g.paint ? 1 : 0;
     // (ours) a car's surfaces for the hardware renderer's reflections: 1 paint, 2 glass, 3 wheels
-    fill.reflect = !g.painter ? 0 : (g.part & 32) ? 3 : mat && (mat->type >> 1) == 5 ? 2 : 1;
+    fill.reflect = !g.car ? 0 : g.car == 2 ? 3 : mat && (mat->type >> 1) == 5 ? 2 : 1;
     fill.bias_test_only = g.bias_test_only ? 1 : 0;
     fill.edge_slack = fill.writes_depth ? g.edge_slack : 0.0f;
     fill.seal_behind = open_edges != 0xff;
