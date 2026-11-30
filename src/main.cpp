@@ -75,7 +75,7 @@ struct Options {
     bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
     bool car_depth = false;         // --car-depth on|off|UNITS: the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
-    float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 8 with --car-depth)
+    float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
@@ -980,7 +980,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         }
     }
     // how much of the original's body lean is drawn (sideways up to 18 degrees)
-    const auto body_lean = [&]() { return opt.body_lean > 0 ? opt.body_lean / 18.0f : opt.car_depth ? 8.0f / 18.0f : 1.0f; };
+    const auto body_lean = [&]() { return opt.body_lean > 0 ? opt.body_lean / 18.0f : opt.car_depth ? 14.0f / 18.0f : 1.0f; };
     struct CarInstance {
         scr::Model model;
         scr::Pose pose;
