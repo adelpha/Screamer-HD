@@ -504,6 +504,13 @@ ChoiceFile Menu::save_choice() const {
     return c;
 }
 
+float lap_record(const ChoiceFile& c, int map) {
+    if (map < 1 || map > 6) return 0;
+    return c.getf(kLapRecords + size_t(map - 1) * kRecordStride);
+}
+
+float Menu::lap_record(int map) const { return scr::lap_record(choice_, map); }
+
 int Menu::race_result(int map, float best_lap, float total_time, int laps, bool finished, bool replay_saved) {
     // menu_replay_files: insert into the track's top five (lower is better)
     if (map < 1 || map > 6) return 0;

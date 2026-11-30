@@ -137,6 +137,10 @@ struct ChoiceFile {
     void setstr(size_t o, const std::string& v);
 };
 
+// The best lap of a track's top five (map 1..6): the lap record a race starts with
+// (frontend_start_race: DAT_0011d268 from the records at 0x12042c).
+float lap_record(const ChoiceFile& c, int map);
+
 // The menus' 2D drawing in the original's 320x200 units. With the 640x400 graphics (STARTH.EXE)
 // the positions are doubled when drawn and widths and heights measured in its fonts halved,
 // as STARTH does it; the glyphs and sprites keep their own pixels.
@@ -206,6 +210,8 @@ public:
     // With the race's replay saved, a new total record gets a replay number (1..5, one no
     // other record of the track has); the replay becomes REPLAY<map-1><n>.RPL. Returns it, or 0.
     int race_result(int map, float best_lap, float total_time, int laps, bool finished, bool replay_saved = false);
+    // The best lap of the track's top five (map 1..6), the lap record a race starts with.
+    float lap_record(int map) const;
     // Back to the records page after one of its replays.
     void show_records();
     // Where REPLAY<track><n>.RPL are looked for (the records page's "R"): ours, then the game's.

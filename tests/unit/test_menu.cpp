@@ -343,6 +343,18 @@ TEST_CASE("menu: replay numbers for new total records") {
     CHECK(c.get(t + 0x28 + 8) == 0);
     CHECK(c.get(t + 0x28 + 12) == 1);
     CHECK(m.race_result(2, 30.0f, 85.0f, 3, true, true) == 1);  // numbers are per track
+    CHECK(m.lap_record(1) == 30.0f);  // the next race's record
+    CHECK(m.lap_record(3) == 180.0f);
+}
+
+TEST_CASE("menu: the lap record a race starts with is the track's best lap") {
+    // frontend_start_race: DAT_0011d268 = the first of the track's five best laps
+    scr::ChoiceFile c;
+    CHECK(scr::lap_record(c, 1) == 180.0f);  // read_choice_dat's defaults
+    c.setf(0x6c + 0x50 * 2, 61.25f);         // MAP3's best lap
+    CHECK(scr::lap_record(c, 3) == 61.25f);
+    CHECK(scr::lap_record(c, 0) == 0.0f);
+    CHECK(scr::lap_record(c, 7) == 0.0f);
 }
 
 TEST_CASE("menu: the demo is asked for once per 30 idle seconds") {

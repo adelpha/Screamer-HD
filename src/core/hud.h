@@ -113,7 +113,7 @@ struct HudState {
     float time_left = 0;                 // big number at the top
     float total_time = 0;                // TOTAL
     float lap_time = 0;                  // LAP TIME
-    std::string best_lap = "00:00:00";   // BEST LAP
+    std::string best_lap = "00:00:00";   // BEST LAP: the lap record (Race::record_text)
     float speed = 0, maxspd = 1, rpm = 0, maxrpm = 1;
     int gear = 0;
     int countdown_stage = -1;            // start lights 0..3, -1 when over
