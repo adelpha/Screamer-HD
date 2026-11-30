@@ -2683,9 +2683,12 @@ void GlScene::draw_scene(const SceneFrame& f) {
             break;
         case SceneBatch::Car: break;  // (draw_cars)
         case SceneBatch::Deferred:
+            // (what they add has no alpha, which would cover no sample)
+            glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
             glDepthMask(GL_FALSE);
             draw();
             glDepthMask(GL_TRUE);
+            if (samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
             break;
         }
     }
