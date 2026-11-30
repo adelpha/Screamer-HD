@@ -148,4 +148,103 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
         if (mesh.left[pl]) mesh.left_list.push_back(uint32_t(pl));
 }
 
+bool object_face(const Part& part, const Face& f, const Material* mat) {
+    if (f.count < 3 || f.count > 6) return false;
+    const int kind = mat ? mat->type >> 1 : 4;
+    if (kind == 6 || kind == 7) return false;
+    for (size_t i = 0; i < f.count; ++i)
+        if (f.vtx[i] >= part.vertices.size()) return false;
+    return true;
+}
+
+uint64_t object_check(const Model& m) {
+    // (a model's address can come round again: enough of it to tell one from another)
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    mix(m.parts.size());
+    mix(m.car ? 1 : 0);
+    for (const Part& p : m.parts) {
+        mix(p.vertices.size());
+        mix(p.faces.size());
+        mix(uint64_t(p.flags));
+        if (!p.vertices.empty()) {
+            const Vec3i16& v = p.vertices[p.vertices.size() / 2];
+            mix(uint16_t(v.x) | uint64_t(uint16_t(v.y)) << 16 | uint64_t(uint16_t(v.z)) << 32);
+        }
+        if (!p.faces.empty()) mix(p.faces[p.faces.size() / 2].material);
+    }
+    return h;
+}
+
+void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::vector<uint8_t>* linings, const TrackMeshOptions& o, ObjectMesh& mesh) {
+    static uint64_t serials = 0;
+    mesh.serial = ++serials;
+    mesh.check = object_check(m);
+    mesh.tris.clear();
+    mesh.left = false;
+    mesh.parts.assign(m.parts.size(), {});
+    for (size_t pi = 0; pi < m.parts.size(); ++pi) {
+        const Part& part = m.parts[pi];
+        ObjectMesh::Range& range = mesh.parts[pi];
+        range.first = uint32_t(mesh.tris.size() / (size_t(ObjectMesh::kTriTexels) * 4));
+        const bool env_part = (part.flags & 0x2000) && part.vertex_normals.size() >= part.vertices.size();
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const Face& f : part.faces) {
+                const Material* mat = lib ? lib->find(f.material) : nullptr;
+                if (!object_face(part, f, mat)) {
+                    if (f.count >= 3) mesh.left = true;
+                    continue;
+                }
+                const bool glass = mat && (mat->type >> 1) == 5;
+                const bool lining = m.car && !part.wheel && mat && linings && (*linings)[size_t(mat - lib->materials().data())] != 0;
+                const float nl = std::sqrt(float(f.normal[0]) * f.normal[0] + float(f.normal[1]) * f.normal[1] + float(f.normal[2]) * f.normal[2]);
+                const bool under = m.car && (part.wheel || lining || float(f.normal[1]) > 0.5f * nl);  // (Renderer::draw_model_into)
+                if (under != (pass == 0)) continue;
+                const bool has_texture = lib && mat && mat->width > 0 && mat->height > 0;
+                const detail::FillMode mode = mode_of(mat, has_texture);
+                const size_t n = f.count;
+                const bool env = env_part && glass;
+                float u[6]{}, v[6]{};
+                bool clamp = has_texture && o.clamp_edges;
+                for (size_t i = 0; i < n; ++i) {
+                    if (mat && !env && f.vtx[i] < part.uvs.size()) {
+                        u[i] = float(part.uvs[f.vtx[i]][0]) * float(mat->width) / 256.0f;
+                        v[i] = float(part.uvs[f.vtx[i]][1]) * float(mat->height) / 256.0f;
+                    }
+                    if (mat && !(u[i] >= 0 && u[i] <= float(mat->width) && v[i] >= 0 && v[i] <= float(mat->height))) clamp = false;
+                }
+                int bits = int(mode);
+                if (clamp) bits |= TrackMesh::kClampUv;
+                if (o.textures) bits |= TrackMesh::kTexels;
+                if (f.folded && o.folded) bits |= TrackMesh::kFolded;
+                int bits2 = !m.car ? 0 : part.wheel ? 3 : glass ? 2 : 1;
+                if (lining) bits2 |= ObjectMesh::kLining;
+                if (glass) bits2 |= ObjectMesh::kByReflection;
+                if (env) bits2 |= ObjectMesh::kEnv;
+                if (!part.frames.empty()) bits2 |= ObjectMesh::kOtherSide;
+                const float flat = float(mode == detail::FillMode::Flat && mat && (mat->type >> 1) == 4 ? f.color : mat ? mat->color : 15);
+                for (size_t k = 1; k + 1 < n; ++k) {
+                    const size_t c[3] = {0, k, k + 1};
+                    const Vec3i16 &pa = part.vertices[f.vtx[0]], &pb = part.vertices[f.vtx[k]], &pc = part.vertices[f.vtx[k + 1]];
+                    mesh.tris.insert(mesh.tris.end(),
+                                     {float(pa.x), float(pa.y), float(pa.z), u[0], float(pb.x), float(pb.y), float(pb.z), v[0], float(pc.x), float(pc.y), float(pc.z), u[k],
+                                      v[k], u[k + 1], v[k + 1], float(bits), float(f.normal[0]), float(f.normal[1]), float(f.normal[2]), float(bits2),
+                                      mat && lib ? float(mat - lib->materials().data()) : -1.0f, o.face_lists ? float(f.lists) : 65535.0f, float(mat ? mat->frames : 0), flat});
+                    for (int i = 0; i < 3; ++i) {
+                        const auto& s = f.smooth[c[i]];
+                        mesh.tris.insert(mesh.tris.end(), {s[0], s[1], s[2], i == 0 ? float(pi) : 0.0f});
+                    }
+                    for (int i = 0; i < 3; ++i) {
+                        std::array<float, 3> e{};
+                        if (env) e = part.vertex_normals[f.vtx[c[i]]];
+                        mesh.tris.insert(mesh.tris.end(), {e[0], e[1], e[2], 0.0f});
+                    }
+                    ++range.count;
+                    if (under) ++range.under;
+                }
+            }
+        }
+    }
+}
+
 } // namespace scr

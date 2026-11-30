@@ -57,4 +57,36 @@ struct TrackMeshOptions {
 };
 void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh);
 
+// A model that moves (a car, an animated object, an obstacle): its triangles in its parts' own
+// axes, for the graphics card, which gets where the parts are every frame (SceneObject).
+struct ObjectMesh {
+    // Per triangle, kTriTexels texels of four floats (a, b, c: the corners, the part's own axes):
+    //   0  a.xyz, a.u        1  b.xyz, a.v        2  c.xyz, b.u
+    //   3  b.v, c.u, c.v, bits (TrackMesh::Bits)
+    //   4  the face's normal, bits 2 (kReflect.. below)
+    //   5  material, draw lists, frames, flat colour
+    //   6..8  the corners' smooth normals; 9..11 their normals for the glass's reflection
+    //   (6.w the part's number)
+    static constexpr int kTriTexels = 12;
+    enum Bits2 : int {
+        kReflect = 3,       // Fill::reflect
+        kLining = 4,        // a wheel arch's lining
+        kByReflection = 8,  // the frame is Pose::reflection's (material types 10 and 11)
+        kEnv = 16,          // texture coordinates from the reflection, every frame
+        kOtherSide = 32,    // the back-face test the other way (animated parts)
+    };
+    std::vector<float> tris;
+    // per part: what of a car its bodywork covers (wheels, arch linings, its underside), then the rest
+    struct Range {
+        uint32_t first = 0, under = 0, count = 0;  // (under: how many of count)
+    };
+    std::vector<Range> parts;
+    bool left = false;    // something is left to the CPU (translucent and darkening faces)
+    uint64_t serial = 0;  // a new one each time
+    uint64_t check = 0;   // what it was made from (object_check)
+};
+bool object_face(const Part& part, const Face& f, const Material* mat);
+uint64_t object_check(const Model& m);
+void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::vector<uint8_t>* linings, const TrackMeshOptions& o, ObjectMesh& mesh);
+
 } // namespace scr

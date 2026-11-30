@@ -20,6 +20,7 @@
 #include "core/track.h"
 
 #include <array>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -176,6 +177,15 @@ struct SceneBatch {
     const std::array<float, 9>* normals = nullptr;  // (ours) per Tri, its corners' camera-space normals
     const FillSource* sources = nullptr;            // (tools) per Fill, or null
 };
+// A moving object drawn from its mesh on the graphics card (SceneSink::takes_objects).
+struct ObjectMesh;
+struct SceneObject {
+    const ObjectMesh* mesh;
+    uint32_t first_part;  // its first part among SceneFrame::object_parts
+    bool car = false;     // a car by plain depth (Renderer::set_car_depth)
+    bool in_view = true;
+    bool own = false;     // the player's car (it is not in its own reflections)
+};
 struct SceneFrame {
     const Track* track;
     const Camera* cam;
@@ -195,6 +205,14 @@ struct SceneFrame {
     const TrackMesh* mesh;
     const std::vector<std::array<int, 2>>* mesh_ranges;  // first triangle, count
     int32_t anim_counter;
+    // (SceneSink::takes_objects) moving objects, drawn after the opaque batches. Per part, kObjectTexels
+    // texels of four floats:
+    //   0..2  its rotation's columns (world), its origin's x, y, z from the camera
+    //   3  depth bias, the animation word, Pose::reflection, flags (1 tinted paint)
+    //   4  Fill::ground, the glass's scroll in u      5  in v, the linings' bias
+    static constexpr int kObjectTexels = 6;
+    const std::vector<SceneObject>* objects = nullptr;
+    const std::vector<float>* object_parts = nullptr;
     std::vector<SceneBatch> batches;
 };
 class SceneSink {
@@ -203,7 +221,10 @@ public:
     virtual void draw_scene(const SceneFrame& frame) = 0;
     // The track's placements come as a TrackMesh (SceneFrame::mesh) instead of triangles.
     virtual bool takes_mesh() const { return false; }
-    // All six faces of the reflections' cube (cube_face_camera) at once, from the mesh. False: not
+    // Moving objects come as meshes (SceneFrame::objects) instead of triangles.
+    virtual bool takes_objects() const { return false; }
+    // All six faces of the reflections' cube (cube_face_camera) at once, from the mesh, with the moving
+    // objects of the last picture where they were. False: not
     // possible here (then set_cube_face and draw_scene, one by one).
     virtual bool draw_cube(const SceneFrame&, const Camera*) { return false; }
     // What the track needs drawn made ready (while it loads, not at its first frame).
@@ -400,6 +421,8 @@ private:
         bool car_by_depth = false;    // a car by plain depth (set_car_depth)
         std::array<float, 3> ground{};  // and the ground under it (Fill::ground)
         bool meshed = false;          // a placement whose mesh_face()s the sink draws
+        bool object = false;          // a model whose object_face()s the sink draws
+        std::array<int, 2> env{};     // Renderer::env_scroll
         std::vector<size_t> part_order;
         std::vector<uint16_t> face_seq;  // the faces of the part being drawn, in order
         std::vector<float> part_keys;
@@ -410,9 +433,18 @@ private:
         const Model* model;
         Pose pose;
         const std::vector<bool>* part_mask;
+        bool object = false;          // its faces that are in the mesh are drawn from there
+        std::array<int, 2> env{};     // env_scroll
     };
     void draw_placement_range(Geo& g, size_t i0, size_t i1);
     void draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask);
+    // The pose's rotation and where a part is: its rotation and its origin from the camera, in world axes.
+    Mat3 pose_rotation(const Pose& pose) const;
+    void part_frame(const Model& model, const Pose& pose, const Mat3& rot, size_t pi, Mat3& prot, float& ox, float& oy, float& oz) const;
+    std::array<int, 2> env_scroll(const Pose& pose) const;
+    std::array<float, 3> ground_under(const Pose& pose, const Mat3& rot) const;
+    // The model drawn from a mesh (SceneFrame::objects)? Added to this frame's, if so; true: all of it.
+    bool add_object(ModelJob& job);
     void draw_polygon(Geo& g, const ClipVert* poly, size_t count, const Material* mat, uint8_t face_color,
                       int32_t animation, int32_t reflection, float depth_bias, uint8_t open_edges);
     bool sphere_visible(float x, float y, float z, float r) const;
@@ -478,6 +510,11 @@ private:
     uint64_t mesh_version_ = 0;
     std::array<bool, 7> mesh_options_{};
     std::vector<std::array<int, 2>> mesh_ranges_;
+    std::map<const Model*, std::shared_ptr<ObjectMesh>> object_meshes_;
+    const Track* object_meshes_of_ = nullptr;
+    std::array<bool, 4> object_options_{};
+    std::vector<SceneObject> objects_;
+    std::vector<float> object_parts_;
     void find_mesh();
     SceneFrame scene_frame() const;
     void mesh_visible();
