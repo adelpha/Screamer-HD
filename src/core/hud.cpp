@@ -129,10 +129,56 @@ void HudSurface::pixel(int x, int y, uint8_t c) {
     if (extend_ && x == w_ - 1) x1 = fb_.width();
     const int y0 = ys_[size_t(y)], y1 = std::min(fb_.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
     if (x0 >= x1) return;
-    for (int py = y0; py < y1; ++py) std::memset(&fb_.at(x0, py), c, size_t(x1 - x0));
-    if (uint8_t* const cover = fb_.cover())
-        for (int py = y0; py < y1; ++py)
-            std::memset(cover + size_t(py) * size_t(fb_.width()) + size_t(x0), Framebuffer::kCovered, size_t(x1 - x0));
+    fb_.touch(x0, y0, x1, y1);
+    // (a few bytes a row, most often: written one by one, which is quicker than memset)
+    const size_t stride = size_t(fb_.width()), n = size_t(x1 - x0);
+    const auto put = [&](uint8_t* p, uint8_t v) {
+        for (int py = y0; py < y1; ++py, p += stride) {
+            if (n > 8) std::memset(p, v, n);
+            else
+                for (size_t i = 0; i < n; ++i) p[i] = v;
+        }
+    };
+    const size_t at = size_t(y0) * stride + size_t(x0);
+    put(fb_.pixels() + at, c);
+    if (uint8_t* const cover = fb_.cover()) put(cover + at, Framebuffer::kCovered);
+}
+
+void HudSurface::run(int x, int y, const uint8_t* c, int n) {
+    if (y < clip_[1] || y >= clip_[3]) return;
+    if (x < clip_[0]) {
+        c += clip_[0] - x;
+        n -= clip_[0] - x;
+        x = clip_[0];
+    }
+    n = std::min(n, clip_[2] - x);
+    if (n <= 0) return;
+    const int off = spare_ ? offset(x) : 0;
+    // (smaller than the picture's own pixels, spread over the sides, carried to the edges: pixel by pixel)
+    if (sx_ < 1.0f || extend_ || (spare_ && offset(x + n - 1) != off)) {
+        for (int i = 0; i < n; ++i) pixel(x + i, y, c[i]);
+        return;
+    }
+    const int* const xs = xs_.data() + x + pad_;
+    const int x0 = std::max(0, xs[0] + off), x1 = std::min(fb_.width(), xs[n] + off);
+    const int y0 = ys_[size_t(y)], y1 = std::min(fb_.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
+    if (x0 >= x1 || y0 >= y1) return;
+    const size_t len = size_t(x1 - x0);
+    if (row_.size() < size_t(fb_.width()) + 8) row_.resize(size_t(fb_.width()) + 8);
+    uint8_t* const row = row_.data();
+    for (int i = 0; i < n; ++i) {
+        int a = xs[i] + off - x0;
+        const int b = std::min(xs[i + 1] + off - x0, int(len));
+        for (a = std::max(a, 0); a < b; ++a) row[a] = c[i];
+    }
+    fb_.touch(x0, y0, x1, y1);
+    const size_t stride = size_t(fb_.width()), at = size_t(y0) * stride + size_t(x0);
+    uint8_t* const cover = fb_.cover();
+    for (int py = y0; py < y1; ++py) {
+        const size_t o = at + size_t(py - y0) * stride;
+        std::memcpy(fb_.pixels() + o, row, len);
+        if (cover) std::memset(cover + o, Framebuffer::kCovered, len);
+    }
 }
 
 void HudSurface::line(int x0, int y0, int x1, int y1, uint8_t c) {
@@ -159,7 +205,14 @@ void HudSurface::rle(const std::vector<uint8_t>& p) {
             pos -= n;
             continue;
         }
-        for (int32_t k = 0; k < n && i < p.size(); ++k, ++i, ++pos) pixel(pos % w_, pos / w_, p[i]);
+        // (a run goes on in the next row past the end of one)
+        for (int32_t k = 0; k < n && i < p.size();) {
+            const int m = int(std::min<size_t>(size_t(std::min<int32_t>(n - k, w_ - pos % w_)), p.size() - i));
+            run(pos % w_, pos / w_, p.data() + i, m);
+            k += m;
+            i += size_t(m);
+            pos += m;
+        }
     }
 }
 
@@ -167,10 +220,15 @@ void HudSurface::sprite(const HudSprites& s, int index, int x, int y) {
     if (index < 0 || size_t(index) >= s.sprites.size()) return;
     const HudSprite& sp = s.sprites[size_t(index)];
     for (int r = 0; r < sp.h; ++r)
-        for (int c = 0; c < sp.w; ++c) {
-            const size_t o = size_t(sp.offset) + size_t(r) * size_t(sp.w) + size_t(c);
-            if (o < s.data.size() && s.data[o]) pixel(x + sp.x + c, y + sp.y + r, s.data[o]);
+    {
+        const size_t o = size_t(sp.offset) + size_t(r) * size_t(sp.w);
+        for (int c = 0; c < sp.w;) {
+            int e = c;
+            while (e < sp.w && o + size_t(e) < s.data.size() && s.data[o + size_t(e)]) ++e;
+            if (e > c) run(x + sp.x + c, y + sp.y + r, s.data.data() + o + size_t(c), e - c);
+            c = e + 1;
         }
+    }
 }
 
 int HudSurface::text(const HudFonts& f, int x, int y, const std::string& str, int font, int mode) {
@@ -196,12 +254,22 @@ int HudSurface::text(const HudFonts& f, int x, int y, const std::string& str, in
         if (mono) gx = x + (cell - (w + 1)) / 2;
         const int row_bytes = (w + 1) / 2;
         for (int r = 0; r < fn.height; ++r)
+        {
+            uint8_t colors[256];
+            int from = 0, len = 0;
             for (int px = 0; px < w; ++px) {
                 const size_t o = size_t(g[1]) + size_t(r) * size_t(row_bytes) + size_t(px / 2);
-                if (o >= f.data.size()) continue;
-                const int v = (px & 1) == 0 ? f.data[o] >> 4 : f.data[o] & 0xf;
-                if (v) pixel(gx + px, y + r, uint8_t(v | (mode << 4)));
+                const int v = o >= f.data.size() ? 0 : (px & 1) == 0 ? f.data[o] >> 4 : f.data[o] & 0xf;
+                if (v && len < int(sizeof colors)) {
+                    if (!len) from = px;
+                    colors[len++] = uint8_t(v | (mode << 4));
+                } else if (len) {
+                    run(gx + from, y + r, colors, len);
+                    len = 0;
+                }
             }
+            if (len) run(gx + from, y + r, colors, len);
+        }
         x += mono ? cell : w + 1 + (pad ? 1 : 0);
     }
     return x;
@@ -235,6 +303,7 @@ void HudSurface::darken(int x, int y, int w, int h, const std::array<uint8_t, 25
     const int xa = std::max(0, x0), xb = std::min(x1, fb_.width());
     const int ya = std::max(0, y0), yb = std::min(y1, fb_.height());
     if (xa >= xb) return;
+    fb_.touch(xa, ya, xb, yb);
     // (the table in a local: the bytes written could be anything as far as the compiler knows)
     const std::array<uint8_t, 256> t = table;
     for (int py = ya; py < yb; ++py) {
@@ -258,6 +327,7 @@ void HudSurface::darken_layer(uint8_t* row, uint8_t* cover, int n, const std::ar
 
 void HudSurface::darken_all(const std::array<uint8_t, 256>& table) {
     const std::array<uint8_t, 256> t = table;
+    fb_.touch(0, 0, fb_.width(), fb_.height());
     for (int y = 0; y < fb_.height(); ++y) {
         uint8_t* const row = &fb_.at(0, y);
         if (uint8_t* const cover = fb_.cover()) {

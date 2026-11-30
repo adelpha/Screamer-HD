@@ -17,19 +17,47 @@ Palette palette_from_vga(const uint8_t* rgb6, size_t count) {
 }
 
 Framebuffer::Framebuffer(int width, int height)
-    : width_(width), height_(height), pixels_(static_cast<size_t>(width) * height, 0) {}
+    : width_(width), height_(height), pixels_(static_cast<size_t>(width) * height, 0) {
+    while ((32 << zone_shift_) < width_) ++zone_shift_;
+}
 
 void Framebuffer::clear(uint8_t index) { std::fill(pixels_.begin(), pixels_.end(), index); }
 
 void Framebuffer::set_layered(bool on) {
     if (on == layered()) return;
-    if (on) cover_.assign(pixels_.size(), 0);
-    else cover_.clear();
+    layer_same = false;
+    if (on) {
+        cover_.assign(pixels_.size(), 0);
+        touched_.assign(size_t(height_), 0xffffffffu);
+    } else {
+        cover_.clear();
+        touched_.clear();
+    }
 }
 
 void Framebuffer::clear_layer() {
-    std::fill(pixels_.begin(), pixels_.end(), uint8_t(0));
-    std::fill(cover_.begin(), cover_.end(), uint8_t(0));
+    layer_same = false;
+    const size_t zone = size_t(zone_width()), w = size_t(width_);
+    for (size_t y = 0; y < touched_.size(); ++y) {
+        uint32_t m = touched_[y];
+        touched_[y] = 0;
+        for (size_t z = 0; m; ) {
+            if (!(m & 1)) {
+                m >>= 1;
+                ++z;
+                continue;
+            }
+            size_t e = z;
+            while (m & 1) {
+                m >>= 1;
+                ++e;
+            }
+            const size_t x0 = std::min(z * zone, w), x1 = std::min(e * zone, w);
+            std::memset(pixels_.data() + y * w + x0, 0, x1 - x0);
+            std::memset(cover_.data() + y * w + x0, 0, x1 - x0);
+            z = e;
+        }
+    }
     scene_brightness = 1.0f;
     scene_flip_x = scene_flip_y = false;
 }
@@ -37,6 +65,7 @@ void Framebuffer::clear_layer() {
 void Framebuffer::fill_rect(int x, int y, int w, int h, uint8_t index) {
     const int x0 = std::max(x, 0), y0 = std::max(y, 0);
     const int x1 = std::min(x + w, width_), y1 = std::min(y + h, height_);
+    touch(x0, y0, x1, y1);
     for (int yy = y0; yy < y1; ++yy) {
         std::fill_n(&pixels_[static_cast<size_t>(yy) * width_ + x0], std::max(x1 - x0, 0), index);
         if (!cover_.empty()) std::fill_n(&cover_[static_cast<size_t>(yy) * width_ + x0], std::max(x1 - x0, 0), kCovered);

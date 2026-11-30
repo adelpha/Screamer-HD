@@ -240,3 +240,15 @@ plain depth; `--fix FILE` writes edits that end a track's cliff walls under thei
 `src/core/depth/*.txt`, used while there is no `TRACKS\<track>_PURE.TXT` (`--pure-edits-file F`: that file instead).
 `--depth pure`, ADVANCED > DEPTH or G in photo mode draw by depth alone; `--hold wire` / `wireonly` with `--camera` is
 photo mode's wireframe at frame 150.
+
+## Profiling
+
+`--profile PREFIX` (also with `--hidden --realtime`, which paces the run like a window: several pictures per game step)
+writes `PREFIX.txt` (mean, median, 99th percentile and worst of every part of the frame: the main loop, zones on the main
+and worker threads, the graphics card's passes, counts), `PREFIX.csv` (frame by frame) and `PREFIX.json` (the last 300
+frames as a trace for ui.perfetto.dev). The first 60 frames are left out (`--profile-skip N`). F11 shows the frame graph
+(green: the frame, yellow: the graphics card; lines at 60 and 144 FPS) and the averages. New zones: `prof::Zone`
+(core/profiler.h), `gl::GpuZone` (video/gl_prof.h).
+
+The hardware renderer keeps the track on the graphics card (`core/track_mesh.h`); `--static-mesh off` gives it triangles
+made on the CPU, as the software renderer, for comparing pictures.

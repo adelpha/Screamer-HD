@@ -72,7 +72,11 @@ struct Options {
     bool realtime = false;          // --realtime: a headless run paced by the clock, as a window is (catching up, drawing between steps)
     bool hidden = false;            // --hidden: as --headless, but the real video driver and renderer on a window that is never shown
     std::string upload;             // --upload: how the picture gets to the renderer (index | rgba; empty: index when the renderer can)
+    bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
+    bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
+    std::string profile;            // --profile PREFIX: the whole profile to PREFIX.txt, .csv and .json at the end
+    int profile_skip = 60;          // --profile-skip N: without the first N frames
     bool lod = false;               // the original's distant versions of objects (off: full detail)
     bool mipmaps = true;            // --mipmaps on|off: squeezed textures from their smaller versions (ours; F10 in a race)
     float mip_sharpness = 1.4f;     // --mip-sharpness
@@ -168,7 +172,8 @@ void print_usage() {
         "                       window that is never shown; for checking and timing what a real run does\n"
         "  --upload index|rgba  how the picture is handed to the renderer: as palette indices with the palette\n"
         "                       (default when the renderer can) or converted to RGBA here\n"
-        "  --perf               print how long the 3D view takes to draw\n"
+        "  --perf               print how long the 3D view takes to draw, and the parts of the frame\n"
+        "  --profile PREFIX     the whole profile to PREFIX.txt, .csv (per frame) and .json (ui.perfetto.dev) at the end\n"
         "  --lod                draw distant objects in the original's simpler versions (default: full detail)\n"
         "  --threads N          threads drawing the 3D view (default: one per CPU thread)\n"
         "  --mipmaps on|off     draw squeezed (distant) textures from averaged smaller versions: steadier, softer\n"
@@ -367,6 +372,10 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--realtime") o.realtime = true;
         else if (a == "--upload") o.upload = next("--upload");
         else if (a == "--perf") o.perf = true;
+        else if (a == "--cube-at-once") o.cube_at_once = std::string(next("--cube-at-once")) != "off";
+        else if (a == "--static-mesh") o.static_mesh = std::string(next("--static-mesh")) != "off";
+        else if (a == "--profile") o.profile = next("--profile");
+        else if (a == "--profile-skip") o.profile_skip = std::atoi(std::string(next("--profile-skip")).c_str());
         else if (a == "--lod") o.lod = true;
         else if (a == "--mipmaps") o.mipmaps = std::string(next("--mipmaps")) != "off";
         else if (a == "--texture-edges") o.clamp_edges = std::string(next("--texture-edges")) != "wrap";
@@ -1300,6 +1309,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     renderer3d.set_face_lists(opt.face_lists);
     renderer3d.set_folded_faces(opt.folded_faces);
     renderer3d.set_pure_depth(opt.pure_depth && track);
+    renderer3d.set_static_mesh(opt.static_mesh);
     renderer3d.set_car_slack(opt.car_slack);
     renderer3d.set_car_cards(opt.car_cards);
 
@@ -1764,6 +1774,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
 
     // --perf: the loop's time by section (core/profiler.h), reported every 5 seconds
     auto prof_last = std::chrono::steady_clock::now();
+    bool layer_ready = false;  // the layer over the hardware renderer's scene shows the race's last step
+    bool show_perf = opt.hold.find("perfgraph") != std::string::npos;  // F11 (--hold perfgraph: headless checks)
+    if (opt.perf || show_perf || !opt.profile.empty()) scr::prof::enable(!opt.profile.empty());
     auto prof_report_at = prof_last + std::chrono::seconds(5);
     auto mark = [&](scr::prof::Section sec) {
         const auto t = std::chrono::steady_clock::now();
@@ -1772,7 +1785,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     };
     while (running) {
         SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
+        const auto poll = [&] {
+            const scr::prof::Zone z("poll events");
+            return SDL_PollEvent(&ev);
+        };
+        while (poll()) {
             if (input.handle_event(ev)) continue;  // controllers coming and going; the rebinding screen's keys
             switch (ev.type) {
             case SDL_EVENT_QUIT: running = false; break;
@@ -1793,6 +1810,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     shared.saved_video.view_distance = opt.view_distance;  // (OPTIONS > VIDEO's, saved by the menu)
                     view_note_timer = 2.0f;
                     note_mipmaps = false;
+                    break;
+                }
+                if (!ev.key.repeat && ev.key.key == SDLK_F11) {
+                    // F11: the profiler's graph and times over the picture (ours)
+                    show_perf = !show_perf;
+                    if (show_perf) scr::prof::enable();
                     break;
                 }
                 if (track && !menu && !ev.key.repeat && ev.key.key == SDLK_F10) {
@@ -2472,7 +2495,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 scr::SceneSink* const hw_sink = opt.hardware && !(freecam && (editing || wire)) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
-                if (hw_sink) fb.clear_layer();
+                // between game steps the layer over the scene stays as it is (the HUD shows the race,
+                // which only moves with the steps)
+                if (step) layer_ready = false;
+                const bool keep_layer = layer_ready && hw_sink && !step && !freecam && !opt.attract;
+                fb.layer_same = keep_layer;
+                if (hw_sink && !keep_layer) fb.clear_layer();
                 renderer3d.set_sink(hw_sink);
                 renderer3d.begin(*track, view_cam, fb, 0, true);
                 renderer3d.draw_placements();
@@ -2709,6 +2737,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 mark(scr::prof::Geometry);
                 renderer3d.finish();
                 renderer3d.set_sink(nullptr);
+                mark(scr::prof::Fill);
                 if (hw_sink) {
                     const Sun& s = suns[opt.track];
                     hw_sink->set_sun(s.x, s.y, s.z, s.strength);
@@ -2722,17 +2751,27 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         cube_fb = scr::Framebuffer(scr::kCubeFaceW * opt.reflections, scr::kCubeFaceH * opt.reflections);
                     static int next_face = 0;
                     cube_fb.wide = true;
-                    cube_renderer.set_threads(std::max(2, int(std::thread::hardware_concurrency()) / 2));
+                    static const bool threads_set = (cube_renderer.set_threads(std::max(2, int(std::thread::hardware_concurrency()) / 2)), true);
+                    (void)threads_set;
                     const float cx = player ? float(draw_player.pos_x) : view_cam.x;
                     const float cy = player ? float(draw_player.pos_y) + 250.0f : view_cam.y;
                     const float cz = player ? float(draw_player.pos_z) : view_cam.z;
                     constexpr int faces = 6;  // (all of them every picture: cheap enough, and no lag)
+                    // (all six in one go from the track's mesh, where that is possible)
+                    cube_renderer.set_sink(hw_sink);
+                    cube_renderer.share_mesh(renderer3d);
+                    cube_renderer.set_anim_counter(clock.anim_counter());
+                    const bool at_once = opt.cube_at_once && cube_renderer.draw_cube(*track, cx, cy, cz, 30000.0f * float(opt.reflections), cube_fb);
+                    cube_renderer.set_sink(nullptr);
+                    if (!at_once)
                     for (int k = 0; k < faces; ++k) {
                         const int face = next_face++ % 6;
                         const scr::Camera cc = scr::cube_face_camera(cx, cy, cz, face, 30000.0f * float(opt.reflections));
                         hw_sink->set_cube_face(face);
                         cube_renderer.set_sink(hw_sink);
-                        cube_renderer.draw_track(*track, cc, cube_fb, 0);
+                        cube_renderer.share_mesh(renderer3d);
+                        cube_renderer.set_anim_counter(clock.anim_counter());
+                        if (!cube_renderer.draw_mesh(*track, cc, cube_fb)) cube_renderer.draw_track(*track, cc, cube_fb, 0);
                         cube_renderer.set_sink(nullptr);
                     }
                     hw_sink->set_cube_face(-1);
@@ -2746,7 +2785,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             scr::save_image(s.get(), opt.dump_cube + std::to_string(face) + ".png");
                         }
                 }
-                mark(scr::prof::Fill);
+                mark(scr::prof::Cube);
                 // MIRRO / UPDOW: race_frame flips the 3D picture (not the HUD) after drawing it
                 if (fb.layered()) {
                     fb.scene_flip_x = (opt.race_options & 0x10) != 0;
@@ -2776,7 +2815,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             c.b = uint8_t(float(c.b) * b);
                         }
                 }
-                if (player && player->cpu_cars && hud && !freecam && !opt.attract) {
+                if (player && player->cpu_cars && hud && !freecam && !opt.attract && !keep_layer) {
                     const scr::Race& r = player->race;
                     const scr::Car& c = r.player;
                     scr::HudState hs;
@@ -2927,7 +2966,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     }
                     if (!edit_note.empty()) scr::draw_overlay_text(fb, 4 * ts, ty, edit_note, edit_colors.hover, edit_colors.shadow, ts);
                 }
-                if (view_note_timer > 0.0f && hud) {
+                if (view_note_timer > 0.0f && hud && !keep_layer) {
                     // F9's note: the new view distance
                     if (step) view_note_timer -= clock.frame_time();
                     char note[48];
@@ -3222,6 +3261,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 scr::draw_test_pattern(fb, frame);
             }
             stepped = !skip_draw;
+            if (stepped && track && !menu && player && !paused && prompt < 0 && !freecam) layer_ready = fb.layered();
+            else if (paused || prompt >= 0 || menu || freecam) layer_ready = false;
             if (step && !opt.record_audio.empty()) {
                 // One frame of sound per simulated frame (2 ticks = 1/50 s at 44.1 kHz).
                 const int n = int(44100 * 2 / 100);
@@ -3266,6 +3307,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
             }
         }
+        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) scr::prof::draw_overlay(fb);
         mark(stepped ? scr::prof::Hud : scr::prof::Other);
         presenter().set_quality(opt.quality);  // (OPTIONS > VIDEO > ADVANCED, live)
         update_textures();
@@ -3316,7 +3358,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         if (stepped || opt.headless) presenter().present();
         else if (!catching_up) SDL_Delay(1);
         mark(scr::prof::Present);
-        if (stepped) scr::prof::frame_done(step);
+        if (stepped) {
+            scr::prof::frame_done(step);
+            prof_last = std::chrono::steady_clock::now();
+        }
+        if (!opt.profile.empty() && int(frame) == opt.profile_skip && stepped) scr::prof::reset();
         if (opt.perf && prof_last >= prof_report_at) {
             prof_report_at = prof_last + std::chrono::seconds(5);
             const std::string rep = scr::prof::report();
@@ -3326,6 +3372,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     if (opt.perf) {
         const std::string rep = scr::prof::report();
         if (!rep.empty()) std::fputs(rep.c_str(), stderr);
+    }
+    if (!opt.profile.empty()) {
+        std::fputs(scr::prof::full_report().c_str(), stderr);
+        if (!scr::prof::save(opt.profile)) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "cannot write %s.txt, .csv, .json", opt.profile.c_str());
     }
 
     SDL_Log("frames=%llu", static_cast<unsigned long long>(frame));

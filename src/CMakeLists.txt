@@ -41,6 +41,7 @@ add_library(screamer_core STATIC
   core/texture_pack.cpp
   core/track.cpp
   core/track_edit.cpp
+  core/track_mesh.cpp
 )
 # The AVX2 build of the pixel filler: this file only, used when the CPU has AVX2.
 if(MSVC)
@@ -81,6 +82,7 @@ target_compile_definitions(screamer_core PUBLIC
 # (attach_parent_console) and pipes as given.
 add_executable(screamer main.cpp input.cpp debug_report.cpp
   video/gl_api.cpp
+  video/gl_prof.cpp
   video/gl_scene.cpp
   video/presenter_gl.cpp
   video/presenter_sdl.cpp

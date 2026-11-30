@@ -69,6 +69,17 @@ public:
     const uint8_t* cover() const { return cover_.empty() ? nullptr : cover_.data(); }
     // Nothing over the 3D view (pixels 0, cover 0).
     void clear_layer();
+    // Whoever writes cover bytes says where (end exclusive), so that clearing and uploading the
+    // layer can leave the rest alone: per row, which of the 32 columns the picture is divided into.
+    void touch(int x0, int y0, int x1, int y1) {
+        if (cover_.empty() || x0 >= x1) return;
+        const uint32_t mask = (0xffffffffu >> (31 - ((x1 - 1) >> zone_shift_))) & (0xffffffffu << (x0 >> zone_shift_));
+        for (int y = y0; y < y1; ++y) touched_[size_t(y)] |= mask;
+    }
+    int zone_width() const { return 1 << zone_shift_; }
+    const std::vector<uint32_t>& touched() const { return touched_; }
+    // The layer is exactly the one uploaded last (whoever leaves it alone says so; clear_layer takes it back).
+    bool layer_same = false;
     // How the 3D view under a layered picture is shown: dimmed (the attract mode's fade) and
     // mirrored (the MIRRO / UPDOW cheats flip the 3D picture, not the HUD).
     float scene_brightness = 1.0f;
@@ -78,6 +89,8 @@ private:
     int width_, height_;
     std::vector<uint8_t> pixels_;
     std::vector<uint8_t> cover_;
+    std::vector<uint32_t> touched_;
+    int zone_shift_ = 0;  // (the columns' width: a power of two, at most 32 of them across)
     Palette palette_{};
 };
 

@@ -1,5 +1,8 @@
 #include "core/render3d.h"
 
+#include "core/profiler.h"
+#include "core/track_mesh.h"
+
 #include "core/mipmaps.h"
 #include "core/worker_pool.h"
 
@@ -150,7 +153,7 @@ void Renderer::begin(const Track& track, const Camera& cam, Framebuffer& fb, uin
     const int w = fb.width(), h = fb.height();
     // (the background covers every pixel when there is one; the sky colour otherwise)
     bg_columns_.clear();
-    if (track.background) background_columns(*track.background, cam, fb, bg_columns_);
+    if (track.background && !sink_) background_columns(*track.background, cam, fb, bg_columns_);
     if (!clear_at_finish && !sink_) {
         const int bands = std::max(1, std::min(h, pool_->threads() * 2));
         pool_->run(bands, [&](int b) { clear_rows(h * b / bands, h * (b + 1) / bands); });
@@ -207,6 +210,63 @@ bool Renderer::sphere_visible(float x, float y, float z, float r) const {
     return true;
 }
 
+SceneFrame Renderer::scene_frame() const {
+    SceneFrame f{};
+    f.track = track_;
+    f.cam = cam_;
+    f.width = fb_->width();
+    f.height = fb_->height();
+    f.wide = fb_->wide;
+    f.unit_x = fb_->unit_x();
+    f.sky = sky_;
+    f.sky_tilt = sky_tilt_;
+    f.fade = fade_;
+    f.fade_iz = fade_iz_;
+    f.fade_start = fade_start_;
+    f.fade_range = fade_range_;
+    f.mipmaps = mipmaps_;
+    f.mip_sharpness = mip_sharpness_;
+    f.car_slack = car_slack_;
+    f.backdrop = backdrop_;
+    f.mesh = use_mesh_ ? mesh_.get() : nullptr;
+    f.mesh_ranges = &mesh_ranges_;
+    f.anim_counter = anim_counter_;
+    return f;
+}
+
+bool Renderer::draw_mesh(const Track& track, const Camera& cam, Framebuffer& fb) {
+    begin(track, cam, fb, 0, true);
+    find_mesh();
+    if (!use_mesh_) return false;
+    mesh_visible();
+    SceneFrame f = scene_frame();
+    sink_->draw_scene(f);
+    return true;
+}
+
+bool Renderer::draw_cube(const Track& track, float x, float y, float z, float far_depth, Framebuffer& fb) {
+    std::array<Camera, 6> cams;
+    for (int i = 0; i < 6; ++i) cams[size_t(i)] = cube_face_camera(x, y, z, i, far_depth);
+    begin(track, cams[0], fb, 0, true);
+    find_mesh();
+    if (!use_mesh_) return false;
+    // (every way: whatever is near enough)
+    mesh_ranges_.clear();
+    const auto& all = track.placements;
+    for (size_t i = 0; i < all.size() && i < mesh_->ranges.size(); ++i) {
+        const TrackMesh::Range& r = mesh_->ranges[i];
+        if (!r.count) continue;
+        const int instead = pure_depth_ && i < track.depth_object.size() ? track.depth_object[i] : -1;
+        const Model& m = instead >= 0 ? track.depth_objects[size_t(instead)] : track.objects[size_t(all[i].object)];
+        const float reach = far_depth * 1.7320508f + std::max(0.0f, m.radius);
+        const float dx = float(all[i].x) - x, dy = float(all[i].y) - y, dz = float(all[i].z) - z;
+        if (m.radius >= 0 && dx * dx + dy * dy + dz * dz > reach * reach) continue;
+        if (!mesh_ranges_.empty() && int(r.first) - (mesh_ranges_.back()[0] + mesh_ranges_.back()[1]) <= 512) mesh_ranges_.back()[1] = int(r.first + r.count) - mesh_ranges_.back()[0];
+        else mesh_ranges_.push_back({int(r.first), int(r.count)});
+    }
+    return sink_->draw_cube(scene_frame(), cams.data());
+}
+
 RenderStats Renderer::draw_track(const Track& track, const Camera& cam, Framebuffer& fb, uint8_t sky) {
     begin(track, cam, fb, sky, true);
     draw_placements();
@@ -224,9 +284,48 @@ void Renderer::draw_model(const Model& model, const Pose& pose, const std::vecto
     model_jobs_.push_back({&model, pose, part_mask});
 }
 
+// The mesh of the track as it is drawn now (made again when that changes).
+void Renderer::find_mesh() {
+    use_mesh_ = static_mesh_ && sink_ && sink_->takes_mesh() && !lod_ && !trace_ && track_;
+    if (!use_mesh_) return;
+    const std::array<bool, 7> o{pure_depth_, seal_all_edges_, weld_joints_, folded_faces_, face_lists_, textures_, clamp_edges_};
+    if (mesh_ && mesh_of_ == track_ && mesh_version_ == track_->geometry_version && mesh_options_ == o) return;
+    const prof::Zone zone("track mesh");
+    mesh_ = std::make_shared<TrackMesh>();
+    build_track_mesh(*track_, {pure_depth_, seal_all_edges_, weld_joints_, folded_faces_, face_lists_, textures_, clamp_edges_}, *mesh_);
+    mesh_of_ = track_;
+    mesh_version_ = track_->geometry_version;
+    mesh_options_ = o;
+}
+
+// The parts of it that may be in view.
+void Renderer::mesh_visible() {
+    mesh_ranges_.clear();
+    const auto& all = track_->placements;
+    for (size_t i = 0; i < all.size() && i < mesh_->ranges.size(); ++i) {
+        const TrackMesh::Range& r = mesh_->ranges[i];
+        if (!r.count) continue;
+        const Placement& p = all[i];
+        const float dx = float(p.x) - cam_->x, dz = float(p.z) - cam_->z;
+        if (std::fabs(dx) > cam_->far_distance || std::fabs(dz) > cam_->far_distance) continue;
+        const int instead = pure_depth_ && i < track_->depth_object.size() ? track_->depth_object[i] : -1;
+        const Model& m = instead >= 0 ? track_->depth_objects[size_t(instead)] : track_->objects[size_t(p.object)];
+        if (m.radius >= 0) {
+            float cx, cy, cz;
+            apply(view_, dx, float(p.y) - cam_->y, dz, cx, cy, cz);
+            if (!sphere_visible(cx, cy, cz, m.radius)) continue;
+        }
+        // (a few triangles out of view in between cost less than another range)
+        if (!mesh_ranges_.empty() && int(r.first) - (mesh_ranges_.back()[0] + mesh_ranges_.back()[1]) <= 256) mesh_ranges_.back()[1] = int(r.first + r.count) - mesh_ranges_.back()[0];
+        else mesh_ranges_.push_back({int(r.first), int(r.count)});
+    }
+}
+
 void Renderer::draw_placement_range(Geo& g, size_t i0, size_t i1) {
     const auto& all = track_->placements;
-    for (size_t i = i0; i < i1; ++i) {
+    g.meshed = use_mesh_;
+    for (size_t n = i0; n < i1; ++n) {
+        const size_t i = use_mesh_ ? mesh_->left_list[n] : n;
         const Placement& p = all[i];
         const float dx = float(p.x) - cam_->x, dz = float(p.z) - cam_->z;
         if (std::fabs(dx) > cam_->far_distance || std::fabs(dz) > cam_->far_distance) continue;
@@ -252,6 +351,7 @@ void Renderer::draw_placement_range(Geo& g, size_t i0, size_t i1) {
         draw_model_into(g, m, pose, nullptr);
         g.source.placement = -1;
     }
+    g.meshed = false;
 }
 
 void Renderer::flush_geometry() {
@@ -261,14 +361,22 @@ void Renderer::flush_geometry() {
     // and each model, every job into lists of its own. The lists are then used in the order
     // of the draw calls, so the result is the same as drawing one thing after another.
     constexpr size_t kPlacementsPerJob = 8;
-    const size_t placements = placements_pending_ ? track_->placements.size() : 0;
+    if (placements_pending_) find_mesh();
+    else use_mesh_ = false;
+    if (use_mesh_) {
+        const prof::Zone z("mesh in view");
+        mesh_visible();
+    }
+    const size_t placements = !placements_pending_ ? 0 : use_mesh_ ? mesh_->left_list.size() : track_->placements.size();
     const size_t chunks = (placements + kPlacementsPerJob - 1) / kPlacementsPerJob;
     const size_t models = model_jobs_.size();
     job_count_ = chunks + models;
     if (job_geo_.size() < job_count_) job_geo_.resize(job_count_);
     // job order: the models drawn before draw_placements(), the placements, the other models
     const size_t before = placements_pending_ ? placements_at_ : models;
+    const prof::Zone zone("geometry");
     pool_->run(int(job_count_), [&](int job) {
+        const prof::Zone job_zone("geometry job");
         Geo& g = job_geo_[size_t(job)];
         g.clear();
         const size_t k = size_t(job);
@@ -311,6 +419,7 @@ void Renderer::Geo::clear() {
     painter = false;
     paint = false;
     bias_test_only = false;
+    meshed = false;
 }
 
 void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
@@ -534,6 +643,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             // and they cover each other by depth too)
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
+            if (g.meshed && mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (face_lists_ && list_index >= 0 && !((f.lists >> list_index) & 1)) continue;
             if (trace_) {
                 g.source.face = seq[si];
@@ -640,24 +750,8 @@ RenderStats Renderer::finish() {
     g.deferred_verts.clear();
     if (sink_) {
         // the hardware renderer fills the pixels
-        SceneFrame f{};
-        f.track = track_;
-        f.cam = cam_;
-        f.width = fb_->width();
-        f.height = fb_->height();
-        f.wide = fb_->wide;
-        f.unit_x = fb_->unit_x();
-        f.sky = sky_;
-        f.sky_tilt = sky_tilt_;
-        f.fade = fade_;
-        f.fade_iz = fade_iz_;
-        f.fade_start = fade_start_;
-        f.fade_range = fade_range_;
-        f.mipmaps = mipmaps_;
-        f.mip_sharpness = mip_sharpness_;
-        f.car_slack = car_slack_;
-    f.backdrop = backdrop_;
-    backdrop_ = nullptr;
+        SceneFrame f = scene_frame();
+        backdrop_ = nullptr;
         for (size_t k = 0; k < job_count_; ++k) {
             const Geo& o = job_geo_[k];
             if (o.tris.empty()) continue;
@@ -695,6 +789,7 @@ RenderStats Renderer::finish() {
     ctx.mip_sharpness = mip_sharpness_;
     ctx.car_slack = car_slack_;
     pool_->run(bands, [&](int b) {
+        const prof::Zone band_zone("fill band");
         const int y0 = h * b / bands, y1 = h * (b + 1) / bands;
         // (cleared here, the band's rows are still in the cache when its polygons are filled:
         // only the depths; the sky comes after the solid polygons, where none of them is)
