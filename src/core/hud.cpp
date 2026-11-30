@@ -71,7 +71,7 @@ std::optional<HudSprites> HudSprites::parse(const std::vector<uint8_t>& d) {
     return s;
 }
 
-HudSurface::HudSurface(Framebuffer& fb, int scale)
+HudSurface::HudSurface(Framebuffer& fb, int scale, HudPictures* pictures)
     : fb_(fb), w_(320 * std::max(1, scale)), h_(200 * std::max(1, scale)), sx_(float(fb.width()) / float(w_)),
       sy_(float(fb.height()) / float(h_)), ys_(size_t(h_) + 1) {
     // A wide picture (square pixels): the w_ columns keep their 4:3 shape, height * 4/3
@@ -88,10 +88,59 @@ HudSurface::HudSurface(Framebuffer& fb, int scale)
     for (int x = -pad_; x <= w_ + pad_; ++x)
         xs_[size_t(x + pad_)] = x >= 0 ? int(float(x) * sx_) : int(std::floor(float(x) * sx_));
     for (int y = 0; y <= h_; ++y) ys_[size_t(y)] = int(float(y) * sy_);
+    if (pictures) {
+        pictures_ = pictures;
+        sx_ = sy_ = 1.0f;
+        for (size_t i = 0; i < xs_.size(); ++i) xs_[i] = int(i);
+        for (size_t i = 0; i < ys_.size(); ++i) ys_[i] = int(i);
+    }
     reset_clip();
 }
 
+HudPictures* HudSurface::prepare_pictures(Framebuffer& fb, int scale) {
+    HudSurface s(fb, scale);
+    if (s.sx_ < 1.0f || s.sy_ < 1.0f) return nullptr;
+    const int w = s.w_ + 2 * s.pad_;
+    // where each of the HUD's columns and rows goes (pixel())
+    std::vector<uint16_t> cols(size_t(fb.width()) * 3, 0), rows(size_t(fb.height()), 0);
+    for (int k = 0; k < 3; ++k) {
+        const int off = k * s.spare_ / 2;
+        for (int x = 0; x < w; ++x)
+            for (int px = std::max(0, s.xs_[size_t(x)] + off); px < std::min(fb.width(), s.xs_[size_t(x) + 1] + off); ++px)
+                cols[size_t(k) * size_t(fb.width()) + size_t(px)] = uint16_t(x + 1);
+    }
+    for (int y = 0; y < s.h_; ++y)
+        for (int py = s.ys_[size_t(y)]; py < std::min(fb.height(), s.ys_[size_t(y) + 1]); ++py) rows[size_t(py)] = uint16_t(y + 1);
+    if (!fb.hud) fb.hud = std::make_shared<HudPictures>();
+    HudPictures& p = *fb.hud;
+    if (p.cols != cols || p.rows != rows || p.scale != scale) {
+        static uint64_t serials = 0;
+        p.cols = std::move(cols);
+        p.rows = std::move(rows);
+        p.scale = scale;
+        p.serial = ++serials;
+        p.used = false;
+        for (Framebuffer& f : p.side) {
+            f = Framebuffer(w, s.h_);
+            f.set_layered(true);
+            f.clear_layer();
+        }
+    }
+    return &p;
+}
+
+int HudSurface::side(int x) const {
+    if (!spare_) return 1;
+    switch (anchor_) {
+    case HudAnchor::Left: return 0;
+    case HudAnchor::Right: return 2;
+    case HudAnchor::Sides: return x < w_ / 3 ? 0 : x < w_ - w_ / 3 ? 1 : 2;
+    default: return 1;
+    }
+}
+
 int HudSurface::offset(int x) const {
+    if (pictures_) return 0;
     switch (anchor_) {
     case HudAnchor::Left: return 0;
     case HudAnchor::Right: return spare_;
@@ -124,14 +173,15 @@ void HudSurface::pixel(int x, int y, uint8_t c) {
     if (x < clip_[0] || y < clip_[1] || x >= clip_[2] || y >= clip_[3]) return;
     const int off = spare_ ? offset(x) : 0;
     const int xa = xs_[size_t(x + pad_)] + off;
-    int x0 = std::max(0, xa), x1 = std::min(fb_.width(), std::max(xa + 1, xs_[size_t(x + pad_) + 1] + off));
+    Framebuffer& fb = target(x);
+    int x0 = std::max(0, xa), x1 = std::min(fb.width(), std::max(xa + 1, xs_[size_t(x + pad_) + 1] + off));
     if (extend_ && x == 0) x0 = 0;
-    if (extend_ && x == w_ - 1) x1 = fb_.width();
-    const int y0 = ys_[size_t(y)], y1 = std::min(fb_.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
+    if (extend_ && x == w_ - 1) x1 = fb.width();
+    const int y0 = ys_[size_t(y)], y1 = std::min(fb.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
     if (x0 >= x1) return;
-    fb_.touch(x0, y0, x1, y1);
+    fb.touch(x0, y0, x1, y1);
     // (a few bytes a row, most often: written one by one, which is quicker than memset)
-    const size_t stride = size_t(fb_.width()), n = size_t(x1 - x0);
+    const size_t stride = size_t(fb.width()), n = size_t(x1 - x0);
     const auto put = [&](uint8_t* p, uint8_t v) {
         for (int py = y0; py < y1; ++py, p += stride) {
             if (n > 8) std::memset(p, v, n);
@@ -140,8 +190,8 @@ void HudSurface::pixel(int x, int y, uint8_t c) {
         }
     };
     const size_t at = size_t(y0) * stride + size_t(x0);
-    put(fb_.pixels() + at, c);
-    if (uint8_t* const cover = fb_.cover()) put(cover + at, Framebuffer::kCovered);
+    put(fb.pixels() + at, c);
+    if (uint8_t* const cover = fb.cover()) put(cover + at, Framebuffer::kCovered);
 }
 
 void HudSurface::run(int x, int y, const uint8_t* c, int n) {
@@ -155,28 +205,29 @@ void HudSurface::run(int x, int y, const uint8_t* c, int n) {
     if (n <= 0) return;
     const int off = spare_ ? offset(x) : 0;
     // (smaller than the picture's own pixels, spread over the sides, carried to the edges: pixel by pixel)
-    if (sx_ < 1.0f || extend_ || (spare_ && offset(x + n - 1) != off)) {
+    if (sx_ < 1.0f || extend_ || (spare_ && side(x + n - 1) != side(x))) {
         for (int i = 0; i < n; ++i) pixel(x + i, y, c[i]);
         return;
     }
     const int* const xs = xs_.data() + x + pad_;
-    const int x0 = std::max(0, xs[0] + off), x1 = std::min(fb_.width(), xs[n] + off);
-    const int y0 = ys_[size_t(y)], y1 = std::min(fb_.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
+    Framebuffer& fb = target(x);
+    const int x0 = std::max(0, xs[0] + off), x1 = std::min(fb.width(), xs[n] + off);
+    const int y0 = ys_[size_t(y)], y1 = std::min(fb.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
     if (x0 >= x1 || y0 >= y1) return;
     const size_t len = size_t(x1 - x0);
-    if (row_.size() < size_t(fb_.width()) + 8) row_.resize(size_t(fb_.width()) + 8);
+    if (row_.size() < size_t(fb.width()) + 8) row_.resize(size_t(fb.width()) + 8);
     uint8_t* const row = row_.data();
     for (int i = 0; i < n; ++i) {
         int a = xs[i] + off - x0;
         const int b = std::min(xs[i + 1] + off - x0, int(len));
         for (a = std::max(a, 0); a < b; ++a) row[a] = c[i];
     }
-    fb_.touch(x0, y0, x1, y1);
-    const size_t stride = size_t(fb_.width()), at = size_t(y0) * stride + size_t(x0);
-    uint8_t* const cover = fb_.cover();
+    fb.touch(x0, y0, x1, y1);
+    const size_t stride = size_t(fb.width()), at = size_t(y0) * stride + size_t(x0);
+    uint8_t* const cover = fb.cover();
     for (int py = y0; py < y1; ++py) {
         const size_t o = at + size_t(py - y0) * stride;
-        std::memcpy(fb_.pixels() + o, row, len);
+        std::memcpy(fb.pixels() + o, row, len);
         if (cover) std::memset(cover + o, Framebuffer::kCovered, len);
     }
 }
@@ -297,20 +348,21 @@ int HudSurface::measure(const HudFonts& f, const std::string& str, int font) con
 
 void HudSurface::darken(int x, int y, int w, int h, const std::array<uint8_t, 256>& table) {
     // In framebuffer pixels, so the 3D view underneath keeps its resolution.
-    const int off = spare_ ? offset(x) : 0;
+    const int off = pictures_ ? pad_ : spare_ ? offset(x) : 0;
+    Framebuffer& fb = target(x);
     const int x0 = int(float(x) * sx_) + off, x1 = int(float(x + w) * sx_) + off;
     const int y0 = int(float(y) * sy_), y1 = int(float(y + h) * sy_);
-    const int xa = std::max(0, x0), xb = std::min(x1, fb_.width());
-    const int ya = std::max(0, y0), yb = std::min(y1, fb_.height());
+    const int xa = std::max(0, x0), xb = std::min(x1, fb.width());
+    const int ya = std::max(0, y0), yb = std::min(y1, fb.height());
     if (xa >= xb) return;
-    fb_.touch(xa, ya, xb, yb);
+    fb.touch(xa, ya, xb, yb);
     // (the table in a local: the bytes written could be anything as far as the compiler knows)
     const std::array<uint8_t, 256> t = table;
     for (int py = ya; py < yb; ++py) {
-        uint8_t* const row = &fb_.at(xa, py);
+        uint8_t* const row = &fb.at(xa, py);
         const int n = xb - xa;
-        if (uint8_t* const cover = fb_.cover()) {
-            darken_layer(row, cover + size_t(py) * size_t(fb_.width()) + size_t(xa), n, t);
+        if (uint8_t* const cover = fb.cover()) {
+            darken_layer(row, cover + size_t(py) * size_t(fb.width()) + size_t(xa), n, t);
             continue;
         }
         for (int i = 0; i < n; ++i) row[i] = t[row[i]];
@@ -455,7 +507,11 @@ void Hud::draw(Framebuffer& fb, const HudState& st, const std::array<uint8_t, 25
     (void)frame_time;
     // STARTH.EXE: the same, every position doubled for its 640x400 graphics
     const int k = scale;
-    HudSurface s(fb, k);
+    // (the hardware renderer: at its own size, for the graphics card to put on the picture; not with
+    // the dashboard, which reaches from edge to edge under the rest)
+    HudPictures* const pictures = fb.layered() && !(view == 1 && !cockpit.empty()) ? HudSurface::prepare_pictures(fb, k) : nullptr;
+    if (pictures) pictures->used = true;
+    HudSurface s(fb, k, pictures);
     // On a wide picture (ours) everything stays by its own edge of the screen: lap and times
     // on the left, position and gauges on the right, the time left and messages in the middle.
     // hud_draw_cockpit: the labels, then the gauges of the chosen view.

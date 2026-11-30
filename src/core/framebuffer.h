@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace scr {
@@ -83,6 +84,9 @@ public:
     // How the 3D view under a layered picture is shown: dimmed (the attract mode's fade) and
     // mirrored (the MIRRO / UPDOW cheats flip the 3D picture, not the HUD).
     float scene_brightness = 1.0f;
+    // (layer mode) The race's HUD at its own size, over the 3D view and under this picture's own
+    // pixels, or null. The copies of a picture share it.
+    std::shared_ptr<struct HudPictures> hud;
     bool scene_flip_x = false, scene_flip_y = false;
 
 private:
@@ -92,6 +96,19 @@ private:
     std::vector<uint32_t> touched_;
     int zone_shift_ = 0;  // (the columns' width: a power of two, at most 32 of them across)
     Palette palette_{};
+};
+
+// The HUD at the size it was drawn for (HudSurface's width + 2 * pad columns, its rows), which the
+// graphics card puts on the picture: three pictures, what keeps to the left side of a wide one, the
+// middle and the right. Each a layered Framebuffer, the same size.
+struct HudPictures {
+    std::array<Framebuffer, 3> side;
+    // What they show, in picture pixels: for each column and row of the picture the HUD's column and
+    // row + 1, 0: none of it (columns: 3 * the picture's width).
+    std::vector<uint16_t> cols, rows;
+    int scale = 0;
+    uint64_t serial = 0;  // a new one each time cols or rows change
+    bool used = false;    // the HUD was drawn into them since clear_layer
 };
 
 } // namespace scr
