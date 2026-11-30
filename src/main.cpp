@@ -2496,7 +2496,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // between game steps the layer over the scene stays as it is (the HUD shows the race,
                 // which only moves with the steps)
                 if (step) layer_ready = false;
-                const bool keep_layer = layer_ready && hw_sink && !step && !freecam && !opt.attract && !show_perf;
+                const bool keep_layer = layer_ready && hw_sink && !step && !freecam && !opt.attract;
                 fb.layer_same = keep_layer;
                 if (hw_sink && !keep_layer) fb.clear_layer();
                 renderer3d.set_sink(hw_sink);
@@ -3298,7 +3298,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
             }
         }
-        if (show_perf && stepped) scr::prof::draw_overlay(fb);
+        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) scr::prof::draw_overlay(fb);
         mark(stepped ? scr::prof::Hud : scr::prof::Other);
         presenter().set_quality(opt.quality);  // (OPTIONS > VIDEO > ADVANCED, live)
         update_textures();

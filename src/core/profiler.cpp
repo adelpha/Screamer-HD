@@ -496,7 +496,7 @@ void draw_overlay(Framebuffer& fb) {
     }
     // the averages: the main loop, the graphics card, the costliest zones
     char buf[96];
-    const int ts = std::max(1, h / 360);
+    const int ts = std::max(1, h / 540), tx = w - 210 * ts;
     int y = gy - 10 * ts;
     std::vector<std::pair<std::string, const Stat*>> rows;
     for (const auto& kv : g_stats)
@@ -504,13 +504,13 @@ void draw_overlay(Framebuffer& fb) {
     std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [p, s] : rows) {
         std::snprintf(buf, sizeof buf, "%-*s%s %.2f", s->depth * 2, "", p.rfind("gpu/", 0) == 0 ? ("GPU " + s->name).c_str() : s->name.c_str(), s->shown);
-        draw_overlay_text(fb, gx, y, buf, p == "frame" || p == "gpu" ? colors.hover : colors.corner, colors.shadow, ts);
+        draw_overlay_text(fb, tx, y, buf, p == "frame" || p == "gpu" ? colors.hover : colors.corner, colors.shadow, ts);
         y -= 9 * ts;
     }
     const auto f = g_stats.find("frame");
     if (f != g_stats.end() && f->second.shown > 0) {
         std::snprintf(buf, sizeof buf, "%.0f FPS", 1000.0 / f->second.shown);
-        draw_overlay_text(fb, gx, y, buf, colors.selected, colors.shadow, ts);
+        draw_overlay_text(fb, tx, y, buf, colors.selected, colors.shadow, ts);
     }
 }
 
