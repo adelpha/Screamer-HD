@@ -187,6 +187,7 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 | F8 | Photo mode: freeze the race, hide the HUD and fly a free camera (see below) |
 | F9 / Shift+F9 | Next / previous view distance |
 | F10 | Mipmaps on/off |
+| F11 | The profiler: frame graph, frames a second and what takes the time |
 | F12 | Save a screenshot to `Pictures\Screamer` |
 | Esc | End the race (asks PLAY AGAIN?) / leave the panel / leave a replay |
 

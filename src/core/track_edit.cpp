@@ -568,6 +568,7 @@ const Model& drawn_model(const Track& t, size_t placement) {
 }
 
 void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& base, const TrackEdits& edits, bool pure) {
+    ++t.geometry_version;
     make_copies(t, edits.ops, pure);
     if (pure) {
         make_depth_objects(t, edits);
@@ -1598,7 +1599,10 @@ void draw_overlay_text(Framebuffer& fb, int x, int y, const std::string& text, u
         for (int dy = 0; dy < scale; ++dy)
             for (int dx = 0; dx < scale; ++dx) {
                 const int fx = px + dx, fy = py + dy;
-                if (fx >= 0 && fy >= 0 && fx < fb.width() && fy < fb.height()) fb.at(fx, fy) = c;
+                if (fx < 0 || fy < 0 || fx >= fb.width() || fy >= fb.height()) continue;
+                fb.at(fx, fy) = c;
+                fb.touch(fx, fy, fx + 1, fy + 1);
+                if (uint8_t* cover = fb.cover()) cover[size_t(fy) * size_t(fb.width()) + size_t(fx)] = Framebuffer::kCovered;
             }
     };
     for (const char raw : text) {

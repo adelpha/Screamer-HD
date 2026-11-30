@@ -146,6 +146,7 @@ constexpr int material_frame(int frames, int32_t animation, int32_t anim_counter
 }
 
 class WorkerPool;
+struct TrackMesh;
 
 // The hardware renderer: with a SceneSink set, finish() hands it the frame's triangles (screen
 // space, as the pixel filler would get them) instead of filling pixels. The batches come in
@@ -187,12 +188,18 @@ struct SceneFrame {
     float mip_sharpness;
     float car_slack;  // Renderer::set_car_slack (Painter batches)
     const PcxImage* backdrop;  // Renderer::set_backdrop (null: the sky)
+    // (SceneSink::takes_mesh) the track's placements, before the batches: the parts of the mesh in view
+    const TrackMesh* mesh;
+    const std::vector<std::array<int, 2>>* mesh_ranges;  // first triangle, count
+    int32_t anim_counter;
     std::vector<SceneBatch> batches;
 };
 class SceneSink {
 public:
     virtual ~SceneSink() = default;
     virtual void draw_scene(const SceneFrame& frame) = 0;
+    // The track's placements come as a TrackMesh (SceneFrame::mesh) instead of triangles.
+    virtual bool takes_mesh() const { return false; }
     // What the track needs drawn made ready (while it loads, not at its first frame).
     virtual void prepare(const Track&) {}
     // (ours) The next frames go into a face (0..5) of the reflections' cube (cube_face_camera),
@@ -279,9 +286,30 @@ public:
     SceneSink* sink() const { return sink_; }
     // (tools, with a sink) SceneBatch::sources are filled in.
     void set_trace_sources(bool on) { trace_ = on; }
+    // (with a sink that takes it) The placements as a mesh kept on the graphics card; off: as triangles
+    // made on the CPU every frame.
+    void set_static_mesh(bool on) { static_mesh_ = on; }
+    // Shares the mesh of another renderer (the cube's the main view's).
+    void share_mesh(const Renderer& from) {
+        mesh_ = from.mesh_;
+        mesh_of_ = from.mesh_of_;
+        mesh_version_ = from.mesh_version_;
+        mesh_options_ = from.mesh_options_;
+        pure_depth_ = from.pure_depth_;
+        seal_all_edges_ = from.seal_all_edges_;
+        weld_joints_ = from.weld_joints_;
+        folded_faces_ = from.folded_faces_;
+        face_lists_ = from.face_lists_;
+        textures_ = from.textures_;
+        clamp_edges_ = from.clamp_edges_;
+        static_mesh_ = from.static_mesh_;
+    }
 
     // Clears, draws the background panorama and every placement of the track.
     // Equivalent to begin() + draw_placements() + finish().
+    // The same with a sink that takes the track's mesh, without what is not in it (the reflections).
+    // False: no mesh, nothing drawn.
+    bool draw_mesh(const Track& track, const Camera& cam, Framebuffer& fb);
     RenderStats draw_track(const Track& track, const Camera& cam, Framebuffer& fb, uint8_t sky = 0);
 
     // Lower-level use: begin a frame, draw the track and extra objects (cars), then finish,
@@ -350,6 +378,7 @@ private:
     bool paint = false;           // (Pose::paint) the job's model has its tinted paint (Fill::paint)
         uint8_t part = 0;             // (painter) the car's part being drawn (Fill::part)
         bool bias_test_only = false;  // Pose::bias_test_only of the model being drawn
+        bool meshed = false;          // a placement whose mesh_face()s the sink draws
         std::vector<size_t> part_order;
         std::vector<uint16_t> face_seq;  // the faces of the part being drawn, in order
         std::vector<float> part_keys;
@@ -416,6 +445,16 @@ private:
     int32_t anim_counter_ = 0;
     SceneSink* sink_ = nullptr;
     bool trace_ = false;
+    bool static_mesh_ = true;
+    bool use_mesh_ = false;  // this frame: the placements from mesh_
+    std::shared_ptr<TrackMesh> mesh_;
+    const Track* mesh_of_ = nullptr;
+    uint64_t mesh_version_ = 0;
+    std::array<bool, 7> mesh_options_{};
+    std::vector<std::array<int, 2>> mesh_ranges_;
+    void find_mesh();
+    SceneFrame scene_frame() const;
+    void mesh_visible();
     const PcxImage* backdrop_ = nullptr;
 };
 

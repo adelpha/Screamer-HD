@@ -129,10 +129,19 @@ void HudSurface::pixel(int x, int y, uint8_t c) {
     if (extend_ && x == w_ - 1) x1 = fb_.width();
     const int y0 = ys_[size_t(y)], y1 = std::min(fb_.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
     if (x0 >= x1) return;
-    for (int py = y0; py < y1; ++py) std::memset(&fb_.at(x0, py), c, size_t(x1 - x0));
-    if (uint8_t* const cover = fb_.cover())
-        for (int py = y0; py < y1; ++py)
-            std::memset(cover + size_t(py) * size_t(fb_.width()) + size_t(x0), Framebuffer::kCovered, size_t(x1 - x0));
+    fb_.touch(x0, y0, x1, y1);
+    // (a few bytes a row, most often: written one by one, which is quicker than memset)
+    const size_t stride = size_t(fb_.width()), n = size_t(x1 - x0);
+    const auto put = [&](uint8_t* p, uint8_t v) {
+        for (int py = y0; py < y1; ++py, p += stride) {
+            if (n > 8) std::memset(p, v, n);
+            else
+                for (size_t i = 0; i < n; ++i) p[i] = v;
+        }
+    };
+    const size_t at = size_t(y0) * stride + size_t(x0);
+    put(fb_.pixels() + at, c);
+    if (uint8_t* const cover = fb_.cover()) put(cover + at, Framebuffer::kCovered);
 }
 
 void HudSurface::line(int x0, int y0, int x1, int y1, uint8_t c) {
@@ -235,6 +244,7 @@ void HudSurface::darken(int x, int y, int w, int h, const std::array<uint8_t, 25
     const int xa = std::max(0, x0), xb = std::min(x1, fb_.width());
     const int ya = std::max(0, y0), yb = std::min(y1, fb_.height());
     if (xa >= xb) return;
+    fb_.touch(xa, ya, xb, yb);
     // (the table in a local: the bytes written could be anything as far as the compiler knows)
     const std::array<uint8_t, 256> t = table;
     for (int py = ya; py < yb; ++py) {
@@ -258,6 +268,7 @@ void HudSurface::darken_layer(uint8_t* row, uint8_t* cover, int n, const std::ar
 
 void HudSurface::darken_all(const std::array<uint8_t, 256>& table) {
     const std::array<uint8_t, 256> t = table;
+    fb_.touch(0, 0, fb_.width(), fb_.height());
     for (int y = 0; y < fb_.height(); ++y) {
         uint8_t* const row = &fb_.at(0, y);
         if (uint8_t* const cover = fb_.cover()) {

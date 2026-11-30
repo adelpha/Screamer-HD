@@ -2,9 +2,12 @@
 // and the scaling does what the SDL path does (the same picture), so the two can be compared.
 
 #include "video/gl_api.h"
+#include "core/profiler.h"
+#include "video/gl_prof.h"
 #include "video/gl_scene.h"
 #include "video/presenter.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -131,9 +134,11 @@ public:
     GlPresenter(SDL_Window* window, SDL_GLContext ctx) : window_(window), ctx_(ctx) {}
     ~GlPresenter() override {
         SDL_GL_MakeCurrent(window_, ctx_);
+        gl::gpu_prof_free();
         scene_.reset();
         if (index_tex_) glDeleteTextures(1, &index_tex_);
         if (cover_tex_) glDeleteTextures(1, &cover_tex_);
+        if (layer_pbo_) gl::DeleteBuffers(1, &layer_pbo_);
         if (palette_tex_) glDeleteTextures(1, &palette_tex_);
         if (backdrop_tex_) glDeleteTextures(1, &backdrop_tex_);
         rgba_.destroy();
@@ -216,7 +221,9 @@ public:
 
     void upload(const Framebuffer& fb, WorkerPool*) override {
         SDL_GL_MakeCurrent(window_, ctx_);
-        if (!index_tex_ || fb.width() != tex_w_ || fb.height() != tex_h_) {
+        const gl::GpuZone zone("upload and compose");
+        const bool resized = !index_tex_ || fb.width() != tex_w_ || fb.height() != tex_h_;
+        if (resized) {
             if (index_tex_) glDeleteTextures(1, &index_tex_);
             if (cover_tex_) glDeleteTextures(1, &cover_tex_);
             tex_w_ = fb.width();
@@ -225,13 +232,14 @@ public:
             cover_tex_ = make_r8(tex_w_, tex_h_);
         }
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glBindTexture(GL_TEXTURE_2D, index_tex_);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_w_, tex_h_, GL_RED, GL_UNSIGNED_BYTE, fb.pixels());
         const GLuint scene = scene_ ? scene_->texture() : 0;
         const bool layered = fb.layered() && scene;
         if (layered) {
-            glBindTexture(GL_TEXTURE_2D, cover_tex_);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_w_, tex_h_, GL_RED, GL_UNSIGNED_BYTE, fb.cover());
+            upload_layer(fb, resized);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, index_tex_);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_w_, tex_h_, GL_RED, GL_UNSIGNED_BYTE, fb.pixels());
+            layer_shown_.clear();
         }
         std::array<uint8_t, 256 * 4> colors;
         for (size_t i = 0; i < 256; ++i) {
@@ -287,6 +295,7 @@ public:
         last_dst_ = dst;
         last_brightness_ = backdrop_brightness;
         drawn_ = true;
+        const gl::GpuZone zone("scale to the window");
         draw_to(0, dst, backdrop_brightness);
     }
 
@@ -305,9 +314,77 @@ public:
         return read_target(rgba_.fbo, tex_w_, tex_h_);
     }
 
-    void present() override { SDL_GL_SwapWindow(window_); }
+    void present() override {
+        gl::gpu_frame_done();
+        SDL_GL_SwapWindow(window_);
+    }
 
 private:
+    // The layer over the scene: only where this one or the one before has something
+    // (Framebuffer::touched), and nothing while it is the same one.
+    void upload_layer(const Framebuffer& fb, bool all) {
+        const auto& touched = fb.touched();
+        if (all || layer_shown_.size() != touched.size()) layer_shown_.assign(touched.size(), 0xffffffffu);
+        else if (fb.layer_same) return;
+        // what there is to upload, then all of it through one pixel buffer: the driver need not
+        // copy each piece as it comes
+        struct Piece {
+            int x, y, w, h;
+        };
+        std::vector<Piece> pieces;
+        size_t bytes = 0;
+        const int zone = fb.zone_width();
+        constexpr size_t kRows = 16;
+        for (size_t y = 0; y < touched.size(); y += kRows) {
+            const size_t y1 = std::min(touched.size(), y + kRows);
+            uint32_t m = 0;
+            for (size_t k = y; k < y1; ++k) {
+                m |= touched[k] | layer_shown_[k];
+                layer_shown_[k] = touched[k];
+            }
+            for (int z = 0; m;) {
+                if (!(m & 1)) {
+                    m >>= 1;
+                    ++z;
+                    continue;
+                }
+                int e = z;
+                while (m & 1) {
+                    m >>= 1;
+                    ++e;
+                }
+                const int x0 = std::min(z * zone, tex_w_), x1 = std::min(e * zone, tex_w_);
+                if (x1 > x0) {
+                    pieces.push_back({x0, int(y), x1 - x0, int(y1 - y)});
+                    bytes += size_t(x1 - x0) * (y1 - y);
+                }
+                z = e;
+            }
+        }
+        if (!bytes) return;
+        prof::count("layer bytes", double(bytes * 2));
+        layer_copy_.resize(bytes * 2);
+        uint8_t* out = layer_copy_.data();
+        for (const uint8_t* from : {fb.pixels(), fb.cover()})
+            for (const Piece& p : pieces)
+                for (int y = p.y; y < p.y + p.h; ++y) {
+                    std::memcpy(out, from + size_t(y) * size_t(tex_w_) + size_t(p.x), size_t(p.w));
+                    out += p.w;
+                }
+        if (!layer_pbo_) gl::GenBuffers(1, &layer_pbo_);
+        gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, layer_pbo_);
+        gl::BufferData(GL_PIXEL_UNPACK_BUFFER, GLsizeiptr(layer_copy_.size()), layer_copy_.data(), GL_STREAM_DRAW);
+        size_t at = 0;
+        for (const GLuint tex : {index_tex_, cover_tex_}) {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            for (const Piece& p : pieces) {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, p.x, p.y, p.w, p.h, GL_RED, GL_UNSIGNED_BYTE, reinterpret_cast<const void*>(at));
+                at += size_t(p.w) * size_t(p.h);
+            }
+        }
+        gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    }
+
     static GLuint make_r8(int w, int h) {
         GLuint t = 0;
         glGenTextures(1, &t);
@@ -416,6 +493,9 @@ private:
     SDL_Window* window_;
     SDL_GLContext ctx_;
     std::unique_ptr<GlScene> scene_;
+    GLuint layer_pbo_ = 0;
+    std::vector<uint8_t> layer_copy_;
+    std::vector<uint32_t> layer_shown_;  // what the layer textures hold (Framebuffer::touched)
     GLuint compose_prog_ = 0, rgba_prog_ = 0, vao_ = 0;
     GLint cmp_dst_ = -1, cmp_src_ = -1, cmp_layered_ = -1, cmp_bright_ = -1, cmp_flip_ = -1;
     GLint rgba_dst_ = -1, rgba_src_ = -1, rgba_mul_ = -1;

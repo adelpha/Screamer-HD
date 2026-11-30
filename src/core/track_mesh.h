@@ -1,0 +1,60 @@
+#pragma once
+// (ours) The track's placements as one list of triangles for the hardware renderer, which keeps
+// it on the graphics card and does there what Renderer::draw_model_into and draw_polygon do on
+// the CPU: transforming, facing the eye, the edges moved out, the painted lines widened. Made
+// once (again when the track's edits change). What cannot be done that way stays with the
+// CPU: translucent and darkening faces (drawn far to near), animated parts, cars.
+
+#include "core/track.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace scr {
+
+struct TrackMesh {
+    // Per triangle, kTriTexels texels of four floats (p: from the part's origin, world axes; a, b,
+    // c: the corners, whole numbers as floats):
+    //   0  a.xyz, a.u        1  b.xyz, a.v        2  c.xyz, b.u
+    //   3  b.v, c.u, c.v, bits (kMode.. below)
+    //   4  the face's normal (world), the part's number
+    //   5  material, draw lists, the placement's animation word, frames
+    //   6  depth bias (Model::draw_class), the height of a flat ground piece (1e30: not one),
+    //      flat colour, the frame (material types 10 and 11) or -1
+    //   7  a painted line's fourth corner, 1 if there is one
+    // Texture coordinates in texels.
+    static constexpr int kTriTexels = 8;
+    // Per part, kPartTexels: its origin (world; whole numbers), then its rotation's columns.
+    static constexpr int kPartTexels = 4;
+    enum Bits : int {
+        kMode = 7,           // detail::FillMode
+        kClampUv = 8,
+        kSealBehind = 16,
+        kTexels = 32,
+        kSealShift = 6,      // three bits: Tri::sealed
+        kSealEdges = 512,    // Pose::seal_edges
+        kStrip = 1024,       // Face::strip
+        kFolded = 2048,      // facing by the triangle's own side
+        kPureDepth = 4096,   // Fill::cap_iz
+    };
+    std::vector<float> tris, parts;
+    struct Range {
+        uint32_t first = 0, count = 0;  // triangles
+    };
+    std::vector<Range> ranges;      // per placement
+    std::vector<uint8_t> left;      // per placement: something of it is left to the CPU
+    std::vector<uint32_t> left_list;  // those placements
+    uint64_t serial = 0;            // a new one each time
+    size_t tri_count() const { return tris.size() / (size_t(kTriTexels) * 4); }
+};
+
+// Whether the face is in the mesh (else the CPU draws it).
+bool mesh_face(const Model& m, const Part& part, const Face& f, const Material* mat);
+
+struct TrackMeshOptions {
+    bool pure_depth = false, seal_all = false, weld_joints = true, folded = true, face_lists = true, textures = true, clamp_edges = true;
+    bool operator==(const TrackMeshOptions&) const = default;
+};
+void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh);
+
+} // namespace scr
