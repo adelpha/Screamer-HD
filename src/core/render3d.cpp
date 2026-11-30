@@ -286,7 +286,7 @@ void Renderer::draw_placements() {
 }
 
 void Renderer::draw_model(const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
-    if (skip_) return;
+    if (skip_ || (pose.shadow_only && !(sink_ && sink_->takes_objects() && static_mesh_ && !lod_ && !trace_))) return;
     model_jobs_.push_back({&model, pose, part_mask});
 }
 
@@ -560,7 +560,9 @@ std::array<float, 3> Renderer::ground_under(const Pose& pose, const Mat3& rot) c
 bool Renderer::add_object(ModelJob& job) {
     const Model& model = *job.model;
     const Pose& pose = job.pose;
-    if (!static_mesh_ || lod_ || trace_ || job.part_mask || pose.billboard || pose.bias_test_only || pose.seal_edges || pose.shifts || (model.car && !car_depth_)) return false;
+    if (!static_mesh_ || lod_ || trace_ || job.part_mask || pose.billboard || pose.bias_test_only || pose.seal_edges || pose.shifts) return false;
+    // (a car in the original's order is drawn on the CPU's triangles: here only for its shadow and its reflection)
+    const bool drawn = !(model.car && !car_depth_) && !pose.shadow_only;
     const std::array<bool, 4> options{folded_faces_, face_lists_, textures_, clamp_edges_};
     if (object_meshes_of_ != track_ || object_options_ != options || object_meshes_.size() > 64) {
         object_meshes_.clear();
@@ -577,7 +579,7 @@ bool Renderer::add_object(ModelJob& job) {
         o.clamp_edges = clamp_edges_;
         build_object_mesh(model, track_->materials ? &*track_->materials : nullptr, car_depth_ && linings_of_ == track_ ? &linings_ : nullptr, o, *mesh);
     }
-    job.object = true;
+    job.object = drawn;
     if (!mesh->tris.empty()) {
         const Mat3 rot = pose_rotation(pose);
         SceneObject ob;
@@ -585,10 +587,15 @@ bool Renderer::add_object(ModelJob& job) {
         ob.first_part = uint32_t(object_parts_.size() / (size_t(SceneFrame::kObjectTexels) * 4));
         ob.car = model.car;
         ob.own = pose.paint;
+        ob.shadow_only = pose.shadow_only;
+        ob.sheltered = pose.reflection != 0;
+        ob.at = {pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z};
+        ob.radius = model.radius;
+        ob.in_view = drawn;
         if (model.radius >= 0) {
             float cx, cy, cz;
             apply(view_, pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z, cx, cy, cz);
-            ob.in_view = sphere_visible(cx, cy, cz, model.radius);
+            ob.in_view = drawn && sphere_visible(cx, cy, cz, model.radius);
         }
         const std::array<float, 3> ground = model.car ? ground_under(pose, rot) : std::array<float, 3>{};
         for (size_t pi = 0; pi < model.parts.size(); ++pi) {
@@ -606,7 +613,7 @@ bool Renderer::add_object(ModelJob& job) {
         objects_.push_back(ob);
         ++geo_.stats.objects;
     }
-    return !mesh->left;
+    return pose.shadow_only || (drawn && !mesh->left);
 }
 
 void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {

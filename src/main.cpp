@@ -240,6 +240,8 @@ void print_usage() {
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
         "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
         "  --depth original|pure  pure: depth alone decides what covers what on the track\n"
+        "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun, or the\n"
+        "                       original's dark patch under each car (default)\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
@@ -438,6 +440,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         }
         else if (a == "--depth") o.pure_depth = std::string(next("--depth")) == "pure";
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
+        else if (a == "--shadows") o.quality.shadows = std::string(next("--shadows")) == "soft";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
         else if (a == "--textures") {
             const std::string v = next("--textures");
@@ -585,6 +588,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.textures = o.textures;
     v.reflections = o.reflections;
     v.specular = o.quality.specular;
+    v.shadows = o.quality.shadows;
     v.pure_depth = o.pure_depth;
     return v;
 }
@@ -618,6 +622,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--textures")) o.textures = v.textures;
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
     if (take("--specular")) o.quality.specular = v.specular;
+    if (take("--shadows")) o.quality.shadows = v.shadows;
     if (take("--depth")) o.pure_depth = v.pure_depth;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
@@ -1271,8 +1276,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
     };
-    std::map<std::string, Sun> suns{{"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
-                                    {"MAP3", {0.45f, 0.75f, 0.48f, 0.35f}}, {"MAP4", {0.3f, 0.85f, 0.3f, 0.25f}}};
+    std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
+                                    {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
+                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f}},
+                                    {"MAP4", {0.358565f, 0.883363f, -0.301828f, 0.25f}},
+                                    {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f}},
+                                    {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f}}};
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
@@ -2544,6 +2553,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (not in track edit mode: picking and its markers need the software renderer's depths)
                 scr::SceneSink* const hw_sink = opt.hardware && !(freecam && (editing || wire)) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
+                // (soft shadows take the place of the original's)
+                const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
+                if (hw_sink) {
+                    const Sun& s = suns[opt.track];
+                    hw_sink->set_sun(s.x, s.y, s.z, s.strength);
+                }
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
                 // between game steps the layer over the scene stays as it is (the HUD shows the race,
                 // which only moves with the steps)
@@ -2686,7 +2701,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     player->race.player.part_poses(player->model, player->model_parts, player->part_poses, step && !freecam, body_lean());
                     pose.parts = &player->part_poses;
                     if ((player->camera.car_visible || freecam) && !opt.attract) {
-                        if (shadow) renderer3d.draw_model(*shadow, sh);
+                        if (shadow && !soft_shadows) renderer3d.draw_model(*shadow, sh);
+                        renderer3d.draw_model(player->model, pose);
+                    } else if (soft_shadows && !opt.attract) {
+                        // (from the driver's seat: the car's shadow only)
+                        pose.shadow_only = true;
                         renderer3d.draw_model(player->model, pose);
                     }
                     // ghost_sync_render_object: where the ghost was at this lap time
@@ -2747,7 +2766,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         osh.az = player->cpu_shadow[i][1];
                         osh.env = nullptr;
                         osh.depth_bias = kShadowBias;
-                        if (shadow) renderer3d.draw_model(*shadow, osh);
+                        if (shadow && !soft_shadows) renderer3d.draw_model(*shadow, osh);
                         // opponent_sync_render_object's part table: the body sections lean
                         // (pitch_ofs, roll_ofs), every wheel rolls by speed / 15 a frame
                         // (all at once: the renderer keeps pointers to the poses until the
@@ -2780,7 +2799,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     }
                 }
                 for (const auto& c : cars) {
-                    if (shadow) renderer3d.draw_model(*shadow, c.pose);
+                    if (shadow && !soft_shadows) renderer3d.draw_model(*shadow, c.pose);
                     scr::Pose pose = c.pose;
                     if (!c.parts.empty()) pose.parts = &c.parts;
                     renderer3d.draw_model(c.model, pose);
@@ -2790,10 +2809,6 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 renderer3d.finish();
                 renderer3d.set_sink(nullptr);
                 mark(scr::prof::Fill);
-                if (hw_sink) {
-                    const Sun& s = suns[opt.track];
-                    hw_sink->set_sun(s.x, s.y, s.z, s.strength);
-                }
                 if (hw_sink && opt.reflections > 0) {
                     // the reflections' cube around the player's car (ours): every face every picture, the
                     // track only, to a shorter distance (twice the size and distance with HIGH)
@@ -3194,6 +3209,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.textures = mv.textures;
                         now.reflections = mv.reflections;
                         now.specular = mv.specular;
+                        now.shadows = mv.shadows;
                         now.pure_depth = mv.pure_depth;
                         const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                         now.widescreen = mv.widescreen;

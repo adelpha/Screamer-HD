@@ -110,6 +110,7 @@ struct VideoSettings {
     int reflections = 2;         // the cars' reflections (hardware renderer): off, low, high
     bool specular = true;        // the sun's highlights on them
     bool pure_depth = false;     // depth alone decides what covers what on the tracks
+    bool shadows = false;        // soft shadows from the sun (hardware renderer); off: the original's
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's
@@ -242,7 +243,7 @@ public:
     static constexpr int kVideoPage = 8;
     enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,
                            kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
-                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine };
+                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine };
     VideoSettings video() const;
     void set_video(const VideoSettings& v);
     // Set when Esc leaves the VIDEO page (main applies every change at once and clears it).

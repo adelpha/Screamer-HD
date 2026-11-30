@@ -127,6 +127,8 @@ struct Pose {
     bool dynamic = false;
     // Vertices drawn a little away from the model's (Track::welds), or null.
     const std::vector<VertexShift>* shifts = nullptr;
+    // (the hardware renderer's soft shadows) not drawn, only its shadow is.
+    bool shadow_only = false;
 };
 
 // The flat ground pieces of the scenery are tested and written as if this much further away,
@@ -185,6 +187,10 @@ struct SceneObject {
     bool car = false;     // a car by plain depth (Renderer::set_car_depth)
     bool in_view = true;
     bool own = false;     // the player's car (it is not in its own reflections)
+    bool shadow_only = false;
+    bool sheltered = false;  // in a tunnel or the like (Pose::reflection)
+    std::array<float, 3> at{};  // where it is, from the camera (world axes)
+    float radius = -1;          // of all of it round there; < 0: not known
 };
 struct SceneFrame {
     const Track* track;
@@ -209,7 +215,7 @@ struct SceneFrame {
     // texels of four floats:
     //   0..2  its rotation's columns (world), its origin's x, y, z from the camera
     //   3  depth bias, the animation word, Pose::reflection, flags (1 tinted paint)
-    //   4  Fill::ground, the glass's scroll in u      5  in v, the linings' bias
+    //   4  Fill::ground, the glass's scroll in u      5  in v, the linings' bias, (the sink's) its shadow
     static constexpr int kObjectTexels = 6;
     const std::vector<SceneObject>* objects = nullptr;
     const std::vector<float>* object_parts = nullptr;
@@ -223,6 +229,8 @@ public:
     virtual bool takes_mesh() const { return false; }
     // Moving objects come as meshes (SceneFrame::objects) instead of triangles.
     virtual bool takes_objects() const { return false; }
+    // Their shadows too (Quality::shadows).
+    virtual bool casts_shadows() const { return false; }
     // All six faces of the reflections' cube (cube_face_camera) at once, from the mesh, with the moving
     // objects of the last picture where they were. False: not
     // possible here (then set_cube_face and draw_scene, one by one).
