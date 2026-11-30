@@ -200,6 +200,9 @@ public:
     virtual void draw_scene(const SceneFrame& frame) = 0;
     // The track's placements come as a TrackMesh (SceneFrame::mesh) instead of triangles.
     virtual bool takes_mesh() const { return false; }
+    // All six faces of the reflections' cube (cube_face_camera) at once, from the mesh. False: not
+    // possible here (then set_cube_face and draw_scene, one by one).
+    virtual bool draw_cube(const SceneFrame&, const Camera*) { return false; }
     // What the track needs drawn made ready (while it loads, not at its first frame).
     virtual void prepare(const Track&) {}
     // (ours) The next frames go into a face (0..5) of the reflections' cube (cube_face_camera),
@@ -310,6 +313,8 @@ public:
     // The same with a sink that takes the track's mesh, without what is not in it (the reflections).
     // False: no mesh, nothing drawn.
     bool draw_mesh(const Track& track, const Camera& cam, Framebuffer& fb);
+    // The reflections' cube round a point, the track to far_depth. False: not possible here.
+    bool draw_cube(const Track& track, float x, float y, float z, float far_depth, Framebuffer& fb);
     RenderStats draw_track(const Track& track, const Camera& cam, Framebuffer& fb, uint8_t sky = 0);
 
     // Lower-level use: begin a frame, draw the track and extra objects (cars), then finish,

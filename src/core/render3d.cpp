@@ -244,6 +244,29 @@ bool Renderer::draw_mesh(const Track& track, const Camera& cam, Framebuffer& fb)
     return true;
 }
 
+bool Renderer::draw_cube(const Track& track, float x, float y, float z, float far_depth, Framebuffer& fb) {
+    std::array<Camera, 6> cams;
+    for (int i = 0; i < 6; ++i) cams[size_t(i)] = cube_face_camera(x, y, z, i, far_depth);
+    begin(track, cams[0], fb, 0, true);
+    find_mesh();
+    if (!use_mesh_) return false;
+    // (every way: whatever is near enough)
+    mesh_ranges_.clear();
+    const auto& all = track.placements;
+    for (size_t i = 0; i < all.size() && i < mesh_->ranges.size(); ++i) {
+        const TrackMesh::Range& r = mesh_->ranges[i];
+        if (!r.count) continue;
+        const int instead = pure_depth_ && i < track.depth_object.size() ? track.depth_object[i] : -1;
+        const Model& m = instead >= 0 ? track.depth_objects[size_t(instead)] : track.objects[size_t(all[i].object)];
+        const float reach = far_depth * 1.7320508f + std::max(0.0f, m.radius);
+        const float dx = float(all[i].x) - x, dy = float(all[i].y) - y, dz = float(all[i].z) - z;
+        if (m.radius >= 0 && dx * dx + dy * dy + dz * dz > reach * reach) continue;
+        if (!mesh_ranges_.empty() && int(r.first) - (mesh_ranges_.back()[0] + mesh_ranges_.back()[1]) <= 512) mesh_ranges_.back()[1] = int(r.first + r.count) - mesh_ranges_.back()[0];
+        else mesh_ranges_.push_back({int(r.first), int(r.count)});
+    }
+    return sink_->draw_cube(scene_frame(), cams.data());
+}
+
 RenderStats Renderer::draw_track(const Track& track, const Camera& cam, Framebuffer& fb, uint8_t sky) {
     begin(track, cam, fb, sky, true);
     draw_placements();

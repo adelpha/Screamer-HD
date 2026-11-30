@@ -72,6 +72,7 @@ struct Options {
     bool realtime = false;          // --realtime: a headless run paced by the clock, as a window is (catching up, drawing between steps)
     bool hidden = false;            // --hidden: as --headless, but the real video driver and renderer on a window that is never shown
     std::string upload;             // --upload: how the picture gets to the renderer (index | rgba; empty: index when the renderer can)
+    bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
     std::string profile;            // --profile PREFIX: the whole profile to PREFIX.txt, .csv and .json at the end
@@ -371,6 +372,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--realtime") o.realtime = true;
         else if (a == "--upload") o.upload = next("--upload");
         else if (a == "--perf") o.perf = true;
+        else if (a == "--cube-at-once") o.cube_at_once = std::string(next("--cube-at-once")) != "off";
         else if (a == "--static-mesh") o.static_mesh = std::string(next("--static-mesh")) != "off";
         else if (a == "--profile") o.profile = next("--profile");
         else if (a == "--profile-skip") o.profile_skip = std::atoi(std::string(next("--profile-skip")).c_str());
@@ -2755,6 +2757,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     const float cy = player ? float(draw_player.pos_y) + 250.0f : view_cam.y;
                     const float cz = player ? float(draw_player.pos_z) : view_cam.z;
                     constexpr int faces = 6;  // (all of them every picture: cheap enough, and no lag)
+                    // (all six in one go from the track's mesh, where that is possible)
+                    cube_renderer.set_sink(hw_sink);
+                    cube_renderer.share_mesh(renderer3d);
+                    cube_renderer.set_anim_counter(clock.anim_counter());
+                    const bool at_once = opt.cube_at_once && cube_renderer.draw_cube(*track, cx, cy, cz, 30000.0f * float(opt.reflections), cube_fb);
+                    cube_renderer.set_sink(nullptr);
+                    if (!at_once)
                     for (int k = 0; k < faces; ++k) {
                         const int face = next_face++ % 6;
                         const scr::Camera cc = scr::cube_face_camera(cx, cy, cz, face, 30000.0f * float(opt.reflections));

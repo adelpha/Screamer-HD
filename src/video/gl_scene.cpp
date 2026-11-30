@@ -79,8 +79,10 @@ flat out vec2 v_layer;
 flat out vec4 v_box;
 flat out vec3 v_izs;
 flat out int v_plain;
+flat out int v_face;
 out vec2 v_uv;
 void main() {
+    v_face = 0;
     v_plain = 0;
     v_uv = vec2(0.0);
     gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
@@ -102,7 +104,9 @@ void main() {
 // the graphics card to clip (v_plain 1: nothing moved out, perspective from its own w).
 constexpr const char* kTrackVs = R"(#version 330 core
 uniform samplerBuffer u_tris, u_parts, u_mats;
-uniform mat3 u_view;       // world -> camera
+uniform mat3 u_view6[6];   // world -> camera (per face of the cube, else the first)
+#define u_view u_view6[FACE]
+flat out int v_face;
 uniform vec3 u_cam;
 uniform vec4 u_lens;       // cx, cy, fx, fy
 uniform float u_slack;     // pixels the road's edges are moved out
@@ -137,6 +141,10 @@ int list_of(vec3 e) {
 }
 
 void main() {
+    v_face = FACE;
+#ifdef LAYERED
+    gl_Layer = FACE;
+#endif
     int t = gl_VertexID / 3 * 8, k = gl_VertexID % 3;
     vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
     vec4 t4 = texelFetch(u_tris, t + 4), t5 = texelFetch(u_tris, t + 5), t6 = texelFetch(u_tris, t + 6), t7 = texelFetch(u_tris, t + 7);
@@ -265,9 +273,14 @@ uniform int u_has_pano;
 uniform int u_sky;          // palette index without a panorama
 uniform int u_fill;         // above and below the panorama
 uniform int u_wide;
-uniform vec4 u_a;           // x_offset, mid, cx, cy
-uniform vec4 u_b;           // across, down, scale, top
-uniform vec2 u_rot;         // sin, cos of the roll (0, 1: level)
+// (per face of the cube drawn in one go, else the first)
+uniform vec4 u_a6[6];       // x_offset, mid, cx, cy
+uniform vec4 u_b6[6];       // across, down, scale, top
+uniform vec2 u_rot6[6];     // sin, cos of the roll (0, 1: level)
+flat in int v_face;
+#define u_a u_a6[v_face]
+#define u_b u_b6[v_face]
+#define u_rot u_rot6[v_face]
 // where the pixel falls on the panorama, in its texels; false above or below it
 bool sky_pos(vec2 frag, out vec2 p) {
     float x = floor(frag.x), y = floor(frag.y);
@@ -505,7 +518,12 @@ void main() {
 // The sky: the background panorama (or the sky colour) under everything, as
 // Renderer::draw_background_rows works it out for each pixel.
 constexpr const char* kSkyVs = R"(#version 330 core
+flat out int v_face;
 void main() {
+    v_face = FACE;
+#ifdef LAYERED
+    gl_Layer = FACE;
+#endif
     vec2 p = vec2(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID >> 1) * 4 - 1));
     gl_Position = vec4(p, 0.0, 1.0);
 }
@@ -610,7 +628,33 @@ struct GlScene::Impl {
     // The track mesh (core/track_mesh.h): its program, and what it holds in buffer textures
     GLuint track_prog = 0;
     SceneLoc track_loc;
-    GLint t_view = -1, t_cam = -1, t_lens = -1, t_slack = -1, t_anim = -1;
+    struct MeshLoc {
+        GLint view = -1, cam = -1, lens = -1, slack = -1, anim = -1;
+        void find(GLuint p) {
+            view = gl::GetUniformLocation(p, "u_view6");
+            cam = gl::GetUniformLocation(p, "u_cam");
+            lens = gl::GetUniformLocation(p, "u_lens");
+            slack = gl::GetUniformLocation(p, "u_slack");
+            anim = gl::GetUniformLocation(p, "u_anim");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_tris"), kMeshUnit);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_parts"), kMeshUnit + 1);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_mats"), kMeshUnit + 2);
+        }
+    };
+    MeshLoc track_mesh_loc;
+    // The cube's faces in one go (draw_cube): the sky and the mesh with the vertex shader choosing
+    // the layer, where the driver can do that
+    GLuint layer_track_prog = 0, layer_sky_prog = 0;
+    SceneLoc layer_loc;
+    MeshLoc layer_mesh_loc;
+    GLuint cube_all_fbo = 0, cube_all_depth = 0;
+    // A vertex shader for one face or for a layer per instance.
+    static std::string vertex_source(const char* src, bool layered) {
+        std::string s(src);
+        const size_t nl = s.find('\n') + 1;
+        return s.substr(0, nl) + (layered ? "#extension GL_ARB_shader_viewport_layer_array : require\n#define LAYERED\n#define FACE gl_InstanceID\n" : "#define FACE 0\n") +
+               s.substr(nl);
+    }
     GLuint mesh_buf[3]{}, mesh_tex[3]{};  // triangles, parts, materials
     uint64_t mesh_serial = 0;
     bool mesh_mats = false;  // the materials' are there (ensure_textures makes them anew)
@@ -627,14 +671,14 @@ struct GlScene::Impl {
             sky = gl::GetUniformLocation(p, "u_sky");
             fill = gl::GetUniformLocation(p, "u_fill");
             wide = gl::GetUniformLocation(p, "u_wide");
-            a = gl::GetUniformLocation(p, "u_a");
-            b = gl::GetUniformLocation(p, "u_b");
-            rot = gl::GetUniformLocation(p, "u_rot");
+            a = gl::GetUniformLocation(p, "u_a6");
+            b = gl::GetUniformLocation(p, "u_b6");
+            rot = gl::GetUniformLocation(p, "u_rot6");
             has_rgb = gl::GetUniformLocation(p, "u_has_rgb");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
-    SkyLoc sky_loc, scene_sky_loc, track_sky_loc;
+    SkyLoc sky_loc, scene_sky_loc, track_sky_loc, layer_track_sky_loc, layer_sky_loc;
     // the picture (multisampled: drawn in ms_fbo, then resolved into fbo's colour texture)
     GLuint fbo = 0, color = 0, depth = 0;
     GLuint ms_fbo = 0, ms_color = 0, ms_depth = 0;
@@ -712,6 +756,8 @@ struct GlScene::Impl {
         if (scene_prog) gl::DeleteProgram(scene_prog);
         if (sky_prog) gl::DeleteProgram(sky_prog);
         if (track_prog) gl::DeleteProgram(track_prog);
+        if (layer_track_prog) gl::DeleteProgram(layer_track_prog);
+        if (layer_sky_prog) gl::DeleteProgram(layer_sky_prog);
         if (mesh_buf[0]) gl::DeleteBuffers(3, mesh_buf);
         if (mesh_tex[0]) glDeleteTextures(3, mesh_tex);
     }
@@ -876,6 +922,9 @@ struct GlScene::Impl {
         if (cube_fbo[0]) gl::DeleteFramebuffers(6, cube_fbo);
         if (cube_tex) glDeleteTextures(1, &cube_tex);
         if (cube_depth) gl::DeleteRenderbuffers(1, &cube_depth);
+        if (cube_all_fbo) gl::DeleteFramebuffers(1, &cube_all_fbo);
+        if (cube_all_depth) glDeleteTextures(1, &cube_all_depth);
+        cube_all_fbo = cube_all_depth = 0;
         cube_tex = cube_depth = 0;
         for (GLuint& b : cube_fbo) b = 0;
         cube_w = cube_h = 0;
@@ -1527,9 +1576,9 @@ struct GlScene::Impl {
     int pano_filter = -1;  // what the full-colour panorama's filter is set to
 
     // The sky's uniforms (for the program in use, by its locations).
-    void sky_uniforms(const SceneFrame& f, const SkyLoc& s_) {
+    void sky_uniforms(const SceneFrame& f, const SkyLoc& s_) { sky_uniforms(f, s_, f.cam, 1); }
+    void sky_uniforms(const SceneFrame& f, const SkyLoc& s_, const Camera* cams, int count) {
         const GLint s_sky = s_.sky, s_has_pano = s_.has_pano, s_fill = s_.fill, s_wide = s_.wide, s_a = s_.a, s_b = s_.b, s_rot = s_.rot;
-        const Camera& cam = *f.cam;
         gl::Uniform1i(s_sky, f.sky);
         const PcxImage* bck = f.track->background ? &*f.track->background : nullptr;
         gl::Uniform1i(s_has_pano, pano_tex ? 1 : 0);
@@ -1546,6 +1595,9 @@ struct GlScene::Impl {
             gl::ActiveTexture(GL_TEXTURE0);
         }
         if (pano_tex && bck) {
+            float a6[6 * 4], b6[6 * 4], rot6[6 * 2];
+            for (int i = 0; i < count; ++i) {
+            const Camera& cam = cams[i];
             const float scale = float(f.height) / 200.0f;
             const float horizon = (cam.center_y + cam.focal * std::sin(cam.pitch * kAngle)) * scale;
             const float top = horizon - 234.0f * scale;
@@ -1566,12 +1618,41 @@ struct GlScene::Impl {
             const float across = f.wide ? 1.0f / f.unit_x : 320.0f / float(f.width);
             const float down = f.wide ? 1.0f / scale : across;
             const float mid = f.wide ? 160.0f - cx * across : 0.0f;
+            const float a[4] = {x_offset, mid, cx, cy}, b[4] = {across, down, scale, top};
+            std::memcpy(a6 + i * 4, a, sizeof a);
+            std::memcpy(b6 + i * 4, b, sizeof b);
+            rot6[i * 2] = s2;
+            rot6[i * 2 + 1] = c2;
+            }
             gl::Uniform1i(s_fill, bck->pixels[size_t(bck->height - 1) * size_t(bck->width)]);
             gl::Uniform1i(s_wide, f.wide ? 1 : 0);
-            gl::Uniform4f(s_a, x_offset, mid, cx, cy);
-            gl::Uniform4f(s_b, across, down, scale, top);
-            gl::Uniform2f(s_rot, s2, c2);
+            gl::Uniform4fv(s_a, count, a6);
+            gl::Uniform4fv(s_b, count, b6);
+            gl::Uniform2fv(s_rot, count, rot6);
         }
+    }
+
+    // What both scene programs sample, and the mesh's buffers.
+    void bind_scene_textures() {
+        gl::ActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, pano_tex);
+        gl::ActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, pano_rgb_tex);
+        gl::ActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, palette_tex);
+        gl::ActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, shade_tex);
+        for (int g = 0; g < kMaxGroups; ++g) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kFirstGroupUnit + g));
+            glBindTexture(GL_TEXTURE_2D_ARRAY, size_t(g) < groups.size() ? groups[size_t(g)].tex : 0);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        if (mesh_ok && mesh_tex[0])
+            for (int i = 0; i < 3; ++i) {
+                gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+                glBindTexture(GL_TEXTURE_BUFFER, mesh_tex[i]);
+            }
+        gl::ActiveTexture(GL_TEXTURE0);
     }
 
     void draw_sky(const SceneFrame& f) {
@@ -1690,8 +1771,8 @@ bool GlScene::init() {
     Impl& d = *d_;
     const std::string version = "#version 330 core\n";
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
-    d.sky_prog = gl::make_program("sky", kSkyVs, (version + kSkyFunc + kSkyFs).c_str());
-    d.backdrop_prog = gl::make_program("backdrop", kSkyVs, kBackdropFs);
+    d.sky_prog = gl::make_program("sky", Impl::vertex_source(kSkyVs, false).c_str(), (version + kSkyFunc + kSkyFs).c_str());
+    d.backdrop_prog = gl::make_program("backdrop", Impl::vertex_source(kSkyVs, false).c_str(), kBackdropFs);
     if (d.backdrop_prog) {
         gl::UseProgram(d.backdrop_prog);
         gl::Uniform1i(gl::GetUniformLocation(d.backdrop_prog, "u_backdrop"), 0);
@@ -1706,20 +1787,33 @@ bool GlScene::init() {
         GLint texels = 0, units = 0;
         glGetIntegerv(0x8C2B /* GL_MAX_TEXTURE_BUFFER_SIZE */, &texels);
         glGetIntegerv(0x8B4D /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS */, &units);
-        if (texels >= 4 << 20 && units >= kMeshUnit + 3) d.track_prog = gl::make_program("track", kTrackVs, (version + kSkyFunc + kSceneFs).c_str());
+        if (texels >= 4 << 20 && units >= kMeshUnit + 3) d.track_prog = gl::make_program("track", Impl::vertex_source(kTrackVs, false).c_str(), (version + kSkyFunc + kSceneFs).c_str());
         if (d.track_prog) {
             gl::UseProgram(d.track_prog);
             d.track_loc.find(d.track_prog);
             d.track_sky_loc.find(d.track_prog);
-            d.t_view = gl::GetUniformLocation(d.track_prog, "u_view");
-            d.t_cam = gl::GetUniformLocation(d.track_prog, "u_cam");
-            d.t_lens = gl::GetUniformLocation(d.track_prog, "u_lens");
-            d.t_slack = gl::GetUniformLocation(d.track_prog, "u_slack");
-            d.t_anim = gl::GetUniformLocation(d.track_prog, "u_anim");
-            gl::Uniform1i(gl::GetUniformLocation(d.track_prog, "u_tris"), kMeshUnit);
-            gl::Uniform1i(gl::GetUniformLocation(d.track_prog, "u_parts"), kMeshUnit + 1);
-            gl::Uniform1i(gl::GetUniformLocation(d.track_prog, "u_mats"), kMeshUnit + 2);
+            d.track_mesh_loc.find(d.track_prog);
             d.mesh_ok = true;
+            bool layers = false;
+            GLint n = 0;
+            glGetIntegerv(0x821D /* GL_NUM_EXTENSIONS */, &n);
+            for (GLint i = 0; i < n; ++i)
+                if (const auto* e = reinterpret_cast<const char*>(gl::GetStringi(GL_EXTENSIONS, GLuint(i))))
+                    layers = layers || std::strcmp(e, "GL_ARB_shader_viewport_layer_array") == 0;
+            if (layers) {
+                d.layer_track_prog = gl::make_program("track (layers)", Impl::vertex_source(kTrackVs, true).c_str(), (version + kSkyFunc + kSceneFs).c_str());
+                d.layer_sky_prog = gl::make_program("sky (layers)", Impl::vertex_source(kSkyVs, true).c_str(), (version + kSkyFunc + kSkyFs).c_str());
+                if (d.layer_track_prog && d.layer_sky_prog) {
+                    gl::UseProgram(d.layer_track_prog);
+                    d.layer_loc.find(d.layer_track_prog);
+                    d.layer_track_sky_loc.find(d.layer_track_prog);
+                    d.layer_mesh_loc.find(d.layer_track_prog);
+                    gl::UseProgram(d.layer_sky_prog);
+                    gl::Uniform1i(gl::GetUniformLocation(d.layer_sky_prog, "u_palette"), 0);
+                    gl::Uniform1i(gl::GetUniformLocation(d.layer_sky_prog, "u_pano"), 3);
+                    d.layer_sky_loc.find(d.layer_sky_prog);
+                }
+            }
         }
     }
     gl::UseProgram(d.sky_prog);
@@ -1813,6 +1907,98 @@ void GlScene::set_quality(const Quality& q) { d_->quality = q; }
 GLuint GlScene::texture() const { return d_->drawn ? d_->color : 0; }
 int GlScene::width() const { return d_->w; }
 int GlScene::height() const { return d_->h; }
+
+bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
+    Impl& d = *d_;
+    if (!d.layer_track_prog || !d.layer_sky_prog || !f.mesh || !f.mesh_ranges || !f.track || f.width <= 0 || f.height <= 0) return false;
+    const prof::Zone zone("cube: GL");
+    const gl::GpuZone gpu_zone("cube");
+    if (!d.ensure_cube(f.width, f.height)) return false;
+    if (!d.cube_all_fbo) {
+        glGenTextures(1, &d.cube_all_depth);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_all_depth);
+        gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, f.width, f.height, 6, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gl::GenFramebuffers(1, &d.cube_all_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, d.cube_all_fbo);
+        gl::FramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, d.cube_tex, 0);
+        gl::FramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, d.cube_all_depth, 0);
+        if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+            gl::DeleteProgram(d.layer_track_prog);
+            d.layer_track_prog = 0;
+            return false;
+        }
+    }
+    d.ensure_textures(*f.track);
+    d.ensure_panorama(*f.track);
+    d.set_sampling(f.mipmaps);
+    d.studio_made = false;
+    d.ensure_mesh(*f.mesh);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, d.cube_all_fbo);
+    glViewport(0, 0, f.width, f.height);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glClearDepth(0.0);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    d.bind_scene_textures();
+    gl::BindVertexArray(d.sky_vao);
+    gl::UseProgram(d.layer_sky_prog);
+    d.sky_uniforms(f, d.layer_sky_loc, cams, 6);
+    gl::DrawArraysInstanced(GL_TRIANGLES, 0, 3, 6);
+
+    const Impl::SceneLoc& l = d.layer_loc;
+    const bool linear = d.quality.filter > 0;
+    gl::UseProgram(d.layer_track_prog);
+    gl::Uniform2f(l.u_size, float(f.width), float(f.height));
+    gl::Uniform4f(l.u_fade, f.fade ? 1.0f : 0.0f, f.fade_iz, f.fade_start, f.fade_range);
+    gl::Uniform1i(l.u_true_depth, 0);
+    gl::Uniform1f(l.u_grad_scale, linear ? 1.0f : std::exp2(std::log2(std::max(0.01f, f.mip_sharpness)) - 0.5f));
+    gl::Uniform1i(l.u_linear, linear ? 1 : 0);
+    gl::Uniform1i(l.u_fog, d.quality.fog ? 1 : 0);
+    gl::Uniform1i(l.u_a2c, 0);
+    gl::Uniform1i(l.u_refl, 0);
+    d.sky_uniforms(f, d.layer_track_sky_loc, cams, 6);
+    float views[6 * 9];
+    for (int i = 0; i < 6; ++i) {
+        const Mat3 v = view_matrix(cams[i]);
+        std::memcpy(views + i * 9, &v.m[0][0], sizeof(float) * 9);
+    }
+    const float scale = float(f.height) / 200.0f;
+    gl::UniformMatrix3fv(d.layer_mesh_loc.view, 6, GL_TRUE, views);
+    gl::Uniform3f(d.layer_mesh_loc.cam, cams[0].x, cams[0].y, cams[0].z);
+    gl::Uniform4f(d.layer_mesh_loc.lens, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+    gl::Uniform1f(d.layer_mesh_loc.slack, kMeshSlack * scale);
+    gl::Uniform1i(d.layer_mesh_loc.anim, f.anim_counter);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GEQUAL);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_SRC1_COLOR);
+    size_t tris = 0;
+    for (const auto& r : *f.mesh_ranges) {
+        gl::DrawArraysInstanced(GL_TRIANGLES, r[0] * 3, r[1] * 3, 6);
+        tris += size_t(r[1]);
+    }
+    prof::count("cube mesh triangles", double(tris * 6));
+    prof::count("draw calls", double(f.mesh_ranges->size() + 1));
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    gl::BindVertexArray(0);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    for (bool& b : d.cube_drawn) b = true;
+    {
+        const gl::GpuZone z("cube mipmaps");
+        glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
+        gl::GenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    }
+    return true;
+}
 
 void GlScene::draw_scene(const SceneFrame& f) {
     Impl& d = *d_;
@@ -1927,19 +2113,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
         gl::ActiveTexture(GL_TEXTURE0);
     }
-    gl::ActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_2D, d.pano_tex);
-    gl::ActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, d.pano_rgb_tex);
-    gl::ActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, d.palette_tex);
-    gl::ActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, d.shade_tex);
-    for (int g = 0; g < kMaxGroups; ++g) {
-        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kFirstGroupUnit + g));
-        glBindTexture(GL_TEXTURE_2D_ARRAY, size_t(g) < d.groups.size() ? d.groups[size_t(g)].tex : 0);
-    }
-    gl::ActiveTexture(GL_TEXTURE0);
+    d.bind_scene_textures();
     const bool mesh = f.mesh && d.mesh_ok && f.mesh_ranges && !f.mesh_ranges->empty();
     if (mesh) {
         const prof::Zone z("mesh");
@@ -1953,11 +2127,11 @@ void GlScene::draw_scene(const SceneFrame& f) {
         const Camera& cam = *f.cam;
         const float scale = float(f.height) / 200.0f;
         const Mat3 view = view_matrix(cam);
-        gl::UniformMatrix3fv(d.t_view, 1, GL_TRUE, &view.m[0][0]);
-        gl::Uniform3f(d.t_cam, cam.x, cam.y, cam.z);
-        gl::Uniform4f(d.t_lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
-        gl::Uniform1f(d.t_slack, kMeshSlack * scale);
-        gl::Uniform1i(d.t_anim, f.anim_counter);
+        gl::UniformMatrix3fv(d.track_mesh_loc.view, 1, GL_TRUE, &view.m[0][0]);
+        gl::Uniform3f(d.track_mesh_loc.cam, cam.x, cam.y, cam.z);
+        gl::Uniform4f(d.track_mesh_loc.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+        gl::Uniform1f(d.track_mesh_loc.slack, kMeshSlack * scale);
+        gl::Uniform1i(d.track_mesh_loc.anim, f.anim_counter);
         d.mesh_first.clear();
         d.mesh_count.clear();
         size_t tris = 0;
