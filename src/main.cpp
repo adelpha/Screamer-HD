@@ -2196,8 +2196,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 scr::HudSurface hsurf(frozen);
                 hsurf.darken_all(track->darken075);
             }
+            if (step && player && hud && prompt < 0 && !paused && frame == 150 && opt.hold == "prompt") start_prompt();  // (headless checks)
             if (prompt >= 0) {
                 fb = frozen;
+                fb.layer_same = false;  // (the frozen picture may be one that was: this is not what is shown)
                 const bool* keys = SDL_GetKeyboardState(nullptr);
                 const auto pn = input.pad_nav();  // (B answers as Esc, an event)
                 const bool now[4] = {keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_LEFT] || pn.up || pn.left,
@@ -2232,6 +2234,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
             } else if (paused) {
                 fb = frozen;
+                fb.layer_same = false;  // (the frozen picture may be one that was: this is not what is shown)
                 // --hold pause: headless looks at the panel (pausevol: the volume bar, after
                 // pressing previous, volume -, mode, volume - and eject)
                 const bool scripted = opt.hold.find("pause") != std::string::npos;
