@@ -2692,7 +2692,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         ap.z = float(tween_int(q.z, an.z, alpha));
                         an_yaw = tween_angle(q.yaw, an.yaw, alpha, kTwoPiF);
                     }
-                    ap.ay = float(int(an_yaw * kAnimToUnits) & 0x7ff);
+                    // (interactive runs: as they are, not in 2048ths of a turn, as the cars)
+                    ap.ay = interactive && opt.smooth_turn ? an_yaw * kAnimToUnits : float(int(an_yaw * kAnimToUnits) & 0x7ff);
                     renderer3d.draw_model(anim_models[i], ap);
                 }
                 if (player) {
