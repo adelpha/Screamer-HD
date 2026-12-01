@@ -37,6 +37,8 @@ constexpr int kMaxGroups = 11;
 constexpr int kCubeUnit = 15;  // the reflections' cube (after the groups' units)
 constexpr int kFirstGroupUnit = 4;
 constexpr float kMeshSlack = 0.35f;  // (render3d.cpp's kEdgeSlack)
+constexpr int kProbeUnit = 23;   // the glass's probes
+constexpr int kMaxProbes = 40;   // (as in the shader)
 constexpr int kShadowUnit = 22;  // the shadow picture
 constexpr int kMaxShadows = 16, kShadowGrid = 4, kShadowTile = 512;  // (as in the shaders)
 constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the vertex shader's)
@@ -197,12 +199,19 @@ void main() {
         m1 = texelFetch(u_mats, mi * 3 + 1);      // layer size, material size
     }
     int group = int(m0.x), layer = 0;
+    float flat_color = t6.z;
     if (group >= 0) {
         int frames = int(t5.w), anim = int(t5.z), have = int(m0.z);
         int frame = int(t6.w);
         if (frame < 0) frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
-        layer = int(m0.y) + ((frame % have) + have) % have;
+        int f = ((frame % have) + have) % have;
+        layer = int(m0.y) + f;
         if ((bits & 32) != 0) flags |= 4;         // texels
+        vec4 m2 = texelFetch(u_mats, mi * 3 + 2);  // (its gloss map: glass)
+        if ((flags & 4) != 0 && mode < 2 && m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0) {
+            flags |= 128;
+            flat_color = m2.y + float(f);
+        }
     } else if (mode < 2) {
         mode = 2;
     }
@@ -269,7 +278,8 @@ void main() {
     }
     if (seal_behind) flags |= 2;
     v_fill = ivec4(max(group, 0), layer, mode, flags);
-    v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, t6.z);
+    v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
+    v_nz = u_view * -t4.xyz * ((flags & 128) == 0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);  // (the way out, for the glass)
     v_layer = group >= 0 ? m1.xy : vec2(1.0);
 }
 )";
@@ -563,6 +573,13 @@ uniform sampler2D u_shade;    // 64 x 2: multiply, add (the translucency table, 
 // (ours) the cars' reflections and highlights
 uniform sampler2DArray u_cube;   // the cube's faces (cube_face_camera)
 uniform int u_refl;              // 0: off
+uniform int u_dist;              // (the cubes) the distance from the middle in alpha
+#ifdef GLASS
+uniform sampler2DArray u_probes;  // six layers each
+uniform int u_probe_n;           // 0: no glass
+uniform vec4 u_probe[40];        // where they are, from the camera (world axes)
+uniform vec4 u_live;             // and where u_cube is; w: how near glass uses it
+#endif
 uniform vec3 u_refl_amount;      // paint, glass, wheels
 uniform vec4 u_proj;             // the camera's projection: cx, cy, fx, fy
 uniform mat3 u_cam_to_world;
@@ -729,6 +746,97 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     return outc;
 }
 
+)"
+R"(
+float dist_alpha(float d) { return clamp(log2(max(d, 32.0) / 32.0) / 12.0, 0.0, 0.996); }
+#ifdef GLASS
+float alpha_dist(float a) { return a > 0.998 ? 131072.0 : exp2(a * 12.0) * 32.0; }
+// what a cube (six layers from `first` on) shows of a point h round its middle
+vec4 cube_at(sampler2DArray cube, int first, vec3 h, bool exact) {
+    int face = 0;
+    float best = 1e9;
+    vec3 cf = vec3(0.0, 0.0, -1.0);
+    vec3 n = normalize(h);
+    for (int i = 0; i < 6; ++i) {
+        vec3 c = u_face[i] * n;
+        if (c.z < best) {
+            best = c.z;
+            face = i;
+            cf = u_face[i] * h;
+        }
+    }
+    // (each face is seen from 128 behind the middle)
+    vec2 uv = vec2(0.5) - 0.5 * cf.xy / (128.0 - cf.z);
+    // (distances are not mixed: between two things is neither)
+    if (exact) {
+        ivec2 size = textureSize(cube, 0).xy;
+        return texelFetch(cube, ivec3(clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), first + face), 0);
+    }
+    return textureLod(cube, vec3(uv, float(first + face)), 0.0);
+}
+// Where a ray from x (from the cube's middle) along r meets what the cube shows: the point is on a
+// sphere as large as the distance the cube has there, looked for a few times over.
+vec3 cube_ray(sampler2DArray cube, int first, vec3 x, vec3 r) {
+    float b = dot(x, r), xx = dot(x, x);
+    float dist = 12000.0;
+    vec3 h = x + r * dist;
+    for (int k = 0; k < 5; ++k) {
+        float disc = b * b - xx + dist * dist;
+        float t = disc > 0.0 ? -b + sqrt(disc) : -b;
+        h = x + r * max(t, 1.0);
+        // (the last steps half way: where it goes to and fro between two things)
+        float to = alpha_dist(cube_at(cube, first, h, true).a);
+        dist = k < 3 ? to : mix(dist, to, 0.5);
+    }
+    return h;
+}
+// The scenery's glass: p from the camera (world axes).
+vec3 glass(vec3 col, float gloss, float iz) {
+    float d = 1.0 / iz;
+    vec3 p = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
+    vec3 eye = u_cam_to_world * vec3(0.0, 0.0, 128.0);
+    vec3 v = normalize(p - eye);
+    vec3 n = u_cam_to_world * v_nz;
+    if (dot(n, n) < 1e-12) return col;
+    n = normalize(n);
+    if (dot(n, v) > 0.0) n = -n;
+    vec3 r = reflect(v, n);
+    // the two nearest probes
+    int a = 0, c = 0;
+    float da = 1e30, dc = 1e30;
+    for (int i = 0; i < u_probe_n; ++i) {
+        vec3 q = p - u_probe[i].xyz;
+        float e = dot(q, q);
+        if (e < da) {
+            dc = da;
+            c = a;
+            da = e;
+            a = i;
+        } else if (e < dc) {
+            dc = e;
+            c = i;
+        }
+    }
+    vec3 xa = p - u_probe[a].xyz;
+    vec3 env = cube_at(u_probes, a * 6, cube_ray(u_probes, a * 6, xa, r), false).rgb;
+    float w = u_probe_n > 1 ? smoothstep(0.7, 1.0, sqrt(da / dc)) * 0.5 : 0.0;
+    if (w > 0.01) {
+        vec3 xc = p - u_probe[c].xyz;
+        env = mix(env, cube_at(u_probes, c * 6, cube_ray(u_probes, c * 6, xc, r), false).rgb, w);
+    }
+    // near the car: the cube round it, which has the other cars
+    vec3 xl = p - u_live.xyz;
+    float live = u_live.w > 0.0 ? 1.0 - smoothstep(u_live.w * 0.6, u_live.w, length(xl)) : 0.0;
+    if (live > 0.01) env = mix(env, cube_at(u_cube, 0, cube_ray(u_cube, 0, xl, r), false).rgb, live);
+    float facing = clamp(dot(-v, n), 0.0, 1.0);
+    // (its texture is mostly a painted reflection: what is left of that under the real one)
+    float amount = 0.6 + 0.4 * pow(1.0 - facing, 5.0);
+    vec3 o = mix(col, mix(col * 0.45, env, amount), gloss);
+    if (u_spec > 0.0) o += vec3(1.0, 0.97, 0.9) * pow(max(dot(r, u_sun), 0.0), 400.0) * u_spec * gloss;
+    return o;
+}
+#endif
+
 // The filler lets a pixel be drawn over one up to 0.05% nearer (tz * 1.0005 >= the depth
 // there): of nearly coplanar faces the one drawn later shows. A depth test cannot compare one
 // value and write another, so the depths are written in steps of that size instead (1/z on a
@@ -794,9 +902,11 @@ void main() {
         o_mul = vec4(mix(u_darken_mul, vec3(1.0), fog), 1.0);
         return;
     }
+    float far_alpha = 1.0;
+    if (u_dist != 0) far_alpha = dist_alpha(length(vec3((u_proj.x - gl_FragCoord.x) / iz / u_proj.z, (u_proj.y - gl_FragCoord.y) / iz / u_proj.w, 128.0 - 1.0 / iz)));
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0), fog_rgb, fog), 1.0);
+        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0), fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
     }
     // wrapped to the material (or kept on it), in the layer it repeats across (filtered: kept
@@ -822,7 +932,11 @@ void main() {
         }
     }
     float gloss = (flags & 128) != 0 ? sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r : -1.0;  // (its layer, where a flat polygon has its colour)
-    o_add = vec4(mix(car_surface(c.rgb * g_lit, rc, iz, gloss), fog_rgb, fog), alpha);
+    vec3 surface = car_surface(c.rgb * g_lit, rc, iz, gloss);
+#ifdef GLASS
+    if (rc == 0 && gloss > 0.02 && u_probe_n > 0) surface = glass(surface, gloss, iz);
+#endif
+    o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
 }
 )";
 
@@ -906,6 +1020,7 @@ struct GlScene::Impl {
     struct SceneLoc {
         GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
+        GLint u_dist = -1, u_probe_n = -1, u_probe = -1, u_live = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
         void find(GLuint p) {
@@ -920,6 +1035,11 @@ struct GlScene::Impl {
             u_fog = gl::GetUniformLocation(p, "u_fog");
             u_a2c = gl::GetUniformLocation(p, "u_a2c");
             u_refl = gl::GetUniformLocation(p, "u_refl");
+            u_dist = gl::GetUniformLocation(p, "u_dist");
+            u_probe_n = gl::GetUniformLocation(p, "u_probe_n");
+            u_probe = gl::GetUniformLocation(p, "u_probe");
+            u_live = gl::GetUniformLocation(p, "u_live");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_probes"), kProbeUnit);
             u_shadows = gl::GetUniformLocation(p, "u_shadows");
             u_shadow_c = gl::GetUniformLocation(p, "u_shadow_c");
             u_shadow_x = gl::GetUniformLocation(p, "u_shadow_x");
@@ -1001,6 +1121,47 @@ struct GlScene::Impl {
         float dist = 0;
     };
     std::vector<CarRange> list_cars;  // the cars in view, far to near
+    // The scenery's glass: where it is (of the mesh and materials as they are), and its probes
+    bool glass_ok = false, glass_on = false, probing = false;
+    bool glass_stale = true;
+    uint64_t glass_serial = 0;
+    std::vector<std::array<float, 3>> glass_points;
+    const TrackMesh* glass_mesh = nullptr;
+    const TrackMesh* glass_mesh_now = nullptr;  // the last picture's
+    GLuint probe_tex = 0, probe_fbo = 0;
+    int probe_n = 0, probe_w = 0, probe_h = 0;
+    std::vector<std::array<float, 3>> probe_at;
+    std::array<float, 3> cube_at{};
+    void find_glass(const TrackMesh& mesh) {
+        if (!glass_stale && glass_mesh == &mesh && glass_mesh_serial == mesh.serial) return;
+        glass_stale = false;
+        glass_mesh = &mesh;
+        glass_mesh_serial = mesh.serial;
+        glass_points.clear();
+        ++glass_serial;
+        probe_n = 0;
+        const size_t step = size_t(TrackMesh::kTriTexels) * 4;
+        for (size_t t = 0; t + step <= mesh.tris.size(); t += step) {
+            const float* v = mesh.tris.data() + t;
+            const int mi = int(v[20]);
+            if (mi < 0 || size_t(mi) >= entries.size() || entries[size_t(mi)].gloss_layer < 0) continue;
+            const float* o = mesh.parts.data() + size_t(v[19]) * size_t(TrackMesh::kPartTexels) * 4;
+            glass_points.push_back({o[0] + (v[0] + v[4] + v[8]) / 3, o[1] + (v[1] + v[5] + v[9]) / 3, o[2] + (v[2] + v[6] + v[10]) / 3});
+        }
+    }
+    uint64_t glass_mesh_serial = 0;
+    // (for the program in use; on: the picture, not the cubes)
+    void glass_uniforms(const SceneLoc& l, const SceneFrame& f, bool on) {
+        gl::Uniform1i(l.u_dist, on ? 0 : 1);
+        if (l.u_probe_n < 0) return;
+        const int n = on && glass_on && probe_tex ? probe_n : 0;
+        gl::Uniform1i(l.u_probe_n, n);
+        if (!n) return;
+        std::vector<float> at;
+        for (int i = 0; i < n; ++i) at.insert(at.end(), {probe_at[size_t(i)][0] - f.cam->x, probe_at[size_t(i)][1] - f.cam->y, probe_at[size_t(i)][2] - f.cam->z, 0.0f});
+        gl::Uniform4fv(l.u_probe, n, at.data());
+        gl::Uniform4f(l.u_live, cube_at[0] - f.cam->x, cube_at[1] - f.cam->y, cube_at[2] - f.cam->z, cube_drawn[5] ? 6000.0f : 0.0f);
+    }
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
     GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0;
     GLint sh_first = -1, sh_anim = -1, sh_c = -1, sh_x = -1, sh_y = -1, sh_l = -1;
@@ -1359,6 +1520,7 @@ struct GlScene::Impl {
         groups.clear();
         entries.clear();
         mesh_mats = false;
+        glass_stale = true;
         mades.clear();
         tinted.clear();
         tint_stats.clear();
@@ -1766,6 +1928,13 @@ struct GlScene::Impl {
                             if (m.frame_pixels[size_t(k)] == m.frame_pixels[size_t(f)] && pack->has_gloss(h, k)) q = k;
                         if (!pack->has_gloss(h, q)) q = frames == 8 && f >= 4 ? 4 : 0;
                         if (auto img = pack->load_gloss(h, q); img && img->width > 0 && img->height > 0) {
+                            s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
+                            gl_imgs[size_t(f)] = std::move(*img);
+                            any_gloss = true;
+                        }
+                    } else if (pack->has_gloss(h, f)) {
+                        // (the scenery: its own, or the one for all its frames)
+                        if (auto img = pack->load_gloss(h, f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
                             gl_imgs[size_t(f)] = std::move(*img);
                             any_gloss = true;
@@ -2336,7 +2505,8 @@ bool GlScene::init() {
     Impl& d = *d_;
     GLint fs_units = 0;
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &fs_units);
-    const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "");
+    const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 18 ? "#define GLASS\n" : "");
+    d.glass_ok = fs_units >= 18;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     d.sky_prog = gl::make_program("sky", Impl::vertex_source(kSkyVs, false).c_str(), (version + kSkyFunc + kSkyFs).c_str());
     d.backdrop_prog = gl::make_program("backdrop", Impl::vertex_source(kSkyVs, false).c_str(), kBackdropFs);
@@ -2460,6 +2630,53 @@ bool GlScene::takes_mesh() const { return d_->mesh_ok; }
 bool GlScene::takes_objects() const { return d_->object_prog != 0; }
 bool GlScene::casts_shadows() const { return d_->shadow_prog != 0; }
 
+uint64_t GlScene::glass_points(std::vector<std::array<float, 3>>& out) {
+    Impl& d = *d_;
+    if (!d.glass_ok || !d.layer_track_prog || !d.glass_mesh_now) return 0;
+    d.find_glass(*d.glass_mesh_now);
+    out = d.glass_points;
+    return out.empty() ? 0 : d.glass_serial;
+}
+
+void GlScene::set_glass(bool on) { d_->glass_on = on; }
+
+void GlScene::begin_probes(int n) {
+    Impl& d = *d_;
+    d.probing = true;
+    d.probe_n = 0;
+    d.probe_at.assign(size_t(std::min(n, kMaxProbes)), {});
+    if (d.probe_tex) glDeleteTextures(1, &d.probe_tex);
+    d.probe_tex = 0;
+    if (n <= 0) return;
+    d.probe_w = kCubeFaceW * 2;
+    d.probe_h = kCubeFaceH * 2;
+    glGenTextures(1, &d.probe_tex);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, d.probe_tex);
+    gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, d.probe_w, d.probe_h, int(d.probe_at.size()) * 6, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+    if (!d.probe_fbo) gl::GenFramebuffers(1, &d.probe_fbo);
+}
+
+void GlScene::store_probe(int i, float x, float y, float z) {
+    Impl& d = *d_;
+    if (!d.probe_tex || i < 0 || size_t(i) >= d.probe_at.size()) return;
+    d.probe_at[size_t(i)] = {x, y, z};
+    for (int face = 0; face < 6; ++face) {
+        gl::BindFramebuffer(GL_READ_FRAMEBUFFER, d.cube_fbo[face]);
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.probe_fbo);
+        gl::FramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, d.probe_tex, 0, i * 6 + face);
+        gl::BlitFramebuffer(0, 0, d.cube_w, d.cube_h, 0, 0, d.probe_w, d.probe_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    d.probe_n = std::max(d.probe_n, i + 1);
+}
+
+void GlScene::end_probes() { d_->probing = false; }
+
 void GlScene::prepare(const Track& track) {
     d_->ensure_textures(track);
     d_->ensure_panorama(track);
@@ -2566,6 +2783,8 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     gl::Uniform1i(l.u_a2c, 0);
     gl::Uniform1i(l.u_refl, 0);
     d.shadow_uniforms(l, f, false);
+    d.glass_uniforms(l, f, false);
+    gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cams[0].center_y * float(f.height) / 200.0f, cams[0].focal * f.unit_x, cams[0].focal * float(f.height) / 200.0f);
     d.sky_uniforms(f, d.layer_track_sky_loc, cams, 6);
     float views[6 * 9];
     for (int i = 0; i < 6; ++i) {
@@ -2589,7 +2808,8 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     }
     prof::count("cube mesh triangles", double(tris * 6));
     prof::count("draw calls", double(f.mesh_ranges->size() + 1));
-    if (d.objects_there && d.layer_object_prog && d.list_cube.count) {
+    d.cube_at = {cams[0].x, cams[0].y, cams[0].z};
+    if (!d.probing && d.objects_there && d.layer_object_prog && d.list_cube.count) {
         // the other cars and what else moves, where the last picture had them
         const gl::GpuZone z("cube objects");
         const Impl::SceneLoc& ol = d.layer_object_scene_loc;
@@ -2605,6 +2825,8 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::Uniform1i(ol.u_a2c, 0);
         gl::Uniform1i(ol.u_refl, 0);
         d.shadow_uniforms(ol, f, false);
+        d.glass_uniforms(ol, f, false);
+        gl::Uniform4f(ol.u_proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         d.sky_uniforms(f, d.layer_object_sky_loc, cams, 6);
         gl::UniformMatrix3fv(oo.view, 6, GL_TRUE, views);
         gl::Uniform3f(oo.shift, cams[0].x - d.object_cam.x, cams[0].y - d.object_cam.y, cams[0].z - d.object_cam.z);
@@ -2749,7 +2971,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
             // the cars' reflections (not in the cube's own faces) and highlights
             const bool refl = !cube && d.quality.reflections > 0 && d.cube_tex && d.cube_drawn[5];
             d.shadow_uniforms(l, f, !cube);
-            if (!refl && d.shadow_count && !cube) {
+            d.glass_uniforms(l, f, !cube && refl);
+            if (cube || (!refl && d.shadow_count)) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
                 gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
@@ -2781,6 +3004,11 @@ void GlScene::draw_scene(const SceneFrame& f) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
         gl::ActiveTexture(GL_TEXTURE0);
     }
+    if (d.probe_tex && !cube) {
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kProbeUnit));
+        glBindTexture(GL_TEXTURE_2D_ARRAY, d.probe_tex);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
     if (d.shadow_count && !cube) {
         gl::ActiveTexture(GLenum(GL_TEXTURE0 + kShadowUnit));
         glBindTexture(GL_TEXTURE_2D, d.shadow_tex);
@@ -2788,6 +3016,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
     }
     d.bind_scene_textures();
     const bool mesh = f.mesh && d.mesh_ok && f.mesh_ranges && !f.mesh_ranges->empty();
+    if (!cube) d.glass_mesh_now = mesh ? f.mesh : nullptr;
     if (mesh) {
         const prof::Zone z("mesh");
         d.ensure_mesh(*f.mesh);

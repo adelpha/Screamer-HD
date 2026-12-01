@@ -76,6 +76,7 @@ struct Options {
     bool car_depth = true;          // --car-depth on|off|UNITS: with the hardware renderer, the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
+    bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
@@ -418,6 +419,7 @@ bool parse_args(int argc, char** argv, Options& o) {
                 if (const size_t e = v.find(',', c + 1); e != std::string::npos) o.car_cover = float(std::atof(v.c_str() + e + 1));
             }
         }
+        else if (a == "--glass") o.glass = std::string(next("--glass")) != "off";
         else if (a == "--body-lean") o.body_lean = float(std::atof(next("--body-lean")));
         else if (a == "--car-cards") o.car_cards = std::string(next("--car-cards")) != "off";
         else if (a == "--filter") {
@@ -2047,6 +2049,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     opt.car_depth = !opt.car_depth;
                     break;
                 }
+                if (freecam && !editing && ev.key.key == SDLK_L && !ev.key.repeat && track) {
+                    opt.glass = !opt.glass;  // photo mode: the scenery's glass
+                    break;
+                }
                 if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {
                     wire = (wire + 1) % 4;
                     break;
@@ -2881,6 +2887,33 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     cube_renderer.set_sink(hw_sink);
                     cube_renderer.share_mesh(renderer3d);
                     cube_renderer.set_anim_counter(clock.anim_counter());
+                    // the probes for the scenery's glass: along the road near it, once (again when the
+                    // textures or the track's edits change it)
+                    static uint64_t probes_of = 0;
+                    static std::vector<std::array<float, 3>> glass;
+                    hw_sink->set_glass(opt.glass);
+                    if (const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0; of && of != probes_of) {
+                        probes_of = of;
+                        std::vector<std::array<float, 3>> at;
+                        for (const scr::TrackSection& ts : track->sections) {
+                            const float x = float(ts.x), z = float(ts.z);
+                            const auto near = [&](const std::vector<std::array<float, 3>>& list, float r) {
+                                for (const auto& p : list)
+                                    if ((p[0] - x) * (p[0] - x) + (p[2] - z) * (p[2] - z) < r * r) return true;
+                                return false;
+                            };
+                            if (at.size() < 40 && near(glass, 9000.0f) && !near(at, 3500.0f)) at.push_back({x, scr::ground_height(*track, x, z).value_or(0.0f) + 400.0f, z});
+                        }
+                        const auto t0 = std::chrono::steady_clock::now();
+                        static scr::Framebuffer probe_fb(scr::kCubeFaceW * 2, scr::kCubeFaceH * 2);
+                        probe_fb.wide = true;
+                        hw_sink->begin_probes(int(at.size()));
+                        for (size_t i = 0; i < at.size(); ++i)
+                            if (cube_renderer.draw_cube(*track, at[i][0], at[i][1], at[i][2], 60000.0f, probe_fb)) hw_sink->store_probe(int(i), at[i][0], at[i][1], at[i][2]);
+                        hw_sink->end_probes();
+                        SDL_Log("glass: %zu pieces, %zu probes (%.0f ms)", glass.size(), at.size(),
+                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                    }
                     const bool at_once = opt.cube_at_once && cube_renderer.draw_cube(*track, cx, cy, cz, 30000.0f * float(opt.reflections), cube_fb);
                     cube_renderer.set_sink(nullptr);
                     if (!at_once)

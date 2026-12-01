@@ -33,6 +33,11 @@ public:
     bool takes_mesh() const override;
     bool takes_objects() const override;
     bool casts_shadows() const override;
+    uint64_t glass_points(std::vector<std::array<float, 3>>& out) override;
+    void begin_probes(int n) override;
+    void store_probe(int i, float x, float y, float z) override;
+    void end_probes() override;
+    void set_glass(bool on) override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;
     // FILTER, ANISO, AA and FADE (Quality), from the next scene on.
     void set_quality(const Quality& q);
