@@ -560,8 +560,30 @@ int sky_index(vec2 frag) {
     if (col < 0) col += size.x;
     return int(texelFetch(u_pano, ivec2(col, row), 0).r * 255.0 + 0.5);
 }
+// (ours) The cubes' faces: the panorama by the direction, not laid across the screen, which only
+// suits a camera that looks ahead: a column is 2 of the 2048 to a turn, the horizon is at row 234 and
+// straight up at row 0 (about as the picture has it: there a row is a pixel of 200 at a focal length of
+// about 160). Towards straight up, where the columns meet, the top rows' average.
+uniform int u_sky_dir;
+uniform mat3 u_sky_face[6];  // each face's camera -> world
+uniform vec4 u_sky_proj;     // cx, cy, fx, fy
+vec3 sky_of(vec3 d) {
+    vec2 size = vec2(textureSize(u_pano_rgb, 0));
+    float up = atan(d.y, length(d.xz));
+    float yaw = atan(d.x, -d.z) * 1024.0 / 3.14159265;
+    float u = ((2047.0 - yaw) * 0.5 + 672.0) / 512.0, v = clamp((234.0 - up * 234.0 / 1.5707963) / 256.0, 0.002, 0.998);
+    vec3 c = textureLod(u_pano_rgb, vec2(u, v), 0.0).rgb;
+    float top = smoothstep(0.75, 1.35, up);
+    if (top > 0.0) {
+        vec3 sum = vec3(0.0);
+        for (int i = 0; i < 16; ++i) sum += textureLod(u_pano_rgb, vec2((float(i) + 0.5) / 16.0, 0.04 + 0.02 * float(i % 4)), 0.0).rgb;
+        c = mix(c, sum / 16.0, top);
+    }
+    return c;
+}
 // the sky's colour at a pixel (a replacement panorama: filtered)
 vec3 sky_color(vec2 frag) {
+    if (u_sky_dir != 0 && u_has_pano != 0) return sky_of(u_sky_face[v_face] * vec3((u_sky_proj.x - frag.x) / u_sky_proj.z, (u_sky_proj.y - frag.y) / u_sky_proj.w, -1.0));
     vec2 p;
     if (u_has_pano != 0 && u_has_rgb != 0 && sky_pos(frag, p))
         return texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb;
@@ -1362,7 +1384,7 @@ struct GlScene::Impl {
     float sun_strength = 1.0f;
     // the sky's uniforms in each program (sky pass, scene)
     struct SkyLoc {
-        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1;
+        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1;
         void find(GLuint p) {
             has_pano = gl::GetUniformLocation(p, "u_has_pano");
             sky = gl::GetUniformLocation(p, "u_sky");
@@ -1372,6 +1394,9 @@ struct GlScene::Impl {
             b = gl::GetUniformLocation(p, "u_b6");
             rot = gl::GetUniformLocation(p, "u_rot6");
             has_rgb = gl::GetUniformLocation(p, "u_has_rgb");
+            dir = gl::GetUniformLocation(p, "u_sky_dir");
+            face = gl::GetUniformLocation(p, "u_sky_face");
+            proj = gl::GetUniformLocation(p, "u_sky_proj");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
@@ -2294,6 +2319,17 @@ struct GlScene::Impl {
     void sky_uniforms(const SceneFrame& f, const SkyLoc& s_, const Camera* cams, int count) {
         const GLint s_sky = s_.sky, s_has_pano = s_.has_pano, s_fill = s_.fill, s_wide = s_.wide, s_a = s_.a, s_b = s_.b, s_rot = s_.rot;
         gl::Uniform1i(s_sky, f.sky);
+        gl::Uniform1i(s_.dir, count == 6 ? 1 : 0);
+        if (count == 6) {
+            float faces[6 * 9];
+            for (int i = 0; i < 6; ++i) {
+                const Mat3 v = view_matrix(cams[i]);  // (its rows are the camera's axes: read as columns)
+                std::memcpy(faces + i * 9, &v.m[0][0], sizeof(float) * 9);
+            }
+            gl::UniformMatrix3fv(s_.face, 6, GL_FALSE, faces);
+            const float scale = float(f.height) / 200.0f;
+            gl::Uniform4f(s_.proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+        }
         const PcxImage* bck = f.track->background ? &*f.track->background : nullptr;
         gl::Uniform1i(s_has_pano, pano_tex ? 1 : 0);
         // (the panorama by its palette indices, exactly as the software renderer, unless it is
