@@ -40,7 +40,19 @@ uniform sampler2D u_scene;
 uniform int u_layered;
 uniform float u_bright;
 uniform ivec2 u_flip;
+uniform int u_hud;                             // Framebuffer::hud: its three pictures...
+uniform sampler2D u_hud_index[3], u_hud_cover[3];
+uniform usampler2D u_hud_map;                  // ... and where they go (columns left, middle, right; rows)
 out vec4 o_color;
+// one of them over c
+vec3 hud_over(vec3 c, sampler2D index, sampler2D cover, int k, ivec2 p, uint row) {
+    uint col = texelFetch(u_hud_map, ivec2(p.x, k), 0).r;
+    if (col == 0u) return c;
+    ivec2 q = ivec2(int(col), int(row)) - 1;
+    int n = int(texelFetch(cover, q, 0).r * 255.0 + 0.5);
+    if (n == 255) return texelFetch(u_palette, ivec2(int(texelFetch(index, q, 0).r * 255.0 + 0.5), 0), 0).rgb;
+    return n == 0 ? c : c * pow(0.75, float(n));
+}
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     int i = int(texelFetch(u_index, p, 0).r * 255.0 + 0.5);
@@ -52,7 +64,16 @@ void main() {
             ivec2 q = p;
             if (u_flip.x != 0) q.x = size.x - 1 - q.x;
             if (u_flip.y != 0) q.y = size.y - 1 - q.y;
-            c = texelFetch(u_scene, clamp(q, ivec2(0), size - 1), 0).rgb * u_bright * pow(0.75, float(cover));
+            c = texelFetch(u_scene, clamp(q, ivec2(0), size - 1), 0).rgb * u_bright;
+            if (u_hud != 0) {
+                uint row = texelFetch(u_hud_map, ivec2(p.y, 3), 0).r;
+                if (row != 0u) {
+                    c = hud_over(c, u_hud_index[0], u_hud_cover[0], 0, p, row);
+                    c = hud_over(c, u_hud_index[2], u_hud_cover[2], 2, p, row);
+                    c = hud_over(c, u_hud_index[1], u_hud_cover[1], 1, p, row);
+                }
+            }
+            c *= pow(0.75, float(cover));
         }
     }
     o_color = vec4(c, 1.0);
@@ -136,8 +157,9 @@ public:
         SDL_GL_MakeCurrent(window_, ctx_);
         gl::gpu_prof_free();
         scene_.reset();
-        if (index_tex_) glDeleteTextures(1, &index_tex_);
-        if (cover_tex_) glDeleteTextures(1, &cover_tex_);
+        layer_.destroy();
+        for (Layer& l : hud_) l.destroy();
+        if (hud_map_) glDeleteTextures(1, &hud_map_);
         if (layer_pbo_) gl::DeleteBuffers(1, &layer_pbo_);
         if (palette_tex_) glDeleteTextures(1, &palette_tex_);
         if (backdrop_tex_) glDeleteTextures(1, &backdrop_tex_);
@@ -168,6 +190,12 @@ public:
         gl::Uniform1i(gl::GetUniformLocation(compose_prog_, "u_palette"), 1);
         gl::Uniform1i(gl::GetUniformLocation(compose_prog_, "u_cover"), 2);
         gl::Uniform1i(gl::GetUniformLocation(compose_prog_, "u_scene"), 3);
+        for (int k = 0; k < 3; ++k) {
+            gl::Uniform1i(gl::GetUniformLocation(compose_prog_, ("u_hud_index[" + std::to_string(k) + "]").c_str()), 4 + k);
+            gl::Uniform1i(gl::GetUniformLocation(compose_prog_, ("u_hud_cover[" + std::to_string(k) + "]").c_str()), 7 + k);
+        }
+        gl::Uniform1i(gl::GetUniformLocation(compose_prog_, "u_hud_map"), 10);
+        cmp_hud_ = gl::GetUniformLocation(compose_prog_, "u_hud");
         cmp_dst_ = gl::GetUniformLocation(compose_prog_, "u_dst");
         cmp_src_ = gl::GetUniformLocation(compose_prog_, "u_src");
         cmp_layered_ = gl::GetUniformLocation(compose_prog_, "u_layered");
@@ -222,24 +250,31 @@ public:
     void upload(const Framebuffer& fb, WorkerPool*) override {
         SDL_GL_MakeCurrent(window_, ctx_);
         const gl::GpuZone zone("upload and compose");
-        const bool resized = !index_tex_ || fb.width() != tex_w_ || fb.height() != tex_h_;
-        if (resized) {
-            if (index_tex_) glDeleteTextures(1, &index_tex_);
-            if (cover_tex_) glDeleteTextures(1, &cover_tex_);
-            tex_w_ = fb.width();
-            tex_h_ = fb.height();
-            index_tex_ = make_r8(tex_w_, tex_h_);
-            cover_tex_ = make_r8(tex_w_, tex_h_);
-        }
+        tex_w_ = fb.width();
+        tex_h_ = fb.height();
+        layer_.ensure(tex_w_, tex_h_);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         const GLuint scene = scene_ ? scene_->texture() : 0;
         const bool layered = fb.layered() && scene;
+        const HudPictures* const hud = layered && fb.hud && fb.hud->used ? fb.hud.get() : nullptr;
         if (layered) {
-            upload_layer(fb, resized);
+            if (!fb.layer_same || !layer_.known) {
+                pieces_.clear();
+                layer_bytes_ = 0;
+                find_changes(layer_, fb);
+                if (hud) {
+                    for (int k = 0; k < 3; ++k) {
+                        hud_[size_t(k)].ensure(hud->side[size_t(k)].width(), hud->side[size_t(k)].height());
+                        find_changes(hud_[size_t(k)], hud->side[size_t(k)]);
+                    }
+                    if (hud_serial_ != hud->serial) upload_hud_map(*hud);
+                }
+                upload_pieces();
+            }
         } else {
-            glBindTexture(GL_TEXTURE_2D, index_tex_);
+            glBindTexture(GL_TEXTURE_2D, layer_.index);
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_w_, tex_h_, GL_RED, GL_UNSIGNED_BYTE, fb.pixels());
-            layer_shown_.clear();
+            layer_.known = false;
         }
         std::array<uint8_t, 256 * 4> colors;
         for (size_t i = 0; i < 256; ++i) {
@@ -266,11 +301,22 @@ public:
         gl::ActiveTexture(GL_TEXTURE3);
         glBindTexture(GL_TEXTURE_2D, layered ? scene : 0);
         gl::ActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, cover_tex_);
+        glBindTexture(GL_TEXTURE_2D, layer_.cover);
+        gl::Uniform1i(cmp_hud_, hud ? 1 : 0);
+        if (hud) {
+            for (int k = 0; k < 3; ++k) {
+                gl::ActiveTexture(GLenum(GL_TEXTURE4 + k));
+                glBindTexture(GL_TEXTURE_2D, hud_[size_t(k)].index);
+                gl::ActiveTexture(GLenum(GL_TEXTURE7 + k));
+                glBindTexture(GL_TEXTURE_2D, hud_[size_t(k)].cover);
+            }
+            gl::ActiveTexture(GL_TEXTURE10);
+            glBindTexture(GL_TEXTURE_2D, hud_map_);
+        }
         gl::ActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, palette_tex_);
         gl::ActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, index_tex_);
+        glBindTexture(GL_TEXTURE_2D, layer_.index);
         quad(cmp_dst_, cmp_src_, 0, 0, float(tex_w_), float(tex_h_), tex_w_, tex_h_, false);
         gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
         composed_ = true;
@@ -320,71 +366,6 @@ public:
     }
 
 private:
-    // The layer over the scene: only where this one or the one before has something
-    // (Framebuffer::touched), and nothing while it is the same one.
-    void upload_layer(const Framebuffer& fb, bool all) {
-        const auto& touched = fb.touched();
-        if (all || layer_shown_.size() != touched.size()) layer_shown_.assign(touched.size(), 0xffffffffu);
-        else if (fb.layer_same) return;
-        // what there is to upload, then all of it through one pixel buffer: the driver need not
-        // copy each piece as it comes
-        struct Piece {
-            int x, y, w, h;
-        };
-        std::vector<Piece> pieces;
-        size_t bytes = 0;
-        const int zone = fb.zone_width();
-        constexpr size_t kRows = 16;
-        for (size_t y = 0; y < touched.size(); y += kRows) {
-            const size_t y1 = std::min(touched.size(), y + kRows);
-            uint32_t m = 0;
-            for (size_t k = y; k < y1; ++k) {
-                m |= touched[k] | layer_shown_[k];
-                layer_shown_[k] = touched[k];
-            }
-            for (int z = 0; m;) {
-                if (!(m & 1)) {
-                    m >>= 1;
-                    ++z;
-                    continue;
-                }
-                int e = z;
-                while (m & 1) {
-                    m >>= 1;
-                    ++e;
-                }
-                const int x0 = std::min(z * zone, tex_w_), x1 = std::min(e * zone, tex_w_);
-                if (x1 > x0) {
-                    pieces.push_back({x0, int(y), x1 - x0, int(y1 - y)});
-                    bytes += size_t(x1 - x0) * (y1 - y);
-                }
-                z = e;
-            }
-        }
-        if (!bytes) return;
-        prof::count("layer bytes", double(bytes * 2));
-        layer_copy_.resize(bytes * 2);
-        uint8_t* out = layer_copy_.data();
-        for (const uint8_t* from : {fb.pixels(), fb.cover()})
-            for (const Piece& p : pieces)
-                for (int y = p.y; y < p.y + p.h; ++y) {
-                    std::memcpy(out, from + size_t(y) * size_t(tex_w_) + size_t(p.x), size_t(p.w));
-                    out += p.w;
-                }
-        if (!layer_pbo_) gl::GenBuffers(1, &layer_pbo_);
-        gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, layer_pbo_);
-        gl::BufferData(GL_PIXEL_UNPACK_BUFFER, GLsizeiptr(layer_copy_.size()), layer_copy_.data(), GL_STREAM_DRAW);
-        size_t at = 0;
-        for (const GLuint tex : {index_tex_, cover_tex_}) {
-            glBindTexture(GL_TEXTURE_2D, tex);
-            for (const Piece& p : pieces) {
-                glTexSubImage2D(GL_TEXTURE_2D, 0, p.x, p.y, p.w, p.h, GL_RED, GL_UNSIGNED_BYTE, reinterpret_cast<const void*>(at));
-                at += size_t(p.w) * size_t(p.h);
-            }
-        }
-        gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-    }
-
     static GLuint make_r8(int w, int h) {
         GLuint t = 0;
         glGenTextures(1, &t);
@@ -395,6 +376,118 @@ private:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         return t;
+    }
+
+    // What a layer's textures hold: palette indices and cover bytes.
+    struct Layer {
+        GLuint index = 0, cover = 0;
+        int w = 0, h = 0;
+        bool known = false;                         // what follows is what the textures hold
+        std::vector<uint32_t> shown;                // Framebuffer::touched
+        std::vector<uint8_t> pixels, covers;        // (a copy of them)
+        void destroy() {
+            if (index) glDeleteTextures(1, &index);
+            if (cover) glDeleteTextures(1, &cover);
+            index = cover = 0;
+        }
+        void ensure(int nw, int nh) {
+            if (index && w == nw && h == nh) return;
+            destroy();
+            w = nw;
+            h = nh;
+            index = make_r8(w, h);
+            cover = make_r8(w, h);
+            known = false;
+        }
+    };
+    struct Piece {
+        GLuint tex;
+        const uint8_t* from;
+        int stride, x, y, w, h;
+    };
+
+    // Where the layer's picture is not what its textures hold: looked for only where this picture or
+    // the one before has something (Framebuffer::touched), in tiles.
+    void find_changes(Layer& l, const Framebuffer& fb) {
+        const auto& touched = fb.touched();
+        const size_t w = size_t(l.w), h = size_t(l.h);
+        const bool all = !l.known || l.shown.size() != touched.size();
+        if (all) {
+            l.shown.assign(touched.size(), 0);
+            l.pixels.assign(w * h, 0);
+            l.covers.assign(w * h, 0);
+            l.known = true;
+        }
+        const size_t zone = size_t(fb.zone_width());
+        constexpr size_t kRows = 8;
+        const uint8_t* const px = fb.pixels();
+        const uint8_t* const cv = fb.cover();
+        for (size_t y = 0; y < touched.size(); y += kRows) {
+            const size_t y1 = std::min(touched.size(), y + kRows);
+            uint32_t m = 0;
+            for (size_t k = y; k < y1; ++k) {
+                m |= touched[k] | l.shown[k];
+                l.shown[k] = touched[k];
+            }
+            if (all) m = 0xffffffffu;
+            // the columns of those that changed, in one piece
+            size_t from = w, to = 0;
+            for (size_t z = 0; z < 32 && z * zone < w; ++z) {
+                if (!((m >> z) & 1)) continue;
+                const size_t x0 = z * zone, n = std::min(zone, w - x0);
+                bool same = !all;
+                for (size_t k = y; k < y1 && same; ++k)
+                    same = !std::memcmp(px + k * w + x0, l.pixels.data() + k * w + x0, n) && !std::memcmp(cv + k * w + x0, l.covers.data() + k * w + x0, n);
+                if (same) continue;
+                from = std::min(from, x0);
+                to = std::max(to, x0 + n);
+            }
+            if (from >= to) continue;
+            for (size_t k = y; k < y1; ++k) {
+                std::memcpy(l.pixels.data() + k * w + from, px + k * w + from, to - from);
+                std::memcpy(l.covers.data() + k * w + from, cv + k * w + from, to - from);
+            }
+            // (both textures)
+            for (const auto& [tex, at] : {std::pair<GLuint, const uint8_t*>{l.index, px}, std::pair<GLuint, const uint8_t*>{l.cover, cv}}) {
+                pieces_.push_back({tex, at + y * w + from, int(w), int(from), int(y), int(to - from), int(y1 - y)});
+                layer_bytes_ += (to - from) * (y1 - y);
+            }
+        }
+    }
+
+    // All of the pieces through one pixel buffer: the driver need not copy each as it comes.
+    void upload_pieces() {
+        if (pieces_.empty()) return;
+        prof::count("layer bytes", double(layer_bytes_));
+        layer_copy_.resize(layer_bytes_);
+        uint8_t* out = layer_copy_.data();
+        for (const Piece& p : pieces_)
+            for (int y = 0; y < p.h; ++y, out += p.w) std::memcpy(out, p.from + size_t(y) * size_t(p.stride), size_t(p.w));
+        if (!layer_pbo_) gl::GenBuffers(1, &layer_pbo_);
+        gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, layer_pbo_);
+        gl::BufferData(GL_PIXEL_UNPACK_BUFFER, GLsizeiptr(layer_copy_.size()), layer_copy_.data(), GL_STREAM_DRAW);
+        size_t at = 0;
+        for (const Piece& p : pieces_) {
+            glBindTexture(GL_TEXTURE_2D, p.tex);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, p.x, p.y, p.w, p.h, GL_RED, GL_UNSIGNED_BYTE, reinterpret_cast<const void*>(at));
+            at += size_t(p.w) * size_t(p.h);
+        }
+        gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    }
+
+    void upload_hud_map(const HudPictures& hud) {
+        hud_serial_ = hud.serial;
+        const size_t pw = hud.cols.size() / 3, ph = hud.rows.size(), w = std::max(pw, ph);
+        std::vector<uint16_t> map(w * 4, 0);
+        for (size_t k = 0; k < 3; ++k) std::copy_n(hud.cols.begin() + ptrdiff_t(k * pw), pw, map.begin() + ptrdiff_t(k * w));
+        std::copy(hud.rows.begin(), hud.rows.end(), map.begin() + ptrdiff_t(3 * w));
+        if (!hud_map_) glGenTextures(1, &hud_map_);
+        glBindTexture(GL_TEXTURE_2D, hud_map_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16UI, GLsizei(w), 4, 0, GL_RED_INTEGER, GL_UNSIGNED_SHORT, map.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
 
     // A target of ours (rows top down) as a surface.
@@ -493,16 +586,22 @@ private:
     SDL_Window* window_;
     SDL_GLContext ctx_;
     std::unique_ptr<GlScene> scene_;
+    Layer layer_;                 // the layer over the scene
+    std::array<Layer, 3> hud_;    // HudPictures
+    GLuint hud_map_ = 0;
+    uint64_t hud_serial_ = 0;
+    GLint cmp_hud_ = -1;
     GLuint layer_pbo_ = 0;
     std::vector<uint8_t> layer_copy_;
-    std::vector<uint32_t> layer_shown_;  // what the layer textures hold (Framebuffer::touched)
+    std::vector<Piece> pieces_;
+    size_t layer_bytes_ = 0;
     GLuint compose_prog_ = 0, rgba_prog_ = 0, vao_ = 0;
     GLint cmp_dst_ = -1, cmp_src_ = -1, cmp_layered_ = -1, cmp_bright_ = -1, cmp_flip_ = -1;
     GLint rgba_dst_ = -1, rgba_src_ = -1, rgba_mul_ = -1;
     GLuint sharp_prog_ = 0;
     GLint sharp_dst_ = -1, sharp_src_ = -1, sharp_size_ = -1, sharp_scale_ = -1;
     Quality quality_;
-    GLuint index_tex_ = 0, cover_tex_ = 0, palette_tex_ = 0, backdrop_tex_ = 0;
+    GLuint palette_tex_ = 0, backdrop_tex_ = 0;
     int tex_w_ = 0, tex_h_ = 0;
     std::array<uint8_t, 256 * 4> colors_{};
     bool colors_set_ = false;

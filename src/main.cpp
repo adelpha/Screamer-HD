@@ -73,6 +73,10 @@ struct Options {
     bool hidden = false;            // --hidden: as --headless, but the real video driver and renderer on a window that is never shown
     std::string upload;             // --upload: how the picture gets to the renderer (index | rgba; empty: index when the renderer can)
     bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
+    bool car_depth = true;          // --car-depth on|off|UNITS: with the hardware renderer, the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
+    float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
+    float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
+    float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
     std::string profile;            // --profile PREFIX: the whole profile to PREFIX.txt, .csv and .json at the end
@@ -215,8 +219,9 @@ void print_usage() {
         "  --ui low|high|auto   HUD and menu graphics: the original's 320x200 set, STARTH.EXE's 640x400 set,\n"
         "                       or auto (default): 640x400 when the render size has 400 lines or more\n"
         "  --flat               --scene track without textures\n"
-        "  --car NAME[,X,Y,Z,YAW[,ANIM]]  add a car (e.g. AUTO00) to --scene track; repeatable; ANIM\n"
-        "                       is its animation bits in hex (8000 = second paint scheme); without a\n"
+        "  --car NAME[,X,Y,Z,YAW[,ANIM[,PITCH,ROLL]]]  add a car (e.g. AUTO00) to --scene track; repeatable; ANIM\n"
+        "                       is its animation bits in hex (8000 = second paint scheme), PITCH and ROLL\n"
+        "                       how its body leans (radians, as the physics has them); without a\n"
         "                       position it stands 900 units in front of the camera\n"
         "  --screenshot FILE    save the rendered window output after the last frame (.png/.bmp)\n"
         "  --dump-fb FILE       save the native 320x200 framebuffer after the last frame\n"
@@ -235,6 +240,8 @@ void print_usage() {
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
         "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
         "  --depth original|pure  pure: depth alone decides what covers what on the track\n"
+        "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
+        "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
@@ -402,6 +409,16 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--capture-every") o.capture_every = std::strtoull(next("--capture-every"), nullptr, 10);
         else if (a == "--capture-dir") o.capture_dir = next("--capture-dir");
         else if (a == "--renderer") o.renderer = next("--renderer");
+        else if (a == "--car-depth") {
+            const std::string v = next("--car-depth");
+            o.car_depth = v != "off";
+            o.car_wheel_bias = v == "on" || v == "off" ? 0.0f : float(std::atof(v.c_str()));
+            if (const size_t c = v.find(','); c != std::string::npos) {
+                o.car_lining_bias = float(std::atof(v.c_str() + c + 1));
+                if (const size_t e = v.find(',', c + 1); e != std::string::npos) o.car_cover = float(std::atof(v.c_str() + e + 1));
+            }
+        }
+        else if (a == "--body-lean") o.body_lean = float(std::atof(next("--body-lean")));
         else if (a == "--car-cards") o.car_cards = std::string(next("--car-cards")) != "off";
         else if (a == "--filter") {
             const std::string v = next("--filter");
@@ -423,6 +440,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         }
         else if (a == "--depth") o.pure_depth = std::string(next("--depth")) == "pure";
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
+        else if (a == "--shadows") o.quality.shadows = std::string(next("--shadows")) != "original";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
         else if (a == "--textures") {
             const std::string v = next("--textures");
@@ -570,6 +588,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.textures = o.textures;
     v.reflections = o.reflections;
     v.specular = o.quality.specular;
+    v.shadows = o.quality.shadows;
     v.pure_depth = o.pure_depth;
     return v;
 }
@@ -603,6 +622,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--textures")) o.textures = v.textures;
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
     if (take("--specular")) o.quality.specular = v.specular;
+    if (take("--shadows")) o.quality.shadows = v.shadows;
     if (take("--depth")) o.pure_depth = v.pure_depth;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
@@ -964,9 +984,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             cam.x = float(p.x); cam.y = float(p.y) - 400.0f; cam.z = float(p.z); cam.yaw = float(p.ay);
         }
     }
+    // how much of the original's body lean is drawn (sideways up to 18 degrees)
+    const auto body_lean = [&]() { return opt.body_lean > 0 ? opt.body_lean / 18.0f : opt.car_depth && opt.hardware ? 14.0f / 18.0f : 1.0f; };
     struct CarInstance {
         scr::Model model;
         scr::Pose pose;
+        std::vector<scr::PartPose> parts;  // empty: as modelled
     };
     std::vector<CarInstance> cars;
     std::optional<scr::Model> shadow;  // SHADOW.3DX, drawn under every car (translucent, MAPn.SMG)
@@ -994,8 +1017,28 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             pose.y = cam.y - 196.0f;
             pose.ay = cam.yaw + 1024.0f - 256.0f;
         }
+        if (std::isnan(pose.y)) {
+            // (Y "nan": on the ground, as tilted as it is)
+            const scr::Mat3 r = scr::placement_rotation(0, pose.ay, 0);
+            const auto at = [&](float lx, float lz) {
+                return scr::ground_height(*track, pose.x + r.m[0][0] * lx + r.m[0][2] * lz, pose.z + r.m[2][0] * lx + r.m[2][2] * lz).value_or(0.0f);
+            };
+            const float x0 = at(-220, 0), x1 = at(220, 0), z0 = at(0, -450), z1 = at(0, 450);
+            constexpr float kToUnits = 1024.0f / 3.1415927f;
+            pose.y = (x0 + x1 + z0 + z1) / 4;
+            pose.ax = -std::atan((z1 - z0) / 900.0f) * kToUnits;
+            pose.az = std::atan((x1 - x0) / 440.0f) * kToUnits;
+        }
         pose.animation = int32_t(animation);
-        cars.push_back({std::move(*model), pose});
+        cars.push_back({std::move(*model), pose, {}});
+        // its body leaning as a car's does on the road (the angles of Car's lean_*, radians)
+        scr::Car leaning;
+        if (comma != std::string::npos &&
+                       std::sscanf(spec.c_str() + comma + 1, "%*f,%*f,%*f,%*f,%*x,%f,%f", &leaning.lean_pitch,
+                                   &leaning.lean_roll) == 2) {
+            const scr::Model& m = cars.back().model;
+            leaning.part_poses(m, scr::find_car_parts(m), cars.back().parts, false, body_lean());
+        }
     }
     // --scene drive: the player car with the ported physics and the chase camera.
     struct Player {
@@ -1252,8 +1295,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
     };
-    std::map<std::string, Sun> suns{{"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
-                                    {"MAP3", {0.45f, 0.75f, 0.48f, 0.35f}}, {"MAP4", {0.3f, 0.85f, 0.3f, 0.25f}}};
+    std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
+                                    {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
+                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f}},
+                                    {"MAP4", {0.358565f, 0.883363f, -0.301828f, 0.25f}},
+                                    {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f}},
+                                    {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f}}};
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
@@ -1331,6 +1378,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     renderer3d.set_static_mesh(opt.static_mesh);
     renderer3d.set_car_slack(opt.car_slack);
     renderer3d.set_car_cards(opt.car_cards);
+    // the cars by plain depth: only the hardware renderer's
+    const auto car_depth_for = [&](scr::SceneSink* sink) {
+        renderer3d.set_car_depth(sink && opt.car_depth, opt.car_wheel_bias, opt.car_lining_bias, opt.car_cover);
+    };
 
     // --scene menu: the front end (kept by main across races)
     scr::Menu* menu = nullptr;
@@ -1562,6 +1613,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     bool note_mipmaps = false;  // (F10: "MIPMAPS ON" instead)
     // Drawing between steps (interactive races): the state of the step before the last one.
     bool have_prev = false;
+    bool menu_stepped = false;  // the menu has had a step (Menu::update) in this run
     scr::Camera prev_cam, step_cam;
     scr::Car prev_player, draw_player;
     std::vector<scr::Opponent> prev_opps, draw_opps;
@@ -1690,6 +1742,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     bool edit_scale = false;  // O: the wheel scales instead,
     int edit_scale_axis = 3;  // along this axis (3: every way)
     bool edit_scale_own = true;
+    // L: a ball at the mouse, sized with the wheel; Enter or M puts the corners in it together
+    bool edit_ball = false;
+    float edit_ball_radius = 60.0f, edit_ball_far = 2000.0f;
+    std::array<float, 3> edit_ball_at{};
     std::string edit_note;  // the last thing done, shown under the help
     auto set_editing = [&](bool on) {
         if (on && !editor && track) {
@@ -1855,8 +1911,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     const bool ctrl = (mod & SDL_KMOD_CTRL) != 0, shift = (mod & SDL_KMOD_SHIFT) != 0;
                     const SDL_Keycode k = ev.key.key;
                     bool used = true;
-                    if (k == SDLK_ESCAPE && !editor->selection().empty()) {
+                    if (k == SDLK_ESCAPE && edit_ball) {
+                        edit_ball = false;
+                    } else if (k == SDLK_ESCAPE && !editor->selection().empty()) {
                         editor->clear_selection();
+                    } else if (k == SDLK_L && !ev.key.repeat) {
+                        edit_ball = !edit_ball;
+                        edit_note = edit_ball ? "BALL: WHEEL SIZES IT, ENTER JOINS" : "";
+                    } else if (edit_ball && !ev.key.repeat && (k == SDLK_M || k == SDLK_RETURN || k == SDLK_KP_ENTER)) {
+                        const size_t n = editor->corners_in(edit_ball_at, edit_ball_radius).size();
+                        if (editor->meet_in(edit_ball_at, edit_ball_radius)) edit_changed((std::to_string(n) + " CORNERS PUT TOGETHER").c_str());
+                        else edit_note = n < 2 ? "LESS THAN TWO CORNERS IN THE BALL" : "THEY ARE TOGETHER ALREADY";
                     } else if (k == SDLK_M && !ev.key.repeat) {
                         if (editor->meet()) edit_changed("MET HALF WAY");
                     } else if (k == SDLK_J && !ev.key.repeat) {
@@ -1975,6 +2040,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     set_pure(!opt.pure_depth);
                     break;
                 }
+                if (freecam && !editing && ev.key.key == SDLK_V && !ev.key.repeat && track) {
+                    // photo mode: the cars in the original's order or by plain depth
+                    opt.car_depth = !opt.car_depth;
+                    break;
+                }
                 if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {
                     wire = (wire + 1) % 4;
                     break;
@@ -2032,7 +2102,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
                 break;
             case SDL_EVENT_MOUSE_WHEEL:
-                if (freecam && editing && !editor->dragging() && !editor->selection().empty()) {
+                if (freecam && editing && edit_ball) {
+                    // the ball's size: 10% a step (Shift 50%, Ctrl 2%)
+                    const float steps = ev.wheel.y != 0 ? ev.wheel.y : ev.wheel.x;
+                    const SDL_Keymod mod = SDL_GetModState();
+                    const float by = (mod & SDL_KMOD_SHIFT) ? 1.5f : (mod & SDL_KMOD_CTRL) ? 1.02f : 1.1f;
+                    edit_ball_radius = std::clamp(edit_ball_radius * std::pow(by, steps), 0.5f, 20000.0f);
+                } else if (freecam && editing && !editor->dragging() && !editor->selection().empty()) {
                     // (Shift may turn the wheel sideways)
                     const float steps = ev.wheel.y != 0 ? ev.wheel.y : ev.wheel.x;
                     const SDL_Keymod mod = SDL_GetModState();
@@ -2136,7 +2212,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         // steps all the same)
         const uint64_t now_ns = SDL_GetTicksNS();
         const bool too_soon = !opt.headless && opt.frame_limit > 0 && now_ns - last_draw_ns < 1000000000ull / uint64_t(opt.frame_limit);
-        const bool tween = !step && interactive && have_prev && track && player && !paused && prompt < 0 && !freecam && !too_soon;
+        // (and the menus the same way: Menu::draw)
+        const bool tween = !step && interactive && !too_soon && (menu ? menu_stepped : have_prev && track && player && !paused && prompt < 0 && !freecam);
         if (step || tween) {
             // Interactive runs: every step is exactly 2 ticks, so the game plays the same at any
             // frame rate. Behind (another step already due): this step is not drawn, the next
@@ -2148,7 +2225,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             catching_up = skip_draw;
             renderer3d.set_skip(skip_draw);
             // how far the display is between the last step and the next (1: at the last step)
-            const float alpha = !interactive || !have_prev ? 1.0f
+            const float alpha = !interactive || !(menu ? menu_stepped : have_prev) ? 1.0f
                 : std::clamp(float(double(clock.pending_ticks() * scr::SimClock::kTickNs + tick_acc) /
                                    double(2 * scr::SimClock::kTickNs)), 0.0f, 1.0f);
             if (step && track && player) {
@@ -2168,8 +2245,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 scr::HudSurface hsurf(frozen);
                 hsurf.darken_all(track->darken075);
             }
+            if (step && player && hud && prompt < 0 && !paused && frame == 150 && opt.hold == "prompt") start_prompt();  // (headless checks)
             if (prompt >= 0) {
                 fb = frozen;
+                fb.layer_same = false;  // (the frozen picture may be one that was: this is not what is shown)
                 const bool* keys = SDL_GetKeyboardState(nullptr);
                 const auto pn = input.pad_nav();  // (B answers as Esc, an event)
                 const bool now[4] = {keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_LEFT] || pn.up || pn.left,
@@ -2204,6 +2283,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
             } else if (paused) {
                 fb = frozen;
+                fb.layer_same = false;  // (the frozen picture may be one that was: this is not what is shown)
                 // --hold pause: headless looks at the panel (pausevol: the volume bar, after
                 // pressing previous, volume -, mode, volume - and eject)
                 const bool scripted = opt.hold.find("pause") != std::string::npos;
@@ -2277,6 +2357,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         fc_x = mid[0] - std::cos(pch) * std::sin(a) * 700.0f;
                         fc_y = mid[1] - std::sin(pch) * 700.0f;
                         fc_z = mid[2] + std::cos(a) * std::cos(pch) * 700.0f;
+                        if (opt.hold.find("editball") != std::string::npos) {
+                            edit_ball = true;
+                            edit_ball_at = mid;
+                        }
                         if (opt.hold.find("editmeet") != std::string::npos && editor->meet()) edit_changed("MET HALF WAY");
                     }
                 }
@@ -2513,6 +2597,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (not in track edit mode: picking and its markers need the software renderer's depths)
                 scr::SceneSink* const hw_sink = opt.hardware && !(freecam && (editing || wire)) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
+                // (soft shadows take the place of the original's)
+                const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
+                if (hw_sink) {
+                    const Sun& s = suns[opt.track];
+                    hw_sink->set_sun(s.x, s.y, s.z, s.strength);
+                }
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
                 // between game steps the layer over the scene stays as it is (the HUD shows the race,
                 // which only moves with the steps)
@@ -2521,6 +2611,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 fb.layer_same = keep_layer;
                 if (hw_sink && !keep_layer) fb.clear_layer();
                 renderer3d.set_sink(hw_sink);
+                car_depth_for(hw_sink);
                 renderer3d.begin(*track, view_cam, fb, 0, true);
                 renderer3d.draw_placements();
                 for (size_t oi = 0; oi < obstacles.list.size(); ++oi) {
@@ -2652,10 +2743,14 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             renderer3d.draw_model(*smoke_model, spose);
                         }
                     // the car's part table (lean, suspension, steering, wheel roll)
-                    player->race.player.part_poses(player->model, player->model_parts, player->part_poses, step && !freecam);
+                    player->race.player.part_poses(player->model, player->model_parts, player->part_poses, step && !freecam, body_lean());
                     pose.parts = &player->part_poses;
                     if ((player->camera.car_visible || freecam) && !opt.attract) {
-                        if (shadow) renderer3d.draw_model(*shadow, sh);
+                        if (shadow && !soft_shadows) renderer3d.draw_model(*shadow, sh);
+                        renderer3d.draw_model(player->model, pose);
+                    } else if (soft_shadows && !opt.attract) {
+                        // (from the driver's seat: the car's shadow only)
+                        pose.shadow_only = true;
                         renderer3d.draw_model(player->model, pose);
                     }
                     // ghost_sync_render_object: where the ghost was at this lap time
@@ -2716,7 +2811,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         osh.az = player->cpu_shadow[i][1];
                         osh.env = nullptr;
                         osh.depth_bias = kShadowBias;
-                        if (shadow) renderer3d.draw_model(*shadow, osh);
+                        if (shadow && !soft_shadows) renderer3d.draw_model(*shadow, osh);
                         // opponent_sync_render_object's part table: the body sections lean
                         // (pitch_ofs, roll_ofs), every wheel rolls by speed / 15 a frame
                         // (all at once: the renderer keeps pointers to the poses until the
@@ -2749,18 +2844,16 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     }
                 }
                 for (const auto& c : cars) {
-                    if (shadow) renderer3d.draw_model(*shadow, c.pose);
-                    renderer3d.draw_model(c.model, c.pose);
+                    if (shadow && !soft_shadows) renderer3d.draw_model(*shadow, c.pose);
+                    scr::Pose pose = c.pose;
+                    if (!c.parts.empty()) pose.parts = &c.parts;
+                    renderer3d.draw_model(c.model, pose);
                 }
                 renderer3d.flush_geometry();
                 mark(scr::prof::Geometry);
                 renderer3d.finish();
                 renderer3d.set_sink(nullptr);
                 mark(scr::prof::Fill);
-                if (hw_sink) {
-                    const Sun& s = suns[opt.track];
-                    hw_sink->set_sun(s.x, s.y, s.z, s.strength);
-                }
                 if (hw_sink && opt.reflections > 0) {
                     // the reflections' cube around the player's car (ours): every face every picture, the
                     // track only, to a shorter distance (twice the size and distance with HIGH)
@@ -2966,6 +3059,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                 editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
                                                   k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
                     editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f);
+                    if (edit_ball) {
+                        if (!opt.headless && window && !edit_look) {
+                            float wx, wy, mx, my;
+                            SDL_GetMouseState(&wx, &wy);
+                            mouse_to_fb(wx, wy, mx, my);
+                            edit_ball_at = editor->ball_at(cam, fb, &renderer3d, mx, my, edit_hover, edit_ball_far);
+                        }
+                        editor->draw_ball(cam, fb, edit_ball_at, edit_ball_radius, edit_colors);
+                    }
                     const char* const kHelp[] = {
                         opt.pure_depth ? "EDIT MODE: DEPTH PURE (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK"
                                        : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
@@ -2975,6 +3077,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
+                        edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                     };
                     const int ts = std::max(1, fb.height() / 300);
@@ -2984,6 +3087,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         ty += 10 * ts;
                     }
                     if (!edit_note.empty()) scr::draw_overlay_text(fb, 4 * ts, ty, edit_note, edit_colors.hover, edit_colors.shadow, ts);
+                    if (edit_ball) {
+                        char buf[64];
+                        std::snprintf(buf, sizeof buf, "BALL OF %.4g UNITS  %zu CORNERS IN IT", double(edit_ball_radius), editor->corners_in(edit_ball_at, edit_ball_radius).size());
+                        scr::draw_overlay_text(fb, 4 * ts, ty + 10 * ts, buf, edit_colors.selected, edit_colors.shadow, ts);
+                    }
                 }
                 if (view_note_timer > 0.0f && hud && !keep_layer) {
                     // F9's note: the new view distance
@@ -2995,217 +3103,221 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hsurf.text(hud->fonts, (hsurf.width() - hsurf.measure(hud->fonts, note, 1)) / 2, 0x50 * hud->scale, note, 1, 0);
                 }
             } else if (menu) {
-                scr::MenuKeys mk;
-                bool script_back = false, script_b = false;  // --menu-keys padback / padb
-                // the default keys and pad buttons, whatever the bindings (Start as Enter)
-                const auto nv = input.nav();
-                // (B on the main page would quit the game: only Esc does that)
-                const bool top = menu->mode == 0 && menu->page == 0 && menu->page_stack.empty();
-                mk.esc = top ? bool(SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_ESCAPE]) : nv.esc;
-                mk.enter = nv.enter || nv.start;
-                mk.up = nv.up;
-                mk.down = nv.down;
-                mk.left = nv.left;
-                mk.right = nv.right;
-                // scripted keys: "frame:key" held for that one frame
-                for (size_t pos = 0; pos < opt.menu_keys.size();) {
-                    size_t end = opt.menu_keys.find(',', pos);
-                    if (end == std::string::npos) end = opt.menu_keys.size();
-                    const std::string item = opt.menu_keys.substr(pos, end - pos);
-                    pos = end + 1;
-                    const size_t colon = item.find(':');
-                    // "frame:key", or "first-last:key" held over those frames
-                    char* dash = nullptr;
-                    const uint64_t first = std::strtoull(item.c_str(), &dash, 10);
-                    const uint64_t last_frame = dash && *dash == '-' ? std::strtoull(dash + 1, nullptr, 10) : first;
-                    if (colon == std::string::npos || frame < first || frame > last_frame) continue;
-                    const std::string k = item.substr(colon + 1);
-                    script_back |= k == "padback";
-                    script_b |= k == "padb";  // B on a pad without Back
-                    mk.esc |= k == "esc";
-                    mk.enter |= k == "enter";
-                    mk.up |= k == "up";
-                    mk.down |= k == "down";
-                    mk.left |= k == "left";
-                    mk.right |= k == "right";
-                }
-                // OPTIONS > CONTROLS (ours): the lines' texts from the bindings, the rebinding
-                // screen's requests, RUMBLE and PAD (saved and used straight away)
-                {
-                    scr::input::Bindings& bd = input.bindings;
-                    const scr::input::Bindings before = bd;
-                    if (const auto c = input.poll_capture(); c.done) {
-                        if (!c.cancelled) bd.assign(capture_action, capture_pad, c.bind);
-                        capture_action = -1;
-                        nav_block = true;  // (what was pressed must not also work the menu)
+                if (step) {
+                    menu_stepped = true;
+                    scr::MenuKeys mk;
+                    bool script_back = false, script_b = false;  // --menu-keys padback / padb
+                    // the default keys and pad buttons, whatever the bindings (Start as Enter)
+                    const auto nv = input.nav();
+                    // (B on the main page would quit the game: only Esc does that)
+                    const bool top = menu->mode == 0 && menu->page == 0 && menu->page_stack.empty();
+                    mk.esc = top ? bool(SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_ESCAPE]) : nv.esc;
+                    mk.enter = nv.enter || nv.start;
+                    mk.up = nv.up;
+                    mk.down = nv.down;
+                    mk.left = nv.left;
+                    mk.right = nv.right;
+                    // scripted keys: "frame:key" held for that one frame
+                    for (size_t pos = 0; pos < opt.menu_keys.size();) {
+                        size_t end = opt.menu_keys.find(',', pos);
+                        if (end == std::string::npos) end = opt.menu_keys.size();
+                        const std::string item = opt.menu_keys.substr(pos, end - pos);
+                        pos = end + 1;
+                        const size_t colon = item.find(':');
+                        // "frame:key", or "first-last:key" held over those frames
+                        char* dash = nullptr;
+                        const uint64_t first = std::strtoull(item.c_str(), &dash, 10);
+                        const uint64_t last_frame = dash && *dash == '-' ? std::strtoull(dash + 1, nullptr, 10) : first;
+                        if (colon == std::string::npos || frame < first || frame > last_frame) continue;
+                        const std::string k = item.substr(colon + 1);
+                        script_back |= k == "padback";
+                        script_b |= k == "padb";  // B on a pad without Back
+                        mk.esc |= k == "esc";
+                        mk.enter |= k == "enter";
+                        mk.up |= k == "up";
+                        mk.down |= k == "down";
+                        mk.left |= k == "left";
+                        mk.right |= k == "right";
                     }
-                    if (menu->bind_request && capture_action < 0) {
-                        capture_action = menu->bind_request->action;
-                        capture_pad = menu->bind_request->pad;
-                        input.start_capture(capture_pad);
-                    }
-                    menu->bind_request.reset();
-                    if (menu->bind_toggle >= 0) bd.toggle_digital(menu->bind_toggle);
-                    menu->bind_toggle = -1;
-                    if (menu->controls_reset) {
-                        const bool rumble = bd.rumble;
-                        const std::string guid = bd.pad_guid;
-                        bd = scr::input::Bindings::defaults();
-                        bd.rumble = rumble;
-                        bd.pad_guid = guid;
-                        menu->controls_reset = false;
-                    }
-                    bd.rumble = menu->rumble();
-                    if (!bd.rumble && before.rumble) input.stop_rumble();
-                    // PAD: ANY, then the connected controllers (the chosen one stays listed while away)
-                    std::vector<std::string> names{"ANY"}, guids{""};
-                    for (const auto& d : input.devices()) {
-                        names.push_back(d.name);
-                        guids.push_back(d.guid);
-                    }
-                    if (!bd.pad_guid.empty() && std::find(guids.begin(), guids.end(), bd.pad_guid) == guids.end()) {
-                        names.push_back("NOT CONNECTED");
-                        guids.push_back(bd.pad_guid);
-                    }
-                    const int choice = menu->pad_choice();
-                    if (names == menu->pad_names && choice >= 0 && size_t(choice) < guids.size()) bd.pad_guid = guids[size_t(choice)];
-                    const int want = int(std::find(guids.begin(), guids.end(), bd.pad_guid) - guids.begin());
-                    bool changed = false;
-                    if (names != menu->pad_names || want != choice) {
-                        menu->set_pad_choice(want, names);
-                        changed = menu->page == scr::Menu::kControlsPage;
-                    }
-                    for (int a = 0; a < scr::input::kActionCount; ++a) {
-                        auto line = [&](bool on_pad) {
-                            std::string t = scr::input::action_short(a);
-                            if (capture_action == a && capture_pad == on_pad) return t + (on_pad ? " PRESS BUTTON" : " PRESS KEY");
-                            const auto& slots = on_pad ? bd.pad[size_t(a)] : bd.keys[size_t(a)];
-                            bool any = false;
-                            for (const auto& b : slots)
-                                if (b.kind != scr::input::Bind::kNone) {
-                                    t += " " + b.name();
-                                    any = true;
-                                }
-                            return any ? t : t + " -";
-                        };
-                        const std::string k = line(false), pd = line(true);
-                        if (k != menu->key_text[size_t(a)]) changed |= menu->page == scr::Menu::kKeyboardPage;
-                        if (pd != menu->pad_text[size_t(a)]) changed |= menu->page == scr::Menu::kControllerPage;
-                        menu->key_text[size_t(a)] = k;
-                        menu->pad_text[size_t(a)] = pd;
-                    }
-                    if (changed && menu->mode == 0) menu->refresh();
-                    if (!(bd == before) && !shared.controls_path.empty()) bd.save(shared.controls_path);
-                    if (capture_action >= 0 || nav_block) {
-                        // waiting for a key (the menu stands still), then for everything to be let go
-                        if (capture_action < 0 && !mk.esc && !mk.enter && !mk.up && !mk.down && !mk.left && !mk.right)
-                            nav_block = false;
-                        mk = scr::MenuKeys{};
-                    }
-                }
-                menu->update(mk, clock.frame_time());
-                // The main page's way out on a pad (ours): Back quits as Esc does there; a pad
-                // without Back holds B for 2 seconds (the ring in the corner fills, shown after
-                // 0.2 s so a tap shows nothing). Game time: headless runs count frames.
-                {
-                    const bool top_page = menu->mode == 0 && menu->page == 0 && menu->page_stack.empty() && capture_action < 0;
-                    const bool back = input.back_held() || script_back;
-                    if (top_page && back && !pad_back_was) menu->quit = true;
-                    pad_back_was = back;
-                    if (top_page && (input.b_held_without_back() || script_b)) {
-                        quit_hold += clock.frame_time();
-                        if (quit_hold >= kQuitHold) menu->quit = true;
-                    } else {
-                        quit_hold = 0;
-                    }
-                }
-                if (menu->music_midi() != shared.music_midi) {
-                    // CD MUSIC / MIDI MUSIC: the menu tune again from the other source, saved
-                    shared.music_midi = menu->music_midi();
-                    start_music(scr::kCdTrackMenu, scr::kMusicMenu);
-                    save_menu();
-                }
-                if (menu->volumes() != shared.volumes) {
-                    // the SOUND page: heard (the menu's music and clicks) and saved straight away
-                    shared.volumes = menu->volumes();
-                    apply_group_volumes();
-                    save_menu();
-                }
-                if (scr::VideoSettings mv = menu->video(); !(mv == menu_video) || menu->video_apply) {
-                    // OPTIONS > VIDEO: saved and used straight away (distance, detail, far models
-                    // and mipmaps are for the races)
-                    scr::VideoSettings now = video_from(opt);
-                    // (the hardware renderer draws with OpenGL: choosing it chooses OpenGL, and
-                    // Direct3D the software renderer)
-                    if (mv.hardware != now.hardware && mv.hardware && !mv.opengl) {
-                        mv.opengl = true;
-                        menu->set_video(mv);
-                    } else if (mv.opengl != now.opengl && !mv.opengl && mv.hardware) {
-                        mv.hardware = false;
-                        menu->set_video(mv);
-                    }
-                    menu_video = mv;
-                    shared.saved_video = mv;
-                    save_menu();
-                    if (mv.vsync != opt.vsync && !opt.headless) presenter().set_vsync(mv.vsync);
-                    const bool new_api = mv.opengl != now.opengl;
-                    now.opengl = mv.opengl;
-                    now.hardware = mv.hardware;
-                    now.filter = mv.filter;
-                    now.aniso = mv.aniso;
-                    now.msaa = mv.msaa;
-                    now.fog = mv.fog;
-                    now.scaling = mv.scaling;
-                    now.textures = mv.textures;
-                    now.reflections = mv.reflections;
-                    now.specular = mv.specular;
-                    now.pure_depth = mv.pure_depth;
-                    const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
-                    now.widescreen = mv.widescreen;
-                    now.view_distance = mv.view_distance;
-                    now.vsync = mv.vsync;
-                    now.frame_limit = mv.frame_limit;
-                    now.lod = mv.lod;
-                    now.mipmaps = mv.mipmaps;
-                    if (new_picture) now = mv;
-                    apply_video(opt, now, true);
-                    if (new_picture) {
-                        // fullscreen and RES: the window and the picture at once
-                        SDL_Log("video: %s, %s, %s", mv.fullscreen ? "fullscreen" : "window", mv.widescreen ? "widescreen" : "4:3",
-                                mv.width ? (std::to_string(mv.width) + "x" + std::to_string(mv.height)).c_str() : "native");
-                        if (!opt.headless) apply_window(window, opt);
-                    }
-                    if (new_api && (!opt.headless || opt.hidden)) {
-                        // API: the window made again for the other way of drawing into it, where
-                        // it was and as large (the new presenter needs the backdrop again)
-                        int x = SDL_WINDOWPOS_UNDEFINED, y = SDL_WINDOWPOS_UNDEFINED, w = 0, h = 0;
-                        if (!opt.fullscreen) {
-                            SDL_GetWindowPosition(window, &x, &y);
-                            SDL_GetWindowSize(window, &w, &h);
+                    // OPTIONS > CONTROLS (ours): the lines' texts from the bindings, the rebinding
+                    // screen's requests, RUMBLE and PAD (saved and used straight away)
+                    {
+                        scr::input::Bindings& bd = input.bindings;
+                        const scr::input::Bindings before = bd;
+                        if (const auto c = input.poll_capture(); c.done) {
+                            if (!c.cancelled) bd.assign(capture_action, capture_pad, c.bind);
+                            capture_action = -1;
+                            nav_block = true;  // (what was pressed must not also work the menu)
                         }
-                        close_display(display);
-                        if (!open_display(display, opt, opt.video_api, x, y, w, h)) {
-                            // (not even SDL's renderer any more: nothing left to show the game with)
-                            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "video: %s", SDL_GetError());
-                            if (!opt.headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Screamer HD", SDL_GetError(), nullptr);
-                            std::exit(1);
+                        if (menu->bind_request && capture_action < 0) {
+                            capture_action = menu->bind_request->action;
+                            capture_pad = menu->bind_request->pad;
+                            input.start_capture(capture_pad);
                         }
-                        // (OpenGL not to be had: the menu shows what is used)
-                        opt.video_api = presenter().api();
-                        if (!opt.headless) set_fullscreen(window, opt.fullscreen, opt.video_api == scr::video::Api::OpenGL);
-                        if (presenter().api() != (mv.opengl ? scr::video::Api::OpenGL : scr::video::Api::Sdl)) {
-                            menu_video.opengl = !mv.opengl;
-                            shared.saved_video = menu_video;
-                            menu->set_video(menu_video);
-                            save_menu();
+                        menu->bind_request.reset();
+                        if (menu->bind_toggle >= 0) bd.toggle_digital(menu->bind_toggle);
+                        menu->bind_toggle = -1;
+                        if (menu->controls_reset) {
+                            const bool rumble = bd.rumble;
+                            const std::string guid = bd.pad_guid;
+                            bd = scr::input::Bindings::defaults();
+                            bd.rumble = rumble;
+                            bd.pad_guid = guid;
+                            menu->controls_reset = false;
                         }
-                        bars_of = nullptr;
-                        bars_set = false;
+                        bd.rumble = menu->rumble();
+                        if (!bd.rumble && before.rumble) input.stop_rumble();
+                        // PAD: ANY, then the connected controllers (the chosen one stays listed while away)
+                        std::vector<std::string> names{"ANY"}, guids{""};
+                        for (const auto& d : input.devices()) {
+                            names.push_back(d.name);
+                            guids.push_back(d.guid);
+                        }
+                        if (!bd.pad_guid.empty() && std::find(guids.begin(), guids.end(), bd.pad_guid) == guids.end()) {
+                            names.push_back("NOT CONNECTED");
+                            guids.push_back(bd.pad_guid);
+                        }
+                        const int choice = menu->pad_choice();
+                        if (names == menu->pad_names && choice >= 0 && size_t(choice) < guids.size()) bd.pad_guid = guids[size_t(choice)];
+                        const int want = int(std::find(guids.begin(), guids.end(), bd.pad_guid) - guids.begin());
+                        bool changed = false;
+                        if (names != menu->pad_names || want != choice) {
+                            menu->set_pad_choice(want, names);
+                            changed = menu->page == scr::Menu::kControlsPage;
+                        }
+                        for (int a = 0; a < scr::input::kActionCount; ++a) {
+                            auto line = [&](bool on_pad) {
+                                std::string t = scr::input::action_short(a);
+                                if (capture_action == a && capture_pad == on_pad) return t + (on_pad ? " PRESS BUTTON" : " PRESS KEY");
+                                const auto& slots = on_pad ? bd.pad[size_t(a)] : bd.keys[size_t(a)];
+                                bool any = false;
+                                for (const auto& b : slots)
+                                    if (b.kind != scr::input::Bind::kNone) {
+                                        t += " " + b.name();
+                                        any = true;
+                                    }
+                                return any ? t : t + " -";
+                            };
+                            const std::string k = line(false), pd = line(true);
+                            if (k != menu->key_text[size_t(a)]) changed |= menu->page == scr::Menu::kKeyboardPage;
+                            if (pd != menu->pad_text[size_t(a)]) changed |= menu->page == scr::Menu::kControllerPage;
+                            menu->key_text[size_t(a)] = k;
+                            menu->pad_text[size_t(a)] = pd;
+                        }
+                        if (changed && menu->mode == 0) menu->refresh();
+                        if (!(bd == before) && !shared.controls_path.empty()) bd.save(shared.controls_path);
+                        if (capture_action >= 0 || nav_block) {
+                            // waiting for a key (the menu stands still), then for everything to be let go
+                            if (capture_action < 0 && !mk.esc && !mk.enter && !mk.up && !mk.down && !mk.left && !mk.right)
+                                nav_block = false;
+                            mk = scr::MenuKeys{};
+                        }
                     }
-                    resize_menu_picture();
-                    menu->video_apply = false;
+                    menu->update(mk, clock.frame_time());
+                    // The main page's way out on a pad (ours): Back quits as Esc does there; a pad
+                    // without Back holds B for 2 seconds (the ring in the corner fills, shown after
+                    // 0.2 s so a tap shows nothing). Game time: headless runs count frames.
+                    {
+                        const bool top_page = menu->mode == 0 && menu->page == 0 && menu->page_stack.empty() && capture_action < 0;
+                        const bool back = input.back_held() || script_back;
+                        if (top_page && back && !pad_back_was) menu->quit = true;
+                        pad_back_was = back;
+                        if (top_page && (input.b_held_without_back() || script_b)) {
+                            quit_hold += clock.frame_time();
+                            if (quit_hold >= kQuitHold) menu->quit = true;
+                        } else {
+                            quit_hold = 0;
+                        }
+                    }
+                    if (menu->music_midi() != shared.music_midi) {
+                        // CD MUSIC / MIDI MUSIC: the menu tune again from the other source, saved
+                        shared.music_midi = menu->music_midi();
+                        start_music(scr::kCdTrackMenu, scr::kMusicMenu);
+                        save_menu();
+                    }
+                    if (menu->volumes() != shared.volumes) {
+                        // the SOUND page: heard (the menu's music and clicks) and saved straight away
+                        shared.volumes = menu->volumes();
+                        apply_group_volumes();
+                        save_menu();
+                    }
+                    if (scr::VideoSettings mv = menu->video(); !(mv == menu_video) || menu->video_apply) {
+                        // OPTIONS > VIDEO: saved and used straight away (distance, detail, far models
+                        // and mipmaps are for the races)
+                        scr::VideoSettings now = video_from(opt);
+                        // (the hardware renderer draws with OpenGL: choosing it chooses OpenGL, and
+                        // Direct3D the software renderer)
+                        if (mv.hardware != now.hardware && mv.hardware && !mv.opengl) {
+                            mv.opengl = true;
+                            menu->set_video(mv);
+                        } else if (mv.opengl != now.opengl && !mv.opengl && mv.hardware) {
+                            mv.hardware = false;
+                            menu->set_video(mv);
+                        }
+                        menu_video = mv;
+                        shared.saved_video = mv;
+                        save_menu();
+                        if (mv.vsync != opt.vsync && !opt.headless) presenter().set_vsync(mv.vsync);
+                        const bool new_api = mv.opengl != now.opengl;
+                        now.opengl = mv.opengl;
+                        now.hardware = mv.hardware;
+                        now.filter = mv.filter;
+                        now.aniso = mv.aniso;
+                        now.msaa = mv.msaa;
+                        now.fog = mv.fog;
+                        now.scaling = mv.scaling;
+                        now.textures = mv.textures;
+                        now.reflections = mv.reflections;
+                        now.specular = mv.specular;
+                        now.shadows = mv.shadows;
+                        now.pure_depth = mv.pure_depth;
+                        const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
+                        now.widescreen = mv.widescreen;
+                        now.view_distance = mv.view_distance;
+                        now.vsync = mv.vsync;
+                        now.frame_limit = mv.frame_limit;
+                        now.lod = mv.lod;
+                        now.mipmaps = mv.mipmaps;
+                        if (new_picture) now = mv;
+                        apply_video(opt, now, true);
+                        if (new_picture) {
+                            // fullscreen and RES: the window and the picture at once
+                            SDL_Log("video: %s, %s, %s", mv.fullscreen ? "fullscreen" : "window", mv.widescreen ? "widescreen" : "4:3",
+                                    mv.width ? (std::to_string(mv.width) + "x" + std::to_string(mv.height)).c_str() : "native");
+                            if (!opt.headless) apply_window(window, opt);
+                        }
+                        if (new_api && (!opt.headless || opt.hidden)) {
+                            // API: the window made again for the other way of drawing into it, where
+                            // it was and as large (the new presenter needs the backdrop again)
+                            int x = SDL_WINDOWPOS_UNDEFINED, y = SDL_WINDOWPOS_UNDEFINED, w = 0, h = 0;
+                            if (!opt.fullscreen) {
+                                SDL_GetWindowPosition(window, &x, &y);
+                                SDL_GetWindowSize(window, &w, &h);
+                            }
+                            close_display(display);
+                            if (!open_display(display, opt, opt.video_api, x, y, w, h)) {
+                                // (not even SDL's renderer any more: nothing left to show the game with)
+                                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "video: %s", SDL_GetError());
+                                if (!opt.headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Screamer HD", SDL_GetError(), nullptr);
+                                std::exit(1);
+                            }
+                            // (OpenGL not to be had: the menu shows what is used)
+                            opt.video_api = presenter().api();
+                            if (!opt.headless) set_fullscreen(window, opt.fullscreen, opt.video_api == scr::video::Api::OpenGL);
+                            if (presenter().api() != (mv.opengl ? scr::video::Api::OpenGL : scr::video::Api::Sdl)) {
+                                menu_video.opengl = !mv.opengl;
+                                shared.saved_video = menu_video;
+                                menu->set_video(menu_video);
+                                save_menu();
+                            }
+                            bars_of = nullptr;
+                            bars_set = false;
+                        }
+                        resize_menu_picture();
+                        menu->video_apply = false;
+                    }
+                    for (int sfx : menu->sounds) mixer.play(sfx);
                 }
-                for (int sfx : menu->sounds) mixer.play(sfx);
                 // (only a picture that will be shown: a slow picture at a large size must not
                 // keep the steps from catching up, or nothing would be shown at all)
                 // (the hardware renderer: the menus' 3D on the graphics card, the car select's car in its paint)
@@ -3219,7 +3331,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (menu_sink) fb.clear_layer();
                 fb.scene_flip_x = fb.scene_flip_y = false;
                 renderer3d.set_sink(menu_sink);
-                if (!skip_draw) menu->draw(fb, renderer3d);
+                car_depth_for(menu_sink);
+                if (!skip_draw) menu->draw(fb, renderer3d, alpha);
                 renderer3d.set_sink(nullptr);
                 if (!skip_draw && quit_hold > kQuitHoldShow) {
                     // the hold to quit: a ring in the bottom right corner filling clockwise from the top
@@ -3348,7 +3461,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (bars_of) make_bars(*bars_of);
             }
             // (fading with the menu)
-            if (bars_set && bars_of) backdrop = std::clamp(menu->brightness, 0.0f, 1.0f);
+            if (bars_set && bars_of) backdrop = std::clamp(menu->shown_brightness(), 0.0f, 1.0f);
         }
         presenter().draw(dst, backdrop);
 

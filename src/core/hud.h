@@ -61,7 +61,11 @@ enum class HudAnchor { Centre, Left, Right, Sides };
 // STARTH.EXE's, for the *H assets) onto a framebuffer of any size.
 class HudSurface {
 public:
-    explicit HudSurface(Framebuffer& fb, int scale = 1);
+    // pictures: draws into these instead, at the HUD's own size (prepare_pictures).
+    explicit HudSurface(Framebuffer& fb, int scale = 1, HudPictures* pictures = nullptr);
+    // fb's HudPictures (Framebuffer::hud) for that scale, made where needed; null where the picture is
+    // smaller than the HUD.
+    static HudPictures* prepare_pictures(Framebuffer& fb, int scale);
     int width() const { return w_; }   // 320 * scale
     int height() const { return h_; }  // 200 * scale
     // (also puts the clip back: on a wide picture x may then run past 0 and width() on the
@@ -85,8 +89,11 @@ public:
 
 private:
     int offset(int x) const;
+    int side(int x) const;  // 0 the left of a wide picture, 1 the middle, 2 the right
+    Framebuffer& target(int x) { return pictures_ ? pictures_->side[size_t(side(x))] : fb_; }
     static void darken_layer(uint8_t* row, uint8_t* cover, int n, const std::array<uint8_t, 256>& t);
     Framebuffer& fb_;
+    HudPictures* pictures_ = nullptr;
     int w_, h_;
     float sx_, sy_;
     int spare_ = 0;  // wide pictures: the columns of the picture the w_ columns leave free

@@ -25,6 +25,7 @@ void Framebuffer::clear(uint8_t index) { std::fill(pixels_.begin(), pixels_.end(
 
 void Framebuffer::set_layered(bool on) {
     if (on == layered()) return;
+    hud.reset();
     layer_same = false;
     if (on) {
         cover_.assign(pixels_.size(), 0);
@@ -60,6 +61,10 @@ void Framebuffer::clear_layer() {
     }
     scene_brightness = 1.0f;
     scene_flip_x = scene_flip_y = false;
+    if (hud && hud->used) {
+        for (Framebuffer& s : hud->side) s.clear_layer();
+        hud->used = false;
+    }
 }
 
 void Framebuffer::fill_rect(int x, int y, int w, int h, uint8_t index) {

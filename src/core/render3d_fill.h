@@ -72,6 +72,9 @@ struct Fill {
     uint8_t bias_test_only; // depth_bias only decides whether a pixel is drawn; the depth written is the real one
     float depth_bias;       // in units of d = 128 - z
     float edge_slack;       // pixels the polygon reaches past its edges
+    // (ours, hardware renderer) the ground under a car by depth: its 1/d at the screen's x, y is
+    // ground[0] * x + ground[1] * y + ground[2] (all 0: none). What is under it counts as on it.
+    float ground[3];
 };
 
 struct Tri {

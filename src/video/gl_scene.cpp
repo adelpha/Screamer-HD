@@ -12,12 +12,13 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <map>
 #include <array>
 #include <atomic>
 #include <thread>
 #include <cmath>
 #include <cstring>
-#include <map>
+
 #include <memory>
 #include <set>
 #include <optional>
@@ -36,6 +37,8 @@ constexpr int kMaxGroups = 11;
 constexpr int kCubeUnit = 15;  // the reflections' cube (after the groups' units)
 constexpr int kFirstGroupUnit = 4;
 constexpr float kMeshSlack = 0.35f;  // (render3d.cpp's kEdgeSlack)
+constexpr int kShadowUnit = 22;  // the shadow picture
+constexpr int kMaxShadows = 16, kShadowGrid = 4, kShadowTile = 512;  // (as in the shaders)
 constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the vertex shader's)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
@@ -52,9 +55,10 @@ struct Vertex {
     // a sealed sliver's moved-out edges meet far beyond its corners, and are cut off there.
     float x0, y0, x1, y1;
     float iza, izb, izc;  // Fill::cap_iz: the corners' 1/z (0: not)
+    float ground;         // Fill::ground here (0: none)
     float nxz, nyz, nzz;  // (ours) the smooth normal (camera space) times 1/z: interpolated like u/z
 };
-static_assert(sizeof(Vertex) == 104);
+static_assert(sizeof(Vertex) == 108);
 
 enum Flags : int16_t { kClampUv = 1, kSealBehind = 2, kTexels = 4, kTrueDepth = 8, kReflectShift = 5, kGloss = 128 };  // (bits 5-6: Fill::reflect)
 
@@ -68,6 +72,8 @@ layout(location = 5) in vec2 a_layer;   // the layer's width and height
 layout(location = 8) in vec3 a_izs;     // the corners' 1/z, 0: the plane's past the edges
 layout(location = 6) in vec4 a_box;     // the pixels the triangle may cover: x0, y0, x1, y1 (inclusive)
 layout(location = 7) in vec3 a_nz;      // the normal / z
+layout(location = 9) in float a_ground; // the ground's 1/z (a car by depth), 0: none
+noperspective out float v_ground;
 noperspective out vec3 v_nz;
 uniform vec2 u_size;
 noperspective out float v_iz;
@@ -78,6 +84,7 @@ flat out vec4 v_fill2;
 flat out vec2 v_layer;
 flat out vec4 v_box;
 flat out vec3 v_izs;
+flat out int v_shadow;     // its own shadow (-1: none)
 flat out int v_plain;
 flat out int v_face;
 out vec2 v_uv;
@@ -95,6 +102,8 @@ void main() {
     v_box = a_box;
     v_izs = a_izs;
     v_nz = a_nz;
+    v_ground = a_ground;
+    v_shadow = ((a_fill.w >> 5) & 3) != 0 ? -2 : -1;  // (a car of the CPU's triangles: it does not know its own)
 }
 )";
 
@@ -112,6 +121,7 @@ uniform vec4 u_lens;       // cx, cy, fx, fy
 uniform float u_slack;     // pixels the road's edges are moved out
 uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
+noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
 noperspective out vec2 v_uvz;
@@ -121,6 +131,7 @@ flat out vec4 v_fill2;
 flat out vec2 v_layer;
 flat out vec4 v_box;
 flat out vec3 v_izs;
+flat out int v_shadow;     // its own shadow (-1: none)
 flat out int v_plain;
 out vec2 v_uv;
 
@@ -158,6 +169,7 @@ void main() {
     v_fill2 = v_box = vec4(0.0);
     v_layer = vec2(1.0);
     v_izs = vec3(0.0);
+    v_shadow = -1;
     v_plain = 0;
     // the face's draw lists, by where the eye is in the part's own space
     int lists = int(t5.y);
@@ -181,8 +193,8 @@ void main() {
     int mi = int(t5.x);
     vec4 m0 = vec4(-1.0, 0.0, 1.0, 0.0), m1 = vec4(1.0);
     if (mi >= 0) {
-        m0 = texelFetch(u_mats, mi * 2);          // group, layer, frames
-        m1 = texelFetch(u_mats, mi * 2 + 1);      // layer size, material size
+        m0 = texelFetch(u_mats, mi * 3);          // group, layer, frames
+        m1 = texelFetch(u_mats, mi * 3 + 1);      // layer size, material size
     }
     int group = int(m0.x), layer = 0;
     if (group >= 0) {
@@ -262,6 +274,218 @@ void main() {
 }
 )";
 
+// Moving objects from their meshes (core/track_mesh.h, ObjectMesh): per corner, what
+// Renderer::draw_model_into and draw_polygon do on the CPU. What to draw is a list: which triangle,
+// which of SceneFrame::object_parts.
+constexpr const char* kObjectVs = R"(#version 330 core
+uniform samplerBuffer u_tris, u_parts, u_mats;
+uniform isamplerBuffer u_list;
+uniform mat3 u_view6[6];
+#define u_view u_view6[FACE]
+flat out int v_face;
+uniform vec3 u_shift;      // the camera from the one the parts' origins are from
+uniform vec4 u_lens;
+uniform int u_anim;
+uniform int u_first;       // the first of the list that is drawn
+uniform int u_ground;      // the bodywork below the ground counts as on it (Fill::ground)
+uniform vec2 u_size;
+noperspective out float v_ground;
+noperspective out vec3 v_nz;
+noperspective out float v_iz;
+noperspective out vec2 v_uvz;
+noperspective out vec3 v_w;
+flat out ivec4 v_fill;
+flat out vec4 v_fill2;
+flat out vec2 v_layer;
+flat out vec4 v_box;
+flat out vec3 v_izs;
+flat out int v_shadow;     // its own shadow (-1: none)
+flat out int v_plain;
+out vec2 v_uv;
+
+const float kNear = 16.0;
+void hide() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
+
+int list_of(vec3 e) {
+    int i = e.y < 0.0 ? 8 : 0;
+    float x = e.x, z = e.z;
+    if (x >= 0.0) {
+        if (z >= 0.0) return i + (z > x ? 0 : 1);
+        return i + 2 + (-z > x ? 1 : 0);
+    }
+    x = -x;
+    if (z < 0.0) return i + 4 + (-z > x ? 0 : 1);
+    return i + 6 + (z > x ? 1 : 0);
+}
+
+// the glass's texture coordinates: the view direction reflected off the corner's normal
+vec2 env_uv(vec3 p, vec3 n, vec2 scroll, vec2 size) {
+    float len = length(p);
+    vec3 v = len > 0.0 ? p / len : vec3(0.0);
+    float d2 = 2.0 * dot(v, n);
+    return (roundEven(vec2(n.x * d2 - v.x, n.z * d2 - v.z) * 127.0) + 127.0 - scroll) * size / 256.0;
+}
+
+void main() {
+    v_face = FACE;
+#ifdef LAYERED
+    gl_Layer = FACE;
+#endif
+    ivec2 what = texelFetch(u_list, u_first + gl_VertexID / 3).xy;
+    int t = what.x * 12, k = gl_VertexID % 3, inst = what.y * 6;
+    vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
+    vec4 t4 = texelFetch(u_tris, t + 4), t5 = texelFetch(u_tris, t + 5);
+    vec4 p0 = texelFetch(u_parts, inst), p1 = texelFetch(u_parts, inst + 1), p2 = texelFetch(u_parts, inst + 2);
+    vec4 p3 = texelFetch(u_parts, inst + 3), p4 = texelFetch(u_parts, inst + 4), p5 = texelFetch(u_parts, inst + 5);
+    mat3 rot = mat3(p0.xyz, p1.xyz, p2.xyz);
+    vec3 origin = vec3(p0.w, p1.w, p2.w) - u_shift;
+    int bits = int(t3.w), bits2 = int(t4.w);
+    v_nz = vec3(0.0);
+    v_iz = 1.0;
+    v_uvz = v_uv = vec2(0.0);
+    v_w = vec3(1.0);
+    v_fill = ivec4(0);
+    v_fill2 = v_box = vec4(0.0);
+    v_layer = vec2(1.0);
+    v_izs = vec3(0.0);
+    v_shadow = int(p5.z);
+    v_plain = 0;
+    v_ground = 0.0;
+    int lists = int(t5.y);
+    if (lists != 65535 && ((lists >> list_of(-(origin * rot))) & 1) == 0) { hide(); return; }
+    mat3 to_cam = u_view * rot;
+    vec3 o = u_view * origin;
+    vec3 a = to_cam * t0.xyz + o, b = to_cam * t1.xyz + o, c = to_cam * t2.xyz + o;
+    if ((bits & 2048) != 0) {
+        if (dot(a, cross(b - a, c - a)) > 0.0) { hide(); return; }
+    } else {
+        float facing = dot(a, to_cam * t4.xyz);
+        if ((bits2 & 32) != 0 ? facing >= 0.0 : facing < 0.0) { hide(); return; }
+    }
+
+    int mode = bits & 7;
+    int flags = (bits & 8) != 0 ? 1 : 0;
+    int rc = bits2 & 3;
+    flags |= rc << 5;
+    int mi = int(t5.x);
+    vec4 m0 = vec4(-1.0, 0.0, 1.0, 0.0), m1 = vec4(1.0), m2 = vec4(-1.0, -1.0, 0.0, 0.0);
+    if (mi >= 0) {
+        m0 = texelFetch(u_mats, mi * 3);
+        m1 = texelFetch(u_mats, mi * 3 + 1);
+        m2 = texelFetch(u_mats, mi * 3 + 2);
+    }
+    int group = int(m0.x), layer = 0;
+    float flat_color = t5.w;
+    if (group >= 0) {
+        int frames = int(t5.z), anim = int(p3.y), have = int(m0.z);
+        // (frames * reflection >> 16: the product in two halves, it may be past 31 bits)
+        int refl = int(p3.z);
+        int frame = (bits2 & 8) != 0 ? (frames * (refl >> 8) + ((frames * (refl & 255)) >> 8)) >> 8
+                                     : (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
+        int f = ((frame % have) + have) % have;
+        layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
+        if ((bits & 32) != 0) flags |= 4;
+        if (rc != 0 && (flags & 4) != 0 && mode != 2 && m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0) {
+            flags |= 128;
+            flat_color = m2.y + float(f);
+        }
+    } else if (mode < 2) {
+        mode = 2;
+    }
+    float bias = p3.x + ((bits2 & 4) != 0 ? p5.y : 0.0);
+
+    vec2 ta = vec2(t0.w, t1.w), tb = vec2(t2.w, t3.x), tc = t3.yz;
+    if ((bits2 & 16) != 0) {
+        vec2 scroll = vec2(p4.w, p5.x);
+        ta = env_uv(a, to_cam * texelFetch(u_tris, t + 9).xyz, scroll, m1.zw);
+        tb = env_uv(b, to_cam * texelFetch(u_tris, t + 10).xyz, scroll, m1.zw);
+        tc = env_uv(c, to_cam * texelFetch(u_tris, t + 11).xyz, scroll, m1.zw);
+        vec2 lo = min(ta, min(tb, tc)), hi = max(ta, max(tb, tc));
+        flags &= ~1;
+        if ((bits & 8) != 0 && all(greaterThanEqual(lo, vec2(0.0))) && all(lessThanEqual(hi, m1.zw))) flags |= 1;
+    }
+    vec3 n = to_cam * texelFetch(u_tris, t + 6 + k).xyz;
+    if (-a.z >= kNear && -b.z >= kNear && -c.z >= kNear) {
+        vec3 iz = 1.0 / (128.0 - vec3(a.z, b.z, c.z));
+        vec2 sa = u_lens.xy - a.xy * u_lens.zw * iz.x, sb = u_lens.xy - b.xy * u_lens.zw * iz.y, sc = u_lens.xy - c.xy * u_lens.zw * iz.z;
+        float area = (sb.x - sa.x) * (sc.y - sa.y) - (sb.y - sa.y) * (sc.x - sa.x);
+        if (abs(area) < 1e-6) { hide(); return; }
+        vec2 p = k == 0 ? sa : k == 1 ? sb : sc;
+        gl_Position = vec4(p / u_size * 2.0 - 1.0, 0.0, 1.0);
+        v_iz = iz[k];
+        v_uvz = iz[k] * (k == 0 ? ta : k == 1 ? tb : tc);
+        v_nz = n * iz[k];
+        v_w = vec3(k == 0 ? 1.0 : 0.0, k == 1 ? 1.0 : 0.0, k == 2 ? 1.0 : 0.0);
+        v_box = vec4(max(vec2(0.0), floor(min(sa, min(sb, sc)))), min(u_size - 1.0, ceil(max(sa, max(sb, sc)))));
+        if (u_ground != 0) v_ground = p4.x * p.x + p4.y * p.y + p4.z;
+    } else {
+        vec3 q = k == 0 ? a : k == 1 ? b : c;
+        float d = 128.0 - q.z;
+        vec2 s = u_lens.xy * d - q.xy * u_lens.zw;
+        gl_Position = vec4(s / u_size * 2.0 - d, d - 2.0 * (128.0 + kNear), d);
+        v_uv = k == 0 ? ta : k == 1 ? tb : tc;
+        v_box = vec4(0.0, 0.0, u_size);
+        v_nz = n;
+        v_plain = 1;
+    }
+    v_fill = ivec4(max(group, 0), layer, mode, flags);
+    v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
+    v_layer = group >= 0 ? m1.xy : vec2(1.0);
+}
+)";
+
+// The moving objects from the sun, each in its square of the shadow picture.
+constexpr const char* kShadowVs = R"(#version 330 core
+uniform samplerBuffer u_tris, u_parts, u_mats;
+uniform isamplerBuffer u_list;
+uniform int u_first, u_anim;
+uniform vec4 u_shadow_c[16];
+uniform vec4 u_shadow_x[16], u_shadow_y[16], u_shadow_l[16];
+flat out ivec3 v_tex;   // group, layer, its texels have holes
+out vec2 v_at;          // in the texture layer
+const int kGrid = 4;
+void main() {
+    ivec2 what = texelFetch(u_list, u_first + gl_VertexID / 3).xy;
+    int t = what.x * 12, k = gl_VertexID % 3, inst = what.y * 6;
+    vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
+    vec4 t5 = texelFetch(u_tris, t + 5);
+    vec4 p0 = texelFetch(u_parts, inst), p1 = texelFetch(u_parts, inst + 1), p2 = texelFetch(u_parts, inst + 2);
+    vec4 p3 = texelFetch(u_parts, inst + 3), p5 = texelFetch(u_parts, inst + 5);
+    vec3 v = k == 0 ? t0.xyz : k == 1 ? t1.xyz : t2.xyz;
+    vec3 p = mat3(p0.xyz, p1.xyz, p2.xyz) * v + vec3(p0.w, p1.w, p2.w);
+    int i = int(p5.z);
+    vec3 q = p - u_shadow_c[i].xyz;
+    float r = u_shadow_c[i].w;
+    vec2 uv = vec2(dot(q, u_shadow_x[i].xyz), dot(q, u_shadow_y[i].xyz)) / r;
+    vec2 at = (vec2(i % kGrid, i / kGrid) + uv * 0.5 + 0.5) / float(kGrid);
+    gl_Position = vec4(at * 2.0 - 1.0, -dot(q, u_shadow_l[i].xyz) / r, 1.0);
+    v_tex = ivec3(-1, 0, 0);
+    v_at = vec2(0.0);
+    int mi = int(t5.x);
+    if ((int(t3.w) & 7) == 1 && mi >= 0) {
+        vec4 m0 = texelFetch(u_mats, mi * 3), m1 = texelFetch(u_mats, mi * 3 + 1);
+        int frames = int(t5.z), anim = int(p3.y), have = int(m0.z);
+        int frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
+        v_tex = ivec3(int(m0.x), int(m0.y) + ((frame % have) + have) % have, 1);
+        v_at = (k == 0 ? vec2(t0.w, t1.w) : k == 1 ? vec2(t2.w, t3.x) : t3.yz) / m1.xy;
+    }
+}
+)";
+constexpr const char* kShadowFs = R"(#version 330 core
+flat in ivec3 v_tex;
+in vec2 v_at;
+uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10;
+void main() {
+    if (v_tex.z == 0 || v_tex.x < 0) return;
+    vec3 c = vec3(v_at, float(v_tex.y));
+    int g = v_tex.x;
+    float a = g == 0 ? textureLod(u_tex0, c, 0.0).a : g == 1 ? textureLod(u_tex1, c, 0.0).a : g == 2 ? textureLod(u_tex2, c, 0.0).a : g == 3 ? textureLod(u_tex3, c, 0.0).a
+            : g == 4 ? textureLod(u_tex4, c, 0.0).a : g == 5 ? textureLod(u_tex5, c, 0.0).a : g == 6 ? textureLod(u_tex6, c, 0.0).a : g == 7 ? textureLod(u_tex7, c, 0.0).a
+            : g == 8 ? textureLod(u_tex8, c, 0.0).a : g == 9 ? textureLod(u_tex9, c, 0.0).a : textureLod(u_tex10, c, 0.0).a;
+    if (a < 0.5) discard;
+}
+)";
+
 // The sky's palette index at a pixel, as Renderer::draw_background_rows works it out (the sky
 // pass and the fog both use it).
 constexpr const char* kSkyFunc = R"(
@@ -330,9 +554,11 @@ flat in vec4 v_fill2;
 flat in vec2 v_layer;
 flat in vec4 v_box;
 flat in vec3 v_izs;
+flat in int v_shadow;
 flat in int v_plain;
 in vec2 v_uv;
 noperspective in vec3 v_nz;
+noperspective in float v_ground;
 uniform sampler2D u_shade;    // 64 x 2: multiply, add (the translucency table, fitted)
 // (ours) the cars' reflections and highlights
 uniform sampler2DArray u_cube;   // the cube's faces (cube_face_camera)
@@ -385,6 +611,77 @@ vec4 fetch_group(int g, ivec3 c) {
     return texelFetch(u_tex10, c, 0);
 }
 
+// (ours) The sun's soft shadows of what moves: each has a square of the shadow picture to itself, drawn
+// from the sun (depths 0 nearest it to 1). 1: lit.
+float g_lit = 1.0;
+#ifdef SHADOWS
+uniform sampler2D u_shadow_map;
+uniform int u_shadows;            // how many
+uniform vec4 u_shadow_c[16];      // the middle (world, from the camera), the radius
+uniform vec4 u_shadow_x[16], u_shadow_y[16], u_shadow_l[16];  // across, up, towards the light; w: how far it reaches, softness, how dark
+uniform float u_shadow_pixel;     // a pixel's size at distance 1
+const int kGrid = 4;
+const float kTile = 512.0;
+float shadow_depth(int i, vec2 uv) {
+    if (max(abs(uv.x), abs(uv.y)) >= 1.0) return 1.0;
+    vec2 t = (uv * 0.5 + 0.5) * kTile;
+    return texelFetch(u_shadow_map, ivec2(clamp(t, vec2(0.0), vec2(kTile - 1.0))) + ivec2(i % kGrid, i / kGrid) * int(kTile), 0).r;
+}
+// the same between its four texels, against a depth
+float shadow_test(int i, vec2 uv, float z) {
+    vec2 t = (uv * 0.5 + 0.5) * kTile - 0.5;
+    vec2 f = fract(t), at = (floor(t) + 0.5) / kTile * 2.0 - 1.0;
+    float s = 2.0 / kTile;
+    vec4 d = vec4(shadow_depth(i, at), shadow_depth(i, at + vec2(s, 0.0)), shadow_depth(i, at + vec2(0.0, s)), shadow_depth(i, at + vec2(s, s)));
+    vec4 hit = step(d, vec4(z));
+    hit *= step(d, vec4(0.9999));
+    return mix(mix(hit.x, hit.y, f.x), mix(hit.z, hit.w, f.x), f.y);
+}
+// p: from the camera, world axes; n: the surface's way out
+float sun_light(vec3 p, vec3 n, float d) {
+    float lit = 1.0;
+    float turn = 0.0;
+    for (int i = 0; i < u_shadows; ++i) {
+        if (i == v_shadow) continue;
+        vec3 q = p - u_shadow_c[i].xyz;
+        float r = u_shadow_c[i].w;
+        float along = -dot(q, u_shadow_l[i].xyz);
+        if (along < -r || along > u_shadow_x[i].w) continue;
+        vec2 uv = vec2(dot(q, u_shadow_x[i].xyz), dot(q, u_shadow_y[i].xyz)) / r;
+        if (max(abs(uv.x), abs(uv.y)) > 1.3) continue;
+        float facing = smoothstep(0.02, 0.2, dot(n, u_shadow_l[i].xyz));
+        if (facing <= 0.0) continue;
+        float z = along / (2.0 * r) + 0.5 - 4.0 / (2.0 * r);
+        float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        // what is between it and the sun: how far off, so how soft
+        float soft = u_shadow_y[i].w;
+        float wide = clamp(soft * (along + r) / r, 8.0 / kTile, 0.35);
+        float sum = 0.0, count = 0.0;
+        for (int k = 0; k < 12; ++k) {
+            float t = (float(k) + 0.5) / 12.0;
+            float b = a + float(k) * 2.3999632;
+            float m = shadow_depth(i, uv + sqrt(t) * wide * vec2(cos(b), sin(b)));
+            if (m < z && m < 0.9999) {
+                sum += m;
+                count += 1.0;
+            }
+        }
+        if (count == 0.0) continue;
+        float gap = (z - sum / count) * 2.0 * r;
+        float radius = clamp(soft * gap / r, max(3.0 / kTile, u_shadow_pixel * d / r), 0.35);
+        float s = 0.0;
+        for (int k = 0; k < 20; ++k) {
+            float t = (float(k) + 0.5) / 20.0;
+            float b = a + float(k) * 2.3999632;
+            s += shadow_test(i, uv + sqrt(t) * radius * vec2(cos(b), sin(b)), z);
+        }
+        s = s / 20.0 * facing * (1.0 - smoothstep(0.75, 1.0, along / u_shadow_x[i].w));
+        lit = min(lit, 1.0 - s * u_shadow_l[i].w);
+    }
+    return lit;
+}
+#endif
+
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
 // cube) and the sun's highlight, by the angle it is seen at (Fresnel).
 // gloss: how much of it the texture's gloss map lets through (white the most there is, black
@@ -427,7 +724,7 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     vec3 outc = mix(col, env, clamp(fresnel, 0.0, 1.0));
     if (u_spec > 0.0) {
         float s = pow(max(dot(r, u_sun), 0.0), rc == 2 ? 256.0 : 64.0) * u_spec * shine * (rc == 3 ? 0.2 : 1.0);
-        outc += vec3(1.0, 0.97, 0.9) * s;
+        outc += vec3(1.0, 0.97, 0.9) * s * smoothstep(0.6, 1.0, g_lit);
     }
     return outc;
 }
@@ -473,9 +770,23 @@ void main() {
     float tz = bias != 0.0 ? diz / max(1e-3, 1.0 - bias * diz) : diz;
     // pixels past the polygon's own edges (sealing): as if a little further away
     if ((flags & 2) != 0 && any(lessThan(v_w, vec3(0.0)))) tz *= 0.995;
+    // below the ground: on it (a little of the distance kept, so that nearer faces still win)
+    // (no further than it takes: seen at a low angle the ground is a long way nearer, and what is between
+    // must still hide the car)
+    if (v_ground > tz) tz = 1.0 / max(mix(1.0 / v_ground, 1.0 / tz, 0.02), max(1.0 / tz - 200.0, 1.0));
     gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
 
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
+#ifdef SHADOWS
+    if (u_shadows > 0) {
+        float sd = 1.0 / iz;
+        vec3 sp = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * sd / u_proj.z, (u_proj.y - gl_FragCoord.y) * sd / u_proj.w, 128.0 - sd);
+        vec3 sn = cross(dFdx(sp), dFdy(sp));
+        sn = dot(sn, sn) > 1e-12 ? normalize(sn) : vec3(0.0, 1.0, 0.0);
+        if (dot(sn, sp) > 0.0) sn = -sn;
+        if (mode < 3 && v_shadow > -2) g_lit = sun_light(sp, sn, sd);
+    }
+#endif
 
     o_mul = vec4(0.0);
     if (mode == 3) {  // darken (fading out with the fog)
@@ -485,7 +796,7 @@ void main() {
     }
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, rc, iz, -1.0), fog_rgb, fog), 1.0);
+        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0), fog_rgb, fog), 1.0);
         return;
     }
     // wrapped to the material (or kept on it), in the layer it repeats across (filtered: kept
@@ -511,7 +822,7 @@ void main() {
         }
     }
     float gloss = (flags & 128) != 0 ? sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r : -1.0;  // (its layer, where a flat polygon has its colour)
-    o_add = vec4(mix(car_surface(c.rgb, rc, iz, gloss), fog_rgb, fog), alpha);
+    o_add = vec4(mix(car_surface(c.rgb * g_lit, rc, iz, gloss), fog_rgb, fog), alpha);
 }
 )";
 
@@ -595,6 +906,7 @@ struct GlScene::Impl {
     struct SceneLoc {
         GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
+        GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
         void find(GLuint p) {
             u_size = gl::GetUniformLocation(p, "u_size");
@@ -608,6 +920,13 @@ struct GlScene::Impl {
             u_fog = gl::GetUniformLocation(p, "u_fog");
             u_a2c = gl::GetUniformLocation(p, "u_a2c");
             u_refl = gl::GetUniformLocation(p, "u_refl");
+            u_shadows = gl::GetUniformLocation(p, "u_shadows");
+            u_shadow_c = gl::GetUniformLocation(p, "u_shadow_c");
+            u_shadow_x = gl::GetUniformLocation(p, "u_shadow_x");
+            u_shadow_y = gl::GetUniformLocation(p, "u_shadow_y");
+            u_shadow_l = gl::GetUniformLocation(p, "u_shadow_l");
+            u_shadow_pixel = gl::GetUniformLocation(p, "u_shadow_pixel");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_map"), kShadowUnit);
             u_refl_amount = gl::GetUniformLocation(p, "u_refl_amount");
             u_proj = gl::GetUniformLocation(p, "u_proj");
             u_cam_to_world = gl::GetUniformLocation(p, "u_cam_to_world");
@@ -648,6 +967,242 @@ struct GlScene::Impl {
     SceneLoc layer_loc;
     MeshLoc layer_mesh_loc;
     GLuint cube_all_fbo = 0, cube_all_depth = 0;
+    // Moving objects (SceneFrame::objects): programs for the picture and for the cube's layers, all of
+    // their meshes one after another in a buffer texture, the frame's parts and the list of what to draw
+    GLuint object_prog = 0, layer_object_prog = 0;
+    SceneLoc object_loc, layer_object_scene_loc;
+    struct ObjectLoc {
+        GLint view = -1, shift = -1, lens = -1, anim = -1, first = -1, ground = -1;
+        void find(GLuint p) {
+            view = gl::GetUniformLocation(p, "u_view6");
+            shift = gl::GetUniformLocation(p, "u_shift");
+            lens = gl::GetUniformLocation(p, "u_lens");
+            anim = gl::GetUniformLocation(p, "u_anim");
+            first = gl::GetUniformLocation(p, "u_first");
+            ground = gl::GetUniformLocation(p, "u_ground");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_mats"), kMeshUnit + 2);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_tris"), kMeshUnit + 3);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_parts"), kMeshUnit + 4);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_list"), kMeshUnit + 5);
+        }
+    };
+    ObjectLoc object_obj_loc, layer_object_loc;
+    GLuint object_buf[3]{}, object_tex[3]{};  // meshes, parts, list
+    std::map<uint64_t, uint32_t> object_first;  // ObjectMesh::serial -> its first triangle
+    std::vector<float> object_tris;
+    std::vector<std::array<int32_t, 2>> object_list;
+    struct ListRange {
+        GLint first = 0;
+        GLsizei count = 0;
+    };
+    ListRange list_plain, list_cube, list_shadow;  // (triangles)
+    struct CarRange {
+        ListRange under, body;
+        float dist = 0;
+    };
+    std::vector<CarRange> list_cars;  // the cars in view, far to near
+    // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
+    GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0;
+    GLint sh_first = -1, sh_anim = -1, sh_c = -1, sh_x = -1, sh_y = -1, sh_l = -1;
+    int shadow_count = 0;
+    float shadow_c[kMaxShadows * 4]{}, shadow_x[kMaxShadows * 4]{}, shadow_y[kMaxShadows * 4]{}, shadow_l[kMaxShadows * 4]{};
+    std::vector<float> object_parts;
+    std::vector<int> object_shadow;
+
+    // Which objects cast a shadow (the nearest), and how the sun sees each.
+    void find_shadows(const SceneFrame& f) {
+        shadow_count = 0;
+        object_shadow.assign(f.objects->size(), -1);
+        if (!shadow_prog || !quality.shadows || f.backdrop) return;
+        std::vector<std::pair<float, size_t>> order;
+        for (size_t i = 0; i < f.objects->size(); ++i) {
+            const SceneObject& o = (*f.objects)[i];
+            if (o.radius <= 0) continue;
+            const float dist = std::sqrt(o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2]);
+            if (dist > (o.car || o.radius < 400.0f ? 20000.0f : 45000.0f)) continue;
+            order.push_back({o.shadow_only || o.own ? 0.0f : o.car ? dist * 0.5f : dist, i});
+        }
+        std::sort(order.begin(), order.end());
+        for (const auto& [dist, i] : order) {
+            if (shadow_count >= kMaxShadows) break;
+            const SceneObject& o = (*f.objects)[i];
+            const int k = shadow_count++;
+            object_shadow[i] = k;
+            // (in a tunnel: lamps overhead)
+            float l[3] = {sun[0], std::max(sun[1], 0.12f), sun[2]};
+            if (o.sheltered) l[0] = l[2] = 0.0f, l[1] = 1.0f;
+            const float len = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+            for (float& v : l) v /= len;
+            float x[3] = {l[2], 0.0f, -l[0]};
+            const float xl = std::sqrt(x[0] * x[0] + x[2] * x[2]);
+            if (xl > 1e-3f) x[0] /= xl, x[2] /= xl;
+            else x[0] = 1.0f, x[2] = 0.0f;
+            const float y[3] = {l[1] * x[2] - l[2] * x[1], l[2] * x[0] - l[0] * x[2], l[0] * x[1] - l[1] * x[0]};
+            const float r = o.radius * 1.03f;
+            const bool low = o.car || o.radius < 400.0f;  // (on the ground: its shadow is near it)
+            const float reach = low ? r + 500.0f / std::max(l[1], 0.2f) : 40000.0f;
+            const float strength = std::clamp(sun_strength, 0.0f, 1.0f);
+            const float dark = o.sheltered ? 0.45f : 0.3f + 0.25f * strength;
+            const float soft = o.sheltered ? 0.2f : 0.16f - 0.11f * strength;  // (a weak sun: a hazy one)
+            const float values[4][4] = {{o.at[0], o.at[1], o.at[2], r}, {x[0], x[1], x[2], reach}, {y[0], y[1], y[2], soft}, {l[0], l[1], l[2], dark}};
+            std::memcpy(shadow_c + k * 4, values[0], sizeof values[0]);
+            std::memcpy(shadow_x + k * 4, values[1], sizeof values[1]);
+            std::memcpy(shadow_y + k * 4, values[2], sizeof values[2]);
+            std::memcpy(shadow_l + k * 4, values[3], sizeof values[3]);
+        }
+    }
+
+    void draw_shadows(const SceneFrame& f) {
+        if (!shadow_count || !list_shadow.count) return;
+        const gl::GpuZone z("shadows");
+        if (!shadow_fbo) {
+            glGenTextures(1, &shadow_tex);
+            glBindTexture(GL_TEXTURE_2D, shadow_tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, kShadowGrid * kShadowTile, kShadowGrid * kShadowTile, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl::GenFramebuffers(1, &shadow_fbo);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, shadow_fbo);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadow_tex, 0);
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+            if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no shadows (their picture cannot be drawn into)");
+                gl::DeleteProgram(shadow_prog);
+                shadow_prog = 0;
+                shadow_count = 0;
+            }
+        }
+        if (!shadow_prog) return;
+        bind_scene_textures();
+        gl::BindFramebuffer(GL_FRAMEBUFFER, shadow_fbo);
+        glViewport(0, 0, kShadowGrid * kShadowTile, kShadowGrid * kShadowTile);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glClearDepth(1.0);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        gl::UseProgram(shadow_prog);
+        gl::Uniform1i(sh_first, list_shadow.first);
+        gl::Uniform1i(sh_anim, f.anim_counter);
+        gl::Uniform4fv(sh_c, shadow_count, shadow_c);
+        gl::Uniform4fv(sh_x, shadow_count, shadow_x);
+        gl::Uniform4fv(sh_y, shadow_count, shadow_y);
+        gl::Uniform4fv(sh_l, shadow_count, shadow_l);
+        bind_objects();
+        gl::BindVertexArray(sky_vao);
+        prof::count("draw calls", 1);
+        prof::count("shadows", double(shadow_count));
+        glDrawArrays(GL_TRIANGLES, 0, list_shadow.count * 3);
+        glDisable(GL_DEPTH_TEST);
+    }
+    void shadow_uniforms(const SceneLoc& l, const SceneFrame& f, bool on) {
+        if (l.u_shadows < 0) return;
+        const int n = on ? shadow_count : 0;
+        gl::Uniform1i(l.u_shadows, n);
+        if (!n) return;
+        gl::Uniform4fv(l.u_shadow_c, n, shadow_c);
+        gl::Uniform4fv(l.u_shadow_x, n, shadow_x);
+        gl::Uniform4fv(l.u_shadow_y, n, shadow_y);
+        gl::Uniform4fv(l.u_shadow_l, n, shadow_l);
+        gl::Uniform1f(l.u_shadow_pixel, 1.0f / std::max(1e-3f, f.cam->focal * float(f.height) / 200.0f));
+    }
+    Camera object_cam{};  // the camera the parts' origins are from
+    bool objects_there = false;
+
+    void fill_object_texture(int i, GLenum format, const void* data, size_t bytes, GLenum usage) {
+        if (!object_buf[0]) {
+            gl::GenBuffers(3, object_buf);
+            glGenTextures(3, object_tex);
+        }
+        gl::BindBuffer(GL_TEXTURE_BUFFER, object_buf[i]);
+        gl::BufferData(GL_TEXTURE_BUFFER, GLsizeiptr(std::max<size_t>(bytes, 16)), bytes ? data : nullptr, usage);
+        glBindTexture(GL_TEXTURE_BUFFER, object_tex[i]);
+        gl::TexBuffer(GL_TEXTURE_BUFFER, format, object_buf[i]);
+    }
+
+    // The frame's objects into the buffers; for the cube too (those that may be in it).
+    void ensure_objects(const SceneFrame& f) {
+        objects_there = object_prog && f.objects && !f.objects->empty();
+        shadow_count = 0;
+        if (!objects_there) return;
+        find_shadows(f);
+        ensure_mats();
+        bool more = false;
+        size_t live = 0;
+        for (const SceneObject& o : *f.objects) live += object_first.count(o.mesh->serial);
+        if (object_first.size() > 96 && live < f.objects->size()) {
+            object_first.clear();
+            object_tris.clear();
+        }
+        for (const SceneObject& o : *f.objects)
+            if (!object_first.count(o.mesh->serial)) {
+                object_first[o.mesh->serial] = uint32_t(object_tris.size() / (size_t(ObjectMesh::kTriTexels) * 4));
+                object_tris.insert(object_tris.end(), o.mesh->tris.begin(), o.mesh->tris.end());
+                more = true;
+            }
+        if (more) fill_object_texture(0, GL_RGBA32F, object_tris.data(), object_tris.size() * sizeof(float), GL_STATIC_DRAW);
+        // (the parts' shadow numbers)
+        object_parts = *f.object_parts;
+        for (size_t i = 0; i < f.objects->size(); ++i) {
+            const SceneObject& o = (*f.objects)[i];
+            for (size_t pi = 0; pi < o.mesh->parts.size(); ++pi)
+                object_parts[((o.first_part + pi) * size_t(SceneFrame::kObjectTexels) + 5) * 4 + 2] = float(object_shadow[i]);
+        }
+        fill_object_texture(1, GL_RGBA32F, object_parts.data(), object_parts.size() * sizeof(float), GL_STREAM_DRAW);
+        object_list.clear();
+        const auto add = [&](const SceneObject& o, bool under, bool body) {
+            const int32_t base = int32_t(object_first[o.mesh->serial]);
+            for (size_t pi = 0; pi < o.mesh->parts.size(); ++pi) {
+                const ObjectMesh::Range& g = o.mesh->parts[pi];
+                const uint32_t from = under ? 0 : g.under, to = body ? g.count : g.under;
+                for (uint32_t k = from; k < to; ++k) object_list.push_back({base + int32_t(g.first + k), int32_t(o.first_part + pi)});
+            }
+        };
+        const auto range = [&](ListRange& l, auto&& fill) {
+            l.first = GLint(object_list.size());
+            fill();
+            l.count = GLsizei(object_list.size()) - l.first;
+        };
+        range(list_plain, [&]() { for (const SceneObject& o : *f.objects) if (o.in_view && !o.car) add(o, true, true); });
+        list_cars.clear();
+        std::vector<std::pair<float, const SceneObject*>> cars;
+        for (const SceneObject& o : *f.objects)
+            if (o.in_view && o.car) cars.push_back({o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2], &o});
+        std::stable_sort(cars.begin(), cars.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        size_t car_tris = 0;
+        for (const auto& [d2, o] : cars) {
+            CarRange c;
+            c.dist = std::sqrt(d2);
+            range(c.under, [&]() { add(*o, true, false); });
+            range(c.body, [&]() { add(*o, false, true); });
+            car_tris += size_t(c.under.count + c.body.count);
+            list_cars.push_back(c);
+        }
+        range(list_cube, [&]() { for (const SceneObject& o : *f.objects) if (!o.own && !o.shadow_only) add(o, true, true); });
+        range(list_shadow, [&]() {
+            for (size_t i = 0; i < f.objects->size(); ++i)
+                if (object_shadow[i] >= 0) add((*f.objects)[i], true, true);
+        });
+        fill_object_texture(2, GL_RG32I, object_list.data(), object_list.size() * sizeof(object_list[0]), GL_STREAM_DRAW);
+        object_cam = *f.cam;
+        prof::count("object triangles", double(size_t(list_plain.count) + car_tris));
+    }
+    void bind_objects() {
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + 3 + i));
+            glBindTexture(GL_TEXTURE_BUFFER, object_tex[i]);
+        }
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + 2));
+        glBindTexture(GL_TEXTURE_BUFFER, mesh_tex[2]);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
     // A vertex shader for one face or for a layer per instance.
     static std::string vertex_source(const char* src, bool layered) {
         std::string s(src);
@@ -678,7 +1233,7 @@ struct GlScene::Impl {
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
-    SkyLoc sky_loc, scene_sky_loc, track_sky_loc, layer_track_sky_loc, layer_sky_loc;
+    SkyLoc sky_loc, scene_sky_loc, track_sky_loc, layer_track_sky_loc, layer_sky_loc, object_sky_loc, layer_object_sky_loc;
     // the picture (multisampled: drawn in ms_fbo, then resolved into fbo's colour texture)
     GLuint fbo = 0, color = 0, depth = 0;
     GLuint ms_fbo = 0, ms_color = 0, ms_depth = 0;
@@ -779,13 +1334,21 @@ struct GlScene::Impl {
             fill_buffer_texture(0, mesh.tris.data(), mesh.tris.size() * sizeof(float));
             fill_buffer_texture(1, mesh.parts.data(), mesh.parts.size() * sizeof(float));
         }
+        ensure_mats();
+    }
+    void ensure_mats() {
         if (mesh_mats) return;
         mesh_mats = true;
         std::vector<float> m;
         for (size_t i = 0; i < entries.size(); ++i) {
             const Entry& e = entries[i];
             const Material& mat = lib->materials()[i];
-            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), 0.0f, e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height))});
+            // (which of its first frames have a gloss map: so many bits a float holds exactly)
+            int gloss = 0;
+            if (i < mades.size())
+                for (size_t k = 0; k < mades[i].gloss.size() && k < 24; ++k) gloss |= mades[i].gloss[k] ? 1 << k : 0;
+            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), 0.0f, e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
+                               float(e.gloss_layer), float(gloss), 0.0f});
         }
         fill_buffer_texture(2, m.data(), m.size() * sizeof(float));
     }
@@ -1751,6 +2314,7 @@ struct GlScene::Impl {
             v.iz = wt[0] * a.iz + wt[1] * b.iz + wt[2] * c.iz;
             v.uz = wt[0] * a.uz + wt[1] * b.uz + wt[2] * c.uz;
             v.vz = wt[0] * a.vz + wt[1] * b.vz + wt[2] * c.vz;
+            v.ground = fl.ground[0] * v.x + fl.ground[1] * v.y + fl.ground[2];
             v.w0 = wt[0];
             v.w1 = wt[1];
             v.w2 = wt[2];
@@ -1770,7 +2334,9 @@ GlScene::~GlScene() = default;
 
 bool GlScene::init() {
     Impl& d = *d_;
-    const std::string version = "#version 330 core\n";
+    GLint fs_units = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &fs_units);
+    const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "");
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     d.sky_prog = gl::make_program("sky", Impl::vertex_source(kSkyVs, false).c_str(), (version + kSkyFunc + kSkyFs).c_str());
     d.backdrop_prog = gl::make_program("backdrop", Impl::vertex_source(kSkyVs, false).c_str(), kBackdropFs);
@@ -1795,6 +2361,29 @@ bool GlScene::init() {
             d.track_sky_loc.find(d.track_prog);
             d.track_mesh_loc.find(d.track_prog);
             d.mesh_ok = true;
+            if (units >= kMeshUnit + 6) d.object_prog = gl::make_program("objects", Impl::vertex_source(kObjectVs, false).c_str(), (version + kSkyFunc + kSceneFs).c_str());
+            if (d.object_prog) {
+                gl::UseProgram(d.object_prog);
+                d.object_loc.find(d.object_prog);
+                d.object_sky_loc.find(d.object_prog);
+                d.object_obj_loc.find(d.object_prog);
+                if (fs_units >= 17 && units > kShadowUnit) d.shadow_prog = gl::make_program("shadows", kShadowVs, kShadowFs);
+                if (d.shadow_prog) {
+                    const GLuint sp = d.shadow_prog;
+                    gl::UseProgram(sp);
+                    gl::Uniform1i(gl::GetUniformLocation(sp, "u_mats"), kMeshUnit + 2);
+                    gl::Uniform1i(gl::GetUniformLocation(sp, "u_tris"), kMeshUnit + 3);
+                    gl::Uniform1i(gl::GetUniformLocation(sp, "u_parts"), kMeshUnit + 4);
+                    gl::Uniform1i(gl::GetUniformLocation(sp, "u_list"), kMeshUnit + 5);
+                    for (int g = 0; g < kMaxGroups; ++g) gl::Uniform1i(gl::GetUniformLocation(sp, ("u_tex" + std::to_string(g)).c_str()), kFirstGroupUnit + g);
+                    d.sh_first = gl::GetUniformLocation(sp, "u_first");
+                    d.sh_anim = gl::GetUniformLocation(sp, "u_anim");
+                    d.sh_c = gl::GetUniformLocation(sp, "u_shadow_c");
+                    d.sh_x = gl::GetUniformLocation(sp, "u_shadow_x");
+                    d.sh_y = gl::GetUniformLocation(sp, "u_shadow_y");
+                    d.sh_l = gl::GetUniformLocation(sp, "u_shadow_l");
+                }
+            }
             bool layers = false;
             GLint n = 0;
             glGetIntegerv(0x821D /* GL_NUM_EXTENSIONS */, &n);
@@ -1804,6 +2393,13 @@ bool GlScene::init() {
             if (layers) {
                 d.layer_track_prog = gl::make_program("track (layers)", Impl::vertex_source(kTrackVs, true).c_str(), (version + kSkyFunc + kSceneFs).c_str());
                 d.layer_sky_prog = gl::make_program("sky (layers)", Impl::vertex_source(kSkyVs, true).c_str(), (version + kSkyFunc + kSkyFs).c_str());
+                if (d.object_prog) d.layer_object_prog = gl::make_program("objects (layers)", Impl::vertex_source(kObjectVs, true).c_str(), (version + kSkyFunc + kSceneFs).c_str());
+                if (d.layer_object_prog) {
+                    gl::UseProgram(d.layer_object_prog);
+                    d.layer_object_scene_loc.find(d.layer_object_prog);
+                    d.layer_object_sky_loc.find(d.layer_object_prog);
+                    d.layer_object_loc.find(d.layer_object_prog);
+                }
                 if (d.layer_track_prog && d.layer_sky_prog) {
                     gl::UseProgram(d.layer_track_prog);
                     d.layer_loc.find(d.layer_track_prog);
@@ -1854,11 +2450,15 @@ bool GlScene::init() {
     gl::VertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, iza)));
     gl::EnableVertexAttribArray(7);
     gl::VertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, nxz)));
+    gl::EnableVertexAttribArray(9);
+    gl::VertexAttribPointer(9, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, ground)));
     gl::BindVertexArray(0);
     return glGetError() == GL_NO_ERROR;
 }
 
 bool GlScene::takes_mesh() const { return d_->mesh_ok; }
+bool GlScene::takes_objects() const { return d_->object_prog != 0; }
+bool GlScene::casts_shadows() const { return d_->shadow_prog != 0; }
 
 void GlScene::prepare(const Track& track) {
     d_->ensure_textures(track);
@@ -1965,6 +2565,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     gl::Uniform1i(l.u_fog, d.quality.fog ? 1 : 0);
     gl::Uniform1i(l.u_a2c, 0);
     gl::Uniform1i(l.u_refl, 0);
+    d.shadow_uniforms(l, f, false);
     d.sky_uniforms(f, d.layer_track_sky_loc, cams, 6);
     float views[6 * 9];
     for (int i = 0; i < 6; ++i) {
@@ -1988,6 +2589,33 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     }
     prof::count("cube mesh triangles", double(tris * 6));
     prof::count("draw calls", double(f.mesh_ranges->size() + 1));
+    if (d.objects_there && d.layer_object_prog && d.list_cube.count) {
+        // the other cars and what else moves, where the last picture had them
+        const gl::GpuZone z("cube objects");
+        const Impl::SceneLoc& ol = d.layer_object_scene_loc;
+        const Impl::ObjectLoc& oo = d.layer_object_loc;
+        gl::UseProgram(d.layer_object_prog);
+        gl::Uniform2f(ol.u_size, float(f.width), float(f.height));
+        gl::Uniform4f(ol.u_fade, f.fade ? 1.0f : 0.0f, f.fade_iz, f.fade_start, f.fade_range);
+        gl::Uniform1i(ol.u_true_depth, 0);
+        gl::Uniform1f(ol.u_bias_add, 0.0f);
+        gl::Uniform1f(ol.u_grad_scale, linear ? 1.0f : std::exp2(std::log2(std::max(0.01f, f.mip_sharpness)) - 0.5f));
+        gl::Uniform1i(ol.u_linear, linear ? 1 : 0);
+        gl::Uniform1i(ol.u_fog, d.quality.fog ? 1 : 0);
+        gl::Uniform1i(ol.u_a2c, 0);
+        gl::Uniform1i(ol.u_refl, 0);
+        d.shadow_uniforms(ol, f, false);
+        d.sky_uniforms(f, d.layer_object_sky_loc, cams, 6);
+        gl::UniformMatrix3fv(oo.view, 6, GL_TRUE, views);
+        gl::Uniform3f(oo.shift, cams[0].x - d.object_cam.x, cams[0].y - d.object_cam.y, cams[0].z - d.object_cam.z);
+        gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+        gl::Uniform1i(oo.anim, f.anim_counter);
+        gl::Uniform1i(oo.first, d.list_cube.first);
+        gl::Uniform1i(oo.ground, 0);
+        d.bind_objects();
+        gl::DrawArraysInstanced(GL_TRIANGLES, 0, d.list_cube.count * 3, 6);
+        prof::count("draw calls", 1);
+    }
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     gl::BindVertexArray(0);
@@ -2015,6 +2643,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
     d.ensure_panorama(*f.track);
     d.retint();
     d.set_sampling(f.mipmaps);
+    if (!cube) {
+        d.ensure_objects(f);
+        d.draw_shadows(f);
+    }
     if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio();
     else if (!f.backdrop) d.studio_made = false;  // (a race: its cube is drawn again)
 
@@ -2030,6 +2662,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
     for (size_t bi = 0; bi < f.batches.size(); ++bi) {
         const SceneBatch& b = f.batches[bi];
         const size_t first = d.verts.size();
+        if (b.kind == SceneBatch::Car) {
+            ranges.emplace_back(first, 0);
+            continue;
+        }
         for (size_t i = 0; i < b.tri_count; ++i) {
             const detail::Fill& fl = b.fills[b.tris[i].fill];
             const size_t at = d.verts.size();
@@ -2041,6 +2677,20 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
         ranges.emplace_back(first, d.verts.size() - first);
     }
+    // the cars by plain depth: the wheels and linings of all of them, then their bodywork
+    const size_t cars_at = d.verts.size();
+    size_t car_bodies_at = cars_at;
+    for (int body = 0; body < 2; ++body) {
+        car_bodies_at = body ? d.verts.size() : cars_at;
+        for (const SceneBatch& b : f.batches) {
+            if (b.kind != SceneBatch::Car) continue;
+            for (size_t i = 0; i < b.tri_count; ++i) {
+                const detail::Fill& fl = b.fills[b.tris[i].fill];
+                if ((fl.part != 0) != (body != 0)) d.add_tri(b.tris[i], fl, b.normals ? &b.normals[i] : nullptr);
+            }
+        }
+    }
+    const size_t cars_end = d.verts.size();
 
     build.reset();
     if (prof::on()) {
@@ -2098,6 +2748,14 @@ void GlScene::draw_scene(const SceneFrame& f) {
         {
             // the cars' reflections (not in the cube's own faces) and highlights
             const bool refl = !cube && d.quality.reflections > 0 && d.cube_tex && d.cube_drawn[5];
+            d.shadow_uniforms(l, f, !cube);
+            if (!refl && d.shadow_count && !cube) {
+                const Camera& cam = *f.cam;
+                const float scale = float(f.height) / 200.0f;
+                gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+                const Mat3 view = view_matrix(cam);
+                gl::UniformMatrix3fv(l.u_cam_to_world, 1, GL_FALSE, &view.m[0][0]);
+            }
             gl::Uniform1i(l.u_refl, refl ? 1 : 0);
             gl::Uniform1f(l.u_spec, refl && d.quality.specular ? 1.6f * d.sun_strength : 0.0f);
             if (refl) {
@@ -2121,6 +2779,11 @@ void GlScene::draw_scene(const SceneFrame& f) {
     if (cube_bound) {
         gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCubeUnit));
         glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
+    if (d.shadow_count && !cube) {
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kShadowUnit));
+        glBindTexture(GL_TEXTURE_2D, d.shadow_tex);
         gl::ActiveTexture(GL_TEXTURE0);
     }
     d.bind_scene_textures();
@@ -2164,6 +2827,20 @@ void GlScene::draw_scene(const SceneFrame& f) {
         gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
         if (w0) prof::waited(prof::now_ns() - w0);
     }
+    const bool objects = !cube && d.objects_there;
+    if (objects) {
+        uniforms(d.object_prog, d.object_loc, d.object_sky_loc);
+        const Impl::ObjectLoc& oo = d.object_obj_loc;
+        const Camera& cam = *f.cam;
+        const float scale = float(f.height) / 200.0f;
+        const Mat3 view = view_matrix(cam);
+        gl::UniformMatrix3fv(oo.view, 1, GL_TRUE, &view.m[0][0]);
+        gl::Uniform3f(oo.shift, 0.0f, 0.0f, 0.0f);
+        gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+        gl::Uniform1i(oo.anim, f.anim_counter);
+        gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
+        d.bind_objects();
+    }
     if (!d.verts.empty()) {
     uniforms(d.scene_prog, d.loc, d.scene_sky_loc);
     gl::BindVertexArray(d.vao);
@@ -2181,7 +2858,138 @@ void GlScene::draw_scene(const SceneFrame& f) {
     glBlendFunc(GL_ONE, GL_SRC1_COLOR);
     if (samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     // consecutive Normal batches in one draw
+    const auto draw_objects = [&](const Impl::ListRange& l, bool ground, float add) {
+        if (!objects || !l.count) return;
+        prof::count("draw calls", 1);
+        gl::UseProgram(d.object_prog);
+        gl::BindVertexArray(d.sky_vao);
+        gl::Uniform1i(d.object_obj_loc.first, l.first);
+        gl::Uniform1i(d.object_obj_loc.ground, ground ? 1 : 0);
+        gl::Uniform1f(d.object_loc.u_bias_add, add);
+        glDrawArrays(GL_TRIANGLES, 0, l.count * 3);
+        if (d.verts.empty()) return;
+        gl::UseProgram(d.scene_prog);
+        gl::BindVertexArray(d.vao);
+    };
+    bool cars_drawn = cars_end == cars_at && !objects;
+    // Cars from meshes, one after another, far to near: so that what one's wheels and bodywork do to
+    // the depths is between themselves.
+    const auto draw_object_cars = [&]() {
+        if (!objects || d.list_cars.empty()) return;
+        const gl::GpuZone z("cars");
+        gl::UseProgram(d.object_prog);
+        gl::BindVertexArray(d.sky_vao);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(0xff);
+        const auto draw = [&](const Impl::ListRange& l, bool ground, float add) {
+            if (!l.count) return;
+            prof::count("draw calls", 1);
+            gl::Uniform1i(d.object_obj_loc.first, l.first);
+            gl::Uniform1i(d.object_obj_loc.ground, ground ? 1 : 0);
+            gl::Uniform1f(d.object_loc.u_bias_add, add);
+            glDrawArrays(GL_TRIANGLES, 0, l.count * 3);
+        };
+        const auto depth_only = [&](bool on) {
+            const GLboolean c = on ? GL_FALSE : GL_TRUE;
+            glColorMask(c, c, c, c);
+            if (!on) glDepthFunc(GL_GEQUAL);
+        };
+        int id = 1;
+        for (const Impl::CarRange& c : d.list_cars) {
+            // (two stencil numbers of its own)
+            const int wheels = id, body = id + 1;
+            id = id + 2 > 253 ? 1 : id + 2;
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            // the wheels and linings by their own depths, then as if car_cover further away while the
+            // bodywork is drawn, so that it covers them where it leans into them
+            glStencilFunc(GL_ALWAYS, wheels, 0xff);
+            draw(c.under, false, 0.0f);
+            depth_only(true);
+            glDepthFunc(GL_ALWAYS);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+            glStencilFunc(GL_EQUAL, wheels, 0xff);
+            // (each time the far end of the depths first, so that the nearest of them is what stays)
+            draw(c.under, false, -1e7f);
+            glDepthFunc(GL_GEQUAL);
+            draw(c.under, false, -f.car_cover);
+            depth_only(false);
+            // (near by: what of it is under the ground counts as on it, then its own depths again, the
+            // far end of the depths first)
+            const bool ground = c.dist < 6000.0f;
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            glStencilFunc(GL_ALWAYS, body, 0xff);
+            draw(c.body, ground, 0.0f);
+            depth_only(true);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+            if (ground) {
+                glStencilFunc(GL_EQUAL, body, 0xff);
+                glDepthFunc(GL_ALWAYS);
+                draw(c.body, false, -1e7f);
+                glDepthFunc(GL_GEQUAL);
+                draw(c.body, false, 0.0f);
+            }
+            // the wheels' own depths where the bodywork left them
+            glDepthFunc(GL_ALWAYS);
+            glStencilFunc(GL_EQUAL, wheels, 0xff);
+            draw(c.under, false, -1e7f);
+            glDepthFunc(GL_GEQUAL);
+            draw(c.under, false, 0.0f);
+            depth_only(false);
+        }
+        gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
+        glClearStencil(0);
+        glClear(GL_STENCIL_BUFFER_BIT);
+        glDisable(GL_STENCIL_TEST);
+        if (d.verts.empty()) return;
+        gl::UseProgram(d.scene_prog);
+        gl::BindVertexArray(d.vao);
+    };
+    const auto draw_cars = [&]() {
+        // The wheels and linings by their own depths, then as if car_cover further away while the
+        // bodywork is drawn, so that it covers them where it leans into them; their own depths again
+        // where it left them (stencil 1).
+        cars_drawn = true;
+        glDepthMask(GL_TRUE);
+        {
+            const gl::GpuZone zo("objects");
+            draw_objects(d.list_plain, false, 0.0f);
+        }
+        draw_object_cars();
+        if (cars_end == cars_at) return;
+        const gl::GpuZone z("cars");
+        const auto part = [&](size_t from, size_t to) {
+            if (from == to) return;
+            prof::count("draw calls", 1);
+            glDrawArrays(GL_TRIANGLES, GLint(from), GLsizei(to - from));
+        };
+        const auto depths = [&](float add, GLenum op) {
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthFunc(GL_ALWAYS);
+            glStencilFunc(GL_EQUAL, 1, 0xff);
+            glStencilOp(GL_KEEP, op, op);
+            if (cars_at != car_bodies_at) {
+                gl::Uniform1f(d.loc.u_bias_add, add);
+                part(cars_at, car_bodies_at);
+                gl::Uniform1f(d.loc.u_bias_add, 0.0f);
+            }
+            glDepthFunc(GL_GEQUAL);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        };
+        glDepthMask(GL_TRUE);
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_ALWAYS, 1, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        part(cars_at, car_bodies_at);
+        depths(-f.car_cover, GL_KEEP);
+        glStencilFunc(GL_ALWAYS, 0, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        part(car_bodies_at, cars_end);
+        depths(0.0f, GL_ZERO);
+        glDisable(GL_STENCIL_TEST);
+    };
     for (size_t bi = 0; bi < f.batches.size();) {
+        if (!cars_drawn && f.batches[bi].kind == SceneBatch::Deferred) draw_cars();
         const SceneBatch::Kind kind = f.batches[bi].kind;
         const size_t first = ranges[bi].first;
         size_t count = ranges[bi].second;
@@ -2275,13 +3083,18 @@ void GlScene::draw_scene(const SceneFrame& f) {
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glDisable(GL_STENCIL_TEST);
             break;
+        case SceneBatch::Car: break;  // (draw_cars)
         case SceneBatch::Deferred:
+            // (what they add has no alpha, which would cover no sample)
+            glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
             glDepthMask(GL_FALSE);
             draw();
             glDepthMask(GL_TRUE);
+            if (samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
             break;
         }
     }
+    if (!cars_drawn) draw_cars();
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);

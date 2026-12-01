@@ -409,10 +409,10 @@ void Car::update_skid(const CarInput& in) {
     smoke_cue_ = skid_sound;
 }
 
-void Car::part_poses(const Model& model, const CarParts& cp, std::vector<PartPose>& out, bool advance) {
+void Car::part_poses(const Model& model, const CarParts& cp, std::vector<PartPose>& out, bool advance, float lean) {
     out.assign(model.parts.size(), PartPose{});
-    const int32_t lean_x = chop(double(lean_pitch) * 1024.0 * 2.0 / 3.1415927410125732) & 0x7ff;
-    const int32_t lean_z = chop(double(lean_roll) * 1024.0 * 4.0 / 3.1415927410125732) & 0x7ff;
+    const int32_t lean_x = chop(double(lean_pitch) * lean * 1024.0 * 2.0 / 3.1415927410125732) & 0x7ff;
+    const int32_t lean_z = chop(double(lean_roll) * lean * 1024.0 * 4.0 / 3.1415927410125732) & 0x7ff;
     for (int i : cp.body) {
         PartPose& p = out[size_t(i)];
         p.angles = true;

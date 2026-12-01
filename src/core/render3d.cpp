@@ -148,6 +148,11 @@ void Renderer::begin(const Track& track, const Camera& cam, Framebuffer& fb, uin
     placements_pending_ = false;
     geometry_done_ = false;
     job_count_ = 0;
+    if (car_depth_ && track.materials && (linings_of_ != &track || linings_.size() != track.materials->materials().size())) {
+        linings_of_ = &track;
+        linings_.clear();
+        for (const Material& m : track.materials->materials()) linings_.push_back(car_lining(m) ? 1 : 0);
+    }
     if (!pool_) pool_ = std::make_unique<WorkerPool>();
     if (!sink_) depth_.resize(size_t(fb.width()) * size_t(fb.height()));
     const int w = fb.width(), h = fb.height();
@@ -227,6 +232,7 @@ SceneFrame Renderer::scene_frame() const {
     f.mipmaps = mipmaps_;
     f.mip_sharpness = mip_sharpness_;
     f.car_slack = car_slack_;
+    f.car_cover = car_cover_;
     f.backdrop = backdrop_;
     f.mesh = use_mesh_ ? mesh_.get() : nullptr;
     f.mesh_ranges = &mesh_ranges_;
@@ -280,7 +286,7 @@ void Renderer::draw_placements() {
 }
 
 void Renderer::draw_model(const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
-    if (skip_) return;
+    if (skip_ || (pose.shadow_only && !(sink_ && sink_->takes_objects() && static_mesh_ && !lod_ && !trace_))) return;
     model_jobs_.push_back({&model, pose, part_mask});
 }
 
@@ -369,13 +375,32 @@ void Renderer::flush_geometry() {
     }
     const size_t placements = !placements_pending_ ? 0 : use_mesh_ ? mesh_->left_list.size() : track_->placements.size();
     const size_t chunks = (placements + kPlacementsPerJob - 1) / kPlacementsPerJob;
+    // the models the sink draws from meshes: nothing of them to work out here
+    objects_.clear();
+    object_parts_.clear();
+    {
+        const bool objects = sink_ && sink_->takes_objects();
+        size_t kept = 0, at = placements_at_;
+        for (size_t k = 0; k < model_jobs_.size(); ++k) {
+            ModelJob& m = model_jobs_[k];
+            m.env = env_scroll(m.pose);
+            if (objects && add_object(m)) {
+                if (k < placements_at_) --at;
+                continue;
+            }
+            if (kept != k) model_jobs_[kept] = m;
+            ++kept;
+        }
+        model_jobs_.resize(kept, ModelJob{});
+        if (placements_pending_) placements_at_ = at;
+    }
     const size_t models = model_jobs_.size();
     job_count_ = chunks + models;
     if (job_geo_.size() < job_count_) job_geo_.resize(job_count_);
     // job order: the models drawn before draw_placements(), the placements, the other models
     const size_t before = placements_pending_ ? placements_at_ : models;
     const prof::Zone zone("geometry");
-    pool_->run(int(job_count_), [&](int job) {
+    const auto run_job = [&](int job) {
         const prof::Zone job_zone("geometry job");
         Geo& g = job_geo_[size_t(job)];
         g.clear();
@@ -385,9 +410,17 @@ void Renderer::flush_geometry() {
             draw_placement_range(g, c * kPlacementsPerJob, std::min(placements, (c + 1) * kPlacementsPerJob));
         } else {
             const ModelJob& m = model_jobs_[k < before ? k : k - chunks];
+            g.object = m.object;
+            g.env = m.env;
             draw_model_into(g, *m.model, m.pose, m.part_mask);
         }
-    });
+    };
+    // (with the track and the cars on the graphics card there is too little left to wake the threads for)
+    if (use_mesh_ && job_count_ <= 24) {
+        for (int job = 0; job < int(job_count_); ++job) run_job(job);
+    } else {
+        pool_->run(int(job_count_), run_job);
+    }
     // the translucent polygons and the counts of all jobs together
     Geo& all = geo_;
     for (size_t k = 0; k < job_count_; ++k) {
@@ -417,12 +450,30 @@ void Renderer::Geo::clear() {
     stats = {};
     edge_slack = 0;
     painter = false;
+    car = 0;
     paint = false;
     bias_test_only = false;
     meshed = false;
+    object = false;
+    env = {};
+    car_by_depth = false;
 }
 
-void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
+// A material that is all black (every texel of its first frame, or its flat colour).
+bool Renderer::car_lining(const Material& m) const {
+    const auto dark = [&](uint8_t c) {
+        const Rgb& p = track_->palette[c];
+        return int(p.r) + p.g + p.b <= 60;
+    };
+    if (!track_->materials || m.width <= 0 || m.height <= 0) return dark(m.color);
+    if (!dark(m.color)) return false;
+    int bright = 0;
+    for (int v = 0; v < m.height; ++v)
+        for (int u = 0; u < m.width; ++u) bright += dark(track_->materials->texel(m, u, v, 0)) ? 0 : 1;
+    return bright * 10 < m.width * m.height;
+}
+
+std::array<int, 2> Renderer::env_scroll(const Pose& pose) const {
     // The glass scroll: movement since the last frame, in camera space, times the rate;
     // rounded to nearest (FIST) and wrapped to the 256-texel reflection map.
     int env_off_x = 0, env_off_z = 0;
@@ -442,15 +493,10 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
         env_off_z = int(std::lrint(e.acc[2])) & 0xff;
         e.prev[0] = px; e.prev[1] = py; e.prev[2] = pz;
     }
-    // Nothing of it on screen?
-    if (model.radius >= 0) {
-        float cx, cy, cz;
-        apply(view_, pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z, cx, cy, cz);
-        if (!sphere_visible(cx, cy, cz, model.radius)) return;
-    }
-    ++g.stats.objects;
-    g.edge_slack = pose.seal_edges ? kEdgeSlack * float(fb_->height()) / 200.0f : 0.0f;
+    return {env_off_x, env_off_z};
+}
 
+Mat3 Renderer::pose_rotation(const Pose& pose) const {
     // The game turns objects the other way round from the camera: negate the yaw (checked
     // against the original: walls facing the road, cars seen from behind in the intro).
     Mat3 rot = rotation(pose.ax, -pose.ay, pose.az);
@@ -460,10 +506,10 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
         for (int r = 0; r < 3; ++r)
             for (int c = 0; c < 3; ++c) rot.m[r][c] = view_.m[c][r] * (c == 1 ? 1.0f : -1.0f);
     }
-    const MaterialLibrary* lib = track_->materials ? &*track_->materials : nullptr;
-    std::array<ClipVert, 6> poly;
-    // Where a part is: its rotation and its origin from the camera, in world axes.
-    auto part_frame = [&](size_t pi, Mat3& prot, float& ox, float& oy, float& oz) {
+    return rot;
+}
+
+void Renderer::part_frame(const Model& model, const Pose& pose, const Mat3& rot, size_t pi, Mat3& prot, float& ox, float& oy, float& oz) const {
         const Part& full = model.parts[pi];
         // Part placement inside the object, then the object's.
         const PartPose* pp = pose.parts && pi < pose.parts->size() ? &(*pose.parts)[pi] : nullptr;
@@ -489,13 +535,112 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
         ox += pose.x - cam_->x;
         oy += pose.y - cam_->y;
         oz += pose.z - cam_->z;
-    };
+}
+
+std::array<float, 3> Renderer::ground_under(const Pose& pose, const Mat3& rot) const {
+    if (rot.m[1][1] <= 0.7f) return {};
+        // The plane through the car's wheels on the road, a little higher (the road rises towards the
+        // nose at the foot of a hill): the bodywork that leans below it counts as on it, so that the
+        // road does not hide it, as in the original, which draws a car over the road. Walls do.
+        constexpr float kAbove = 40.0f;
+        float px, py, pz, nx, ny, nz;
+        const Mat3& r = rot;
+        apply(view_, pose.x + kAbove * r.m[0][1] - cam_->x, pose.y + kAbove * r.m[1][1] - cam_->y, pose.z + kAbove * r.m[2][1] - cam_->z, px, py, pz);
+        apply(view_, r.m[0][1], r.m[1][1], r.m[2][1], nx, ny, nz);
+        const float k = nx * px + ny * py + nz * pz - 128.0f * nz;  // (less the eye: z = 128)
+        if (k < -1.0f) {
+            const float scale = float(fb_->height()) / 200.0f;
+            const float f = cam_->focal * scale, fx = cam_->focal * fb_->unit_x();
+            const float cx = float(fb_->width()) * 0.5f, cy = cam_->center_y * scale;
+            return {-nx / fx / k, -ny / f / k, (nx * cx / fx + ny * cy / f - nz) / k};
+        }
+    return {};
+}
+
+bool Renderer::add_object(ModelJob& job) {
+    const Model& model = *job.model;
+    const Pose& pose = job.pose;
+    if (!static_mesh_ || lod_ || trace_ || job.part_mask || pose.billboard || pose.bias_test_only || pose.seal_edges || pose.shifts) return false;
+    // (a car in the original's order is drawn on the CPU's triangles: here only for its shadow and its reflection)
+    const bool drawn = !(model.car && !car_depth_) && !pose.shadow_only;
+    const std::array<bool, 4> options{folded_faces_, face_lists_, textures_, clamp_edges_};
+    if (object_meshes_of_ != track_ || object_options_ != options || object_meshes_.size() > 64) {
+        object_meshes_.clear();
+        object_meshes_of_ = track_;
+        object_options_ = options;
+    }
+    std::shared_ptr<ObjectMesh>& mesh = object_meshes_[&model];
+    if (!mesh || mesh->check != object_check(model)) {
+        mesh = std::make_shared<ObjectMesh>();
+        TrackMeshOptions o;
+        o.folded = folded_faces_;
+        o.face_lists = face_lists_;
+        o.textures = textures_;
+        o.clamp_edges = clamp_edges_;
+        build_object_mesh(model, track_->materials ? &*track_->materials : nullptr, car_depth_ && linings_of_ == track_ ? &linings_ : nullptr, o, *mesh);
+    }
+    job.object = drawn;
+    if (!mesh->tris.empty()) {
+        const Mat3 rot = pose_rotation(pose);
+        SceneObject ob;
+        ob.mesh = mesh.get();
+        ob.first_part = uint32_t(object_parts_.size() / (size_t(SceneFrame::kObjectTexels) * 4));
+        ob.car = model.car;
+        ob.own = pose.paint;
+        ob.shadow_only = pose.shadow_only;
+        ob.sheltered = pose.reflection != 0;
+        ob.at = {pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z};
+        ob.radius = model.radius;
+        ob.in_view = drawn;
+        if (model.radius >= 0) {
+            float cx, cy, cz;
+            apply(view_, pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z, cx, cy, cz);
+            ob.in_view = drawn && sphere_visible(cx, cy, cz, model.radius);
+        }
+        const std::array<float, 3> ground = model.car ? ground_under(pose, rot) : std::array<float, 3>{};
+        for (size_t pi = 0; pi < model.parts.size(); ++pi) {
+            Mat3 m;
+            float ox, oy, oz;
+            part_frame(model, pose, rot, pi, m, ox, oy, oz);
+            const Part& part = model.parts[pi];
+            const float wheel = !model.car ? kWheelBias : car_wheel_bias_;
+            const float bias = pose.depth_bias + (part.wheel ? wheel + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+            object_parts_.insert(object_parts_.end(),
+                                 {m.m[0][0], m.m[1][0], m.m[2][0], ox, m.m[0][1], m.m[1][1], m.m[2][1], oy, m.m[0][2], m.m[1][2], m.m[2][2], oz, bias, float(pose.animation),
+                                  float(pose.reflection), pose.paint ? 1.0f : 0.0f, ground[0], ground[1], ground[2], float(job.env[0]), float(job.env[1]),
+                                  model.car ? -car_lining_bias_ : 0.0f, 0.0f, 0.0f});
+        }
+        objects_.push_back(ob);
+        ++geo_.stats.objects;
+    }
+    return pose.shadow_only || (drawn && !mesh->left);
+}
+
+void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
+    const int env_off_x = g.env[0], env_off_z = g.env[1];
+    // Nothing of it on screen?
+    if (model.radius >= 0) {
+        float cx, cy, cz;
+        apply(view_, pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z, cx, cy, cz);
+        if (!sphere_visible(cx, cy, cz, model.radius)) return;
+    }
+    ++g.stats.objects;
+    g.edge_slack = pose.seal_edges ? kEdgeSlack * float(fb_->height()) / 200.0f : 0.0f;
+
+    const Mat3 rot = pose_rotation(pose);
+    const MaterialLibrary* lib = track_->materials ? &*track_->materials : nullptr;
+    std::array<ClipVert, 6> poly;
+    const auto part_frame = [&](size_t pi, Mat3& prot, float& ox, float& oy, float& oz) { this->part_frame(model, pose, rot, pi, prot, ox, oy, oz); };
     // A car: its parts in the original's order (cell_load_objects sorts them by
     // object_compute_depth's key): far to near by the distance of the part's centre, the
     // tyres (three-letter names ending in i) as if 4000 units further and the hub discs
     // (ending in x) 1000, so the wheels come first and the bodywork goes over them.
-    const bool painter = model.car && !pose.billboard;
+    const bool painter = model.car && !pose.billboard && !car_depth_;
+    const bool car_by_depth = model.car && !pose.billboard && car_depth_;
+    g.car = 0;
     g.painter = painter;
+    g.car_by_depth = car_by_depth && sink_;
+    g.ground = g.car_by_depth ? ground_under(pose, rot) : std::array<float, 3>{};
     g.paint = pose.paint;
     g.bias_test_only = pose.bias_test_only;
     std::vector<size_t>& part_order = g.part_order;
@@ -565,7 +710,9 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
         // A car's wheels: the original sorts an object's parts by distance and draws the
         // nearer wheels after the body, over the dark wheel-arch faces just outside them, and
         // the hub disc (..x, on the outside) after the tyre (..i).
-        const float bias = pose.depth_bias + (part.wheel && !painter ? kWheelBias + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+        if (painter || car_by_depth) g.car = part.wheel ? 2 : 1;
+        const float wheel_bias = car_by_depth ? car_wheel_bias_ : kWheelBias;
+        const float bias = pose.depth_bias + (part.wheel && !painter ? wheel_bias + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
         if (trace_) {
             float bx, by, bz;
             apply(prot, float(part.bound_x), float(part.bound_y), float(part.bound_z), bx, by, bz);
@@ -644,6 +791,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
             if (g.meshed && mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
+            if (g.object && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (face_lists_ && list_index >= 0 && !((f.lists >> list_index) & 1)) continue;
             if (trace_) {
                 g.source.face = seq[si];
@@ -710,6 +858,14 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             }
             if (n < 3) continue;
             ++g.stats.faces;
+            // (a car by depth) the black linings of its wheel arches, which stick out past the bodywork
+            // and the wheels: as if further away
+            const float lining = car_by_depth && !part.wheel && mat && lib && linings_[size_t(mat - lib->materials().data())] ? -car_lining_bias_ : 0.0f;
+            // (its underside too: that is only in front of a wheel where it is nearer)
+            if (g.car_by_depth) {
+                const float len = std::sqrt(float(f.normal[0]) * f.normal[0] + float(f.normal[1]) * f.normal[1] + float(f.normal[2]) * f.normal[2]);
+                g.part = part.wheel || lining != 0.0f || float(f.normal[1]) > 0.5f * len ? 1 : 0;
+            }
             const Mode mode = material_mode(mat);
             if (split && n == size_t(f.count)) {
                 // only the halves that face the eye, as triangles
@@ -720,7 +876,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
                         g.deferred.push_back({uint32_t(g.deferred_verts.size()), 3u, mat, f.color, pose.animation, pose.reflection, depth, bias});
                         g.deferred_verts.insert(g.deferred_verts.end(), tri.begin(), tri.end());
                     } else {
-                        draw_polygon(g, tri.data(), 3, mat, f.color, pose.animation, pose.reflection, bias, seal_all_edges_ ? uint8_t(0xff) : uint8_t(0));
+                        draw_polygon(g, tri.data(), 3, mat, f.color, pose.animation, pose.reflection, bias + lining, seal_all_edges_ ? uint8_t(0xff) : uint8_t(0));
                     }
                 }
                 continue;
@@ -731,7 +887,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
                 g.deferred_verts.insert(g.deferred_verts.end(), poly.begin(), poly.begin() + ptrdiff_t(n));
                 continue;
             }
-            draw_polygon(g, poly.data(), n, mat, f.color, pose.animation, pose.reflection, bias, seal_all_edges_ ? uint8_t(0xff) : uint8_t(f.open_edges | (f.strip ? 0x40 : 0)));
+            draw_polygon(g, poly.data(), n, mat, f.color, pose.animation, pose.reflection, bias + lining, seal_all_edges_ ? uint8_t(0xff) : uint8_t(f.open_edges | (f.strip ? 0x40 : 0)));
         }
     }
 }
@@ -751,11 +907,13 @@ RenderStats Renderer::finish() {
     if (sink_) {
         // the hardware renderer fills the pixels
         SceneFrame f = scene_frame();
+        f.objects = &objects_;
+        f.object_parts = &object_parts_;
         backdrop_ = nullptr;
         for (size_t k = 0; k < job_count_; ++k) {
             const Geo& o = job_geo_[k];
             if (o.tris.empty()) continue;
-            const SceneBatch::Kind kind = o.painter ? SceneBatch::Painter : o.bias_test_only ? SceneBatch::BiasTest : SceneBatch::Normal;
+            const SceneBatch::Kind kind = o.painter ? SceneBatch::Painter : o.car_by_depth ? SceneBatch::Car : o.bias_test_only ? SceneBatch::BiasTest : SceneBatch::Normal;
             f.batches.push_back({kind, o.tris.data(), o.tris.size(), o.fills.data(), o.tri_normals.size() == o.tris.size() ? o.tri_normals.data() : nullptr, trace_ ? o.sources.data() : nullptr});
         }
         if (!g.tris.empty()) f.batches.push_back({SceneBatch::Deferred, g.tris.data(), g.tris.size(), g.fills.data(), g.tri_normals.size() == g.tris.size() ? g.tri_normals.data() : nullptr});
@@ -1063,10 +1221,11 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     fill.writes_depth = mode != Mode::Translucent && mode != Mode::Darken;
     fill.depth_bias = depth_bias;
     fill.painter = g.painter ? 1 : 0;
-    fill.part = g.painter ? g.part : 0;
+    fill.part = g.painter || g.car_by_depth ? g.part : 0;
+    if (g.car_by_depth && g.part == 0) std::copy(g.ground.begin(), g.ground.end(), fill.ground);
     fill.paint = g.paint ? 1 : 0;
     // (ours) a car's surfaces for the hardware renderer's reflections: 1 paint, 2 glass, 3 wheels
-    fill.reflect = !g.painter ? 0 : (g.part & 32) ? 3 : mat && (mat->type >> 1) == 5 ? 2 : 1;
+    fill.reflect = !g.car ? 0 : g.car == 2 ? 3 : mat && (mat->type >> 1) == 5 ? 2 : 1;
     fill.bias_test_only = g.bias_test_only ? 1 : 0;
     fill.edge_slack = fill.writes_depth ? g.edge_slack : 0.0f;
     fill.seal_behind = open_edges != 0xff;

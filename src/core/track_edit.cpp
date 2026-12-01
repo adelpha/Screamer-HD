@@ -1180,6 +1180,72 @@ bool TrackEditor::snap(bool onto_first) {
     return true;
 }
 
+std::array<float, 3> TrackEditor::ball_at(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, int hover_corner, float& reach) const {
+    if (hover_corner >= 0 && size_t(hover_corner) < corners_.size()) return position(hover_corner);
+    if (const float iz = depth ? depth->depth_at(int(mx), int(my)) : 0.0f; iz > 0) reach = 1.0f / iz;
+    // (the projection backwards: d = 128 - z from the eye, see ScreenProjection)
+    const float scale = float(fb.height()) / 200.0f;
+    const float x = (float(fb.width()) * 0.5f - mx) / (cam.focal * fb.unit_x()) * reach, y = (cam.center_y * scale - my) / (cam.focal * scale) * reach, z = 128.0f - reach;
+    const Mat3 v = view_matrix(cam);
+    return {cam.x + v.m[0][0] * x + v.m[1][0] * y + v.m[2][0] * z, cam.y + v.m[0][1] * x + v.m[1][1] * y + v.m[2][1] * z,
+            cam.z + v.m[0][2] * x + v.m[1][2] * y + v.m[2][2] * z};
+}
+
+std::vector<int> TrackEditor::corners_in(const std::array<float, 3>& middle, float radius) const {
+    std::vector<int> out;
+    for (size_t i = 0; i < corners_.size(); ++i)
+        if (dist2(position(int(i)), middle) <= radius * radius) out.push_back(int(i));
+    return out;
+}
+
+bool TrackEditor::meet_in(const std::array<float, 3>& middle, float radius) {
+    const std::vector<int> in = corners_in(middle, radius);
+    std::vector<std::array<float, 3>> spots;
+    for (const int c : in) {
+        const auto p = position(c);
+        if (std::none_of(spots.begin(), spots.end(), [&](const auto& s) { return dist2(s, p) < 0.01f; })) spots.push_back(p);
+    }
+    if (spots.size() < 2) return false;
+    std::array<float, 3> to{};
+    for (const auto& s : spots)
+        for (size_t k = 0; k < 3; ++k) to[k] += s[k] / float(spots.size());
+    const State before = state();
+    for (const int c : in) set_position(c, to);
+    remember(before);
+    // (picked, by what they are: the corners may be numbered anew)
+    selection_.clear();
+    faces_.clear();
+    for (const int c : in) selection_.push_back({c});
+    commit();
+    return true;
+}
+
+void TrackEditor::draw_ball(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& middle, float radius, const Colors& colors) const {
+    const ScreenProjection project(cam, fb);
+    const int r = std::max(1, fb.height() / 540);
+    const auto dot = [&](const std::array<float, 3>& p, int size, uint8_t c) {
+        float x, y, iz;
+        if (!project(p[0], p[1], p[2], x, y, iz)) return;
+        for (int v = -size; v <= size; ++v)
+            for (int u = -size; u <= size; ++u) {
+                const int px = int(std::lround(x)) + u, py = int(std::lround(y)) + v;
+                if (px >= 0 && py >= 0 && px < fb.width() && py < fb.height()) fb.at(px, py) = c;
+            }
+    };
+    // three rings round the axes
+    for (int pass = 0; pass < 2; ++pass)
+        for (int ring = 0; ring < 3; ++ring)
+            for (int i = 0; i < 720; ++i) {
+                const float a = float(i) * 6.2831853f / 720.0f;
+                std::array<float, 3> p = middle;
+                p[size_t(ring)] += std::cos(a) * radius;
+                p[size_t((ring + 1) % 3)] += std::sin(a) * radius;
+                dot(p, pass ? r - 1 : r, pass ? colors.hover : colors.shadow);
+            }
+    dot(middle, r, colors.hover);
+    for (const int c : corners_in(middle, radius)) dot(position(c), 3 * r, colors.selected);
+}
+
 bool TrackEditor::nudge(float dx, float dy, float dz) {
     if (selection_.empty()) return false;
     const State before = state();

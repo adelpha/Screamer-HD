@@ -53,7 +53,7 @@ enum : int {
     kTxVsyncOn, kTxFpsLimit, kTxFarModels, kTxFarModelsSimple, kTxMipmaps, kTxMipmapsOn, kTxAdvanced,
     kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
     kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
-    kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure,
+    kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure, kTxShadows, kTxShadowsSoft,
 };
 const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUSIC", "CD MUSIC", "MIDI MUSIC", "VIDEO",
                                  "FULLSCREEN OFF", "FULLSCREEN ON", "WIDESCREEN OFF", "WIDESCREEN ON", "RES",
@@ -65,7 +65,8 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "ANISO 4X", "ANISO 8X", "ANISO 16X", "AA OFF", "AA 2X", "AA 4X", "AA 8X",
                                  "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
                                  "TEXTURES ORIGINAL", "TEXTURES CUSTOM", "REFLECTIONS OFF", "REFLECTIONS LOW",
-                                 "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE"};
+                                 "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE",
+                                 "SHADOWS ORIGINAL", "SHADOWS SOFT"};
 
 // The VIDEO page's steps: view distance (times the original's far clip; 0: no limit) and the
 // frame limit (0: none).
@@ -112,7 +113,8 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxTextures, 1234, 1, 1},  // replacement textures (core/texture_pack.h)
          {kOwnText + kTxRefl, 1234, 2, 2},      // the cars' reflections (video::Quality)
          {kOwnText + kTxSpec, 1234, 1, 1},      // the sun's highlights on them
-         {kOwnText + kTxDepth, 1234, 0, 1}},    // Renderer::set_pure_depth
+         {kOwnText + kTxDepth, 1234, 0, 1},     // Renderer::set_pure_depth
+         {kOwnText + kTxShadows, 1234, 1, 1}},  // soft shadows (video::Quality)
         // 10 (ours) CONTROLS, 11 its KEYBOARD and 12 its CONTROLLER pages (one line per action,
         // the text from Menu::bind_text)
         {{kOwnText + kTxKeyboard, kActionKeyboard, 0, 0},
@@ -273,7 +275,7 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 3;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth
+constexpr size_t kExtValues = 22 + kPaintValues + 4;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows
 }
 
 std::vector<std::pair<int, int>> video_resolutions(bool widescreen) {
@@ -377,6 +379,7 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == 22 + kPaintValues) video.reflections = std::clamp(v, 0, 2);
                 if (i == 23 + kPaintValues) video.specular = v != 0;
                 if (i == 24 + kPaintValues) video.pure_depth = v != 0;
+                if (i == 25 + kPaintValues) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
                 break;
             }
         }
@@ -414,6 +417,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[22 + kPaintValues] = video.reflections;
     ext[23 + kPaintValues] = video.specular;
     ext[24 + kPaintValues] = video.pure_depth;
+    ext[25 + kPaintValues] = video.shadows ? 1 : 2;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -615,6 +619,7 @@ Menu::Entry& Menu::video_line(int line) {
 int Menu::option(int item) const { return const_cast<Menu*>(this)->option_entry(item).value; }
 
 void Menu::hide_objects() {
+    cut_ = true;
     // frontend_hide_objects
     for (Item& it : items) it.ch = -1;
     for (Shown& s : car_models) s.visible = false;
@@ -660,6 +665,7 @@ void Menu::init_state(int next) {
 }
 
 void Menu::show_page_background() {
+    cut_ = true;
     // frontend_show_page_background
     switch (mode) {
     case 0: show_title(); break;
@@ -879,6 +885,7 @@ VideoSettings Menu::video() const {
     v.reflections = p(kReflLine).value;
     v.specular = p(kSpecLine).value != 0;
     v.pure_depth = p(kDepthLine).value != 0;
+    v.shadows = p(kShadowsLine).value != 0;
     return v;
 }
 
@@ -913,6 +920,7 @@ void Menu::set_video(const VideoSettings& v) {
     p(kReflLine).value = std::clamp(v.reflections, 0, 2);
     p(kSpecLine).value = v.specular ? 1 : 0;
     p(kDepthLine).value = v.pure_depth ? 1 : 0;
+    p(kShadowsLine).value = v.shadows ? 1 : 0;
 }
 
 void Menu::set_resolutions(bool widescreen, int w, int h) {
@@ -983,6 +991,7 @@ void Menu::draw_text(const std::string& s) {
         if (slot >= items.size()) return;
         Item& it = items[slot++];
         it.ch = c - 0x20;
+        it.cut = true;
         it.row = block_.row;
         it.x1 = x;
         it.x0 = block_.x0 ? block_.x0 : x;
@@ -1014,6 +1023,7 @@ void Menu::arrow_item(int x, int y, bool down) {
         if (it.ch != -1) continue;
         it = Item{};
         it.ch = 'V' - 0x20;
+        it.cut = true;
         it.row = -1;
         it.x0 = it.x1 = x;
         it.y0 = it.y1 = y;
@@ -1828,6 +1838,9 @@ void Menu::fade(float dt) {
 }
 
 void Menu::update(const MenuKeys& keys, float dt) {
+    prev_ = {cam_, items, car_models, map_models, logo1_x_, logo2_x_, brightness, backdrop_, draw_mode_};
+    cut_ = false;
+    for (Item& it : items) it.cut = false;
     sounds.clear();
     ++frame_;
     handle_keys(keys);
@@ -1887,9 +1900,9 @@ void Menu::update(const MenuKeys& keys, float dt) {
     fade(dt);
 }
 
-void Menu::draw_title_scroll(MenuUi& s) {
-    s.sprite(a_.sprites, 15, int(logo1_x_ + 4.0f), 0);
-    s.sprite(a_.sprites, 14, int(logo2_x_), 0x10);
+void Menu::draw_title_scroll(MenuUi& s, float logo1, float logo2) {
+    s.sprite(a_.sprites, 15, int(logo1 + 4.0f), 0);
+    s.sprite(a_.sprites, 14, int(logo2), 0x10);
 }
 
 void Menu::draw_car_select(MenuUi& s) {
@@ -1972,15 +1985,46 @@ void Menu::draw_name_entry(MenuUi& s) {
     s.text(a_.fonts, x + name_cursor_ * 0x15, 0x58, "\x01-", 2, 2);
 }
 
-void Menu::draw(Framebuffer& fb, Renderer& renderer) {
+void Menu::draw(Framebuffer& fb, Renderer& renderer, float alpha) {
     cam_.center_y = 100.0f;
-    renderer.begin(a_.scene, cam_, fb, 0);
+    const bool blend = alpha < 1.0f && !cut_ && prev_.backdrop == backdrop_ && prev_.draw_mode == draw_mode_;
+    const auto mix = [&](float from, float to) { return from + (to - from) * alpha; };
+    // (angles: the shortest way round)
+    const auto turn = [&](float from, float to, float full) { return to - std::remainder(to - from, full) * (1.0f - alpha); };
+    Camera cam = cam_;
+    shown_brightness_ = brightness;
+    float logo1 = logo1_x_, logo2 = logo2_x_;
+    if (blend) {
+        cam.x = mix(prev_.cam.x, cam_.x);
+        cam.y = mix(prev_.cam.y, cam_.y);
+        cam.z = mix(prev_.cam.z, cam_.z);
+        cam.pitch = turn(prev_.cam.pitch, cam_.pitch, 2048.0f);
+        cam.yaw = turn(prev_.cam.yaw, cam_.yaw, 2048.0f);
+        cam.roll = turn(prev_.cam.roll, cam_.roll, 2048.0f);
+        shown_brightness_ = mix(prev_.brightness, brightness);
+        logo1 = mix(prev_.logo1_x, logo1_x_);
+        logo2 = mix(prev_.logo2_x, logo2_x_);
+    }
+    // an object between its last two places (whole angles at a step, as the original)
+    const auto place = [&](Pose& p, bool between, float x0, float y0, float z0, float x, float y, float z, float ax0, float ay0, float az0, float ax, float ay, float az) {
+        const auto angle = [&](float from, float to) {
+            const float at = float(int(to * kToUnits) & 0x7ff);
+            return between ? turn(float(int(from * kToUnits) & 0x7ff), at, 2048.0f) : at;
+        };
+        p.x = between ? mix(x0, x) : x;
+        p.y = between ? mix(y0, y) : y;
+        p.z = between ? mix(z0, z) : z;
+        p.ax = angle(ax0, ax);
+        p.ay = angle(ay0, ay);
+        p.az = angle(az0, az);
+    };
+    renderer.begin(a_.scene, cam, fb, 0);
     if (backdrop_ && renderer.sink()) {
         // (ours) the hardware renderer: the backdrop behind the 3D view it draws (the picture
         // here is only what lies over it)
         renderer.set_backdrop(&*backdrop_);
         fb.palette() = backdrop_->palette();
-        fb.scene_brightness = brightness;
+        fb.scene_brightness = shown_brightness_;
     } else if (backdrop_) {
         // the backdrop (nearest-scaled when the framebuffer is not its size)
         // (each source column worked out once; each row that repeats the one above it copied)
@@ -2008,27 +2052,20 @@ void Menu::draw(Framebuffer& fb, Renderer& renderer) {
                 std::swap_ranges(&fb.at(0, y), &fb.at(0, y) + fb.width(), &fb.at(0, fb.height() - 1 - y));
         fb.palette() = bg.palette();
     }
-    for (const Item& it : items) {
+    for (size_t i = 0; i < items.size(); ++i) {
+        const Item& it = items[i];
         if (it.ch == -1) continue;
+        const Item& was = prev_.items[i];
         Pose p;
-        p.x = float(it.ix);
-        p.y = float(it.iy);
-        p.z = float(it.iz);
-        p.ax = float(int(it.iax * kToUnits) & 0x7ff);
-        p.ay = float(int(it.iay * kToUnits) & 0x7ff);
-        p.az = float(int(it.iaz * kToUnits) & 0x7ff);
+        place(p, blend && !it.cut && was.ch == it.ch, float(was.ix), float(was.iy), float(was.iz), float(it.ix), float(it.iy), float(it.iz), was.iax, was.iay, was.iaz, it.iax, it.iay,
+              it.iaz);
         p.animation = 0x35e * it.ch + 0x226;
         renderer.draw_model(a_.letter, p);
     }
-    auto shown = [&](const Shown& s, const Model& m, int32_t animation) {
+    auto shown = [&](const Shown& s, const Shown& was, const Model& m, int32_t animation) {
         if (!s.visible) return;
         Pose p;
-        p.x = float(s.x);
-        p.y = float(s.y);
-        p.z = float(s.z);
-        p.ax = float(int(s.ax * kToUnits) & 0x7ff);
-        p.ay = float(int(s.ay * kToUnits) & 0x7ff);
-        p.az = float(int(s.az * kToUnits) & 0x7ff);
+        place(p, blend && was.visible, float(was.x), float(was.y), float(was.z), float(s.x), float(s.y), float(s.z), was.ax, was.ay, was.az, s.ax, s.ay, s.az);
         p.animation = animation;
         p.paint = paint_car_;
         renderer.draw_model(m, p);
@@ -2036,16 +2073,16 @@ void Menu::draw(Framebuffer& fb, Renderer& renderer) {
     for (size_t i = 0; i < car_models.size(); ++i)
         if (i / 2 < a_.cars.size()) {
             paint_car_ = int(i) == car;  // (ours) the player's car in its paint (Pose::paint)
-            shown(car_models[i], a_.cars[i / 2], (i & 1) ? 0xe000 : 0x6000);
+            shown(car_models[i], prev_.car_models[i], a_.cars[i / 2], (i & 1) ? 0xe000 : 0x6000);
         }
     paint_car_ = false;
     for (size_t i = 0; i < map_models.size(); ++i)
-        if (i % 6 < a_.maps.size()) shown(map_models[i], a_.maps[i % 6], 0x6000);
+        if (i % 6 < a_.maps.size()) shown(map_models[i], prev_.map_models[i], a_.maps[i % 6], 0x6000);
     renderer.finish();
     HudSurface hs(fb, a_.scale());
     MenuUi s(hs, a_.scale());
     switch (draw_mode_) {
-    case 0: draw_title_scroll(s); break;
+    case 0: draw_title_scroll(s, logo1, logo2); break;
     case 2: draw_car_select(s); break;
     case 3: draw_track_select(s); break;
     case 4: draw_name_entry(s); break;
@@ -2060,9 +2097,9 @@ void Menu::draw(Framebuffer& fb, Renderer& renderer) {
         s.centre(a_.fonts, "IS NOT SUPPORTED YET", 0x72, 0, 2);
     }
     for (auto& c : fb.palette()) {
-        c.r = uint8_t(float(c.r) * brightness);
-        c.g = uint8_t(float(c.g) * brightness);
-        c.b = uint8_t(float(c.b) * brightness);
+        c.r = uint8_t(float(c.r) * shown_brightness_);
+        c.g = uint8_t(float(c.g) * shown_brightness_);
+        c.b = uint8_t(float(c.b) * shown_brightness_);
     }
 }
 

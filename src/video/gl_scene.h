@@ -31,6 +31,8 @@ public:
     // The track's textures made and uploaded now (a fraction of a second), not at its first frame.
     void prepare(const Track& track) override;
     bool takes_mesh() const override;
+    bool takes_objects() const override;
+    bool casts_shadows() const override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;
     // FILTER, ANISO, AA and FADE (Quality), from the next scene on.
     void set_quality(const Quality& q);
