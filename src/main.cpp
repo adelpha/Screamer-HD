@@ -2887,31 +2887,63 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     cube_renderer.set_sink(hw_sink);
                     cube_renderer.share_mesh(renderer3d);
                     cube_renderer.set_anim_counter(clock.anim_counter());
-                    // the probes for the scenery's glass: along the road near it, once (again when the
-                    // textures or the track's edits change it)
+                    // the probes for the scenery's glass: one in front of each group of triangles that lie
+                    // near each other and look the same way, once (again when the textures or the track's
+                    // edits change them)
                     static uint64_t probes_of = 0;
-                    static std::vector<std::array<float, 3>> glass;
+                    static std::vector<std::array<float, 6>> glass;
                     hw_sink->set_glass(opt.glass);
                     if (const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0; of && of != probes_of) {
                         probes_of = of;
-                        std::vector<std::array<float, 3>> at;
-                        for (const scr::TrackSection& ts : track->sections) {
-                            const float x = float(ts.x), z = float(ts.z);
-                            const auto near = [&](const std::vector<std::array<float, 3>>& list, float r) {
-                                for (const auto& p : list)
-                                    if ((p[0] - x) * (p[0] - x) + (p[2] - z) * (p[2] - z) < r * r) return true;
-                                return false;
-                            };
-                            if (at.size() < 40 && near(glass, 9000.0f) && !near(at, 3500.0f)) at.push_back({x, scr::ground_height(*track, x, z).value_or(0.0f) + 400.0f, z});
+                        struct Group {
+                            std::array<float, 3> mid{}, out{};
+                            std::vector<size_t> members;
+                        };
+                        std::vector<Group> groups;
+                        float reach = 1500.0f;
+                        do {  // (as many as there is room for)
+                            reach *= 1.25f;
+                            groups.clear();
+                            for (size_t k = 0; k < glass.size(); ++k) {
+                                const auto& g = glass[k];
+                                Group* best = nullptr;
+                                float bd = reach * reach;
+                                for (Group& q : groups) {
+                                    const float dx = g[0] - q.mid[0], dy = g[1] - q.mid[1], dz = g[2] - q.mid[2], d = dx * dx + dy * dy + dz * dz;
+                                    if (d < bd && g[3] * q.out[0] + g[4] * q.out[1] + g[5] * q.out[2] > 0.8f) {
+                                        bd = d;
+                                        best = &q;
+                                    }
+                                }
+                                if (!best) {
+                                    groups.push_back({{g[0], g[1], g[2]}, {g[3], g[4], g[5]}, {}});
+                                    best = &groups.back();
+                                }
+                                best->members.push_back(k);
+                            }
+                        } while (groups.size() > 48 && reach < 50000.0f);
+                        std::vector<std::array<float, 6>> at;
+                        for (const Group& q : groups) {
+                            std::array<float, 6> a{};
+                            for (const size_t k : q.members)
+                                for (size_t c = 0; c < 6; ++c) a[c] += glass[k][c] / float(q.members.size());
+                            const float len = std::max(1e-3f, std::sqrt(a[3] * a[3] + a[4] * a[4] + a[5] * a[5]));
+                            for (size_t c = 3; c < 6; ++c) a[c] /= len;
+                            // (in front of all of it)
+                            float front = 0;
+                            for (const size_t k : q.members)
+                                front = std::max(front, (glass[k][0] - a[0]) * a[3] + (glass[k][1] - a[1]) * a[4] + (glass[k][2] - a[2]) * a[5]);
+                            for (size_t c = 0; c < 3; ++c) a[c] += a[c + 3] * (front + 200.0f);
+                            at.push_back(a);
                         }
                         const auto t0 = std::chrono::steady_clock::now();
                         static scr::Framebuffer probe_fb(scr::kCubeFaceW * 2, scr::kCubeFaceH * 2);
                         probe_fb.wide = true;
                         hw_sink->begin_probes(int(at.size()));
                         for (size_t i = 0; i < at.size(); ++i)
-                            if (cube_renderer.draw_cube(*track, at[i][0], at[i][1], at[i][2], 60000.0f, probe_fb)) hw_sink->store_probe(int(i), at[i][0], at[i][1], at[i][2]);
+                            if (cube_renderer.draw_cube(*track, at[i][0], at[i][1], at[i][2], 60000.0f, probe_fb)) hw_sink->store_probe(int(i), at[i]);
                         hw_sink->end_probes();
-                        SDL_Log("glass: %zu pieces, %zu probes (%.0f ms)", glass.size(), at.size(),
+                        SDL_Log("glass: %zu triangles, %zu probes (%.0f ms)", glass.size(), at.size(),
                                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
                     }
                     const bool at_once = opt.cube_at_once && cube_renderer.draw_cube(*track, cx, cy, cz, 30000.0f * float(opt.reflections), cube_fb);

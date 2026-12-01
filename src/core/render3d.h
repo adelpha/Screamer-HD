@@ -243,12 +243,12 @@ public:
     // (ours) The sun for the cars' highlights: towards it (world, y up), and how strong (0: none).
     virtual void set_sun(float, float, float, float) {}
     // (ours, an experiment) Reflections in the scenery's glass (the textures' gloss maps), from probes:
-    // cubes of the track, drawn once. glass_points: where there is glass, and a number that changes when
-    // that does (0: none, or not possible here). Then begin_probes(n), n times draw_cube and
-    // store_probe, end_probes.
-    virtual uint64_t glass_points(std::vector<std::array<float, 3>>&) { return 0; }
+    // cubes of the track, drawn once. glass_points: the middles of the triangles with glass and their
+    // ways out, and a number that changes when those do (0: none, or not possible here). Then
+    // begin_probes(n), n times draw_cube and store_probe, end_probes.
+    virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
     virtual void begin_probes(int) {}
-    virtual void store_probe(int, float, float, float) {}
+    virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
     virtual void set_glass(bool) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
