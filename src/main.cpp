@@ -1210,6 +1210,25 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             player->race.player.reset(setup, *track, sx, sz);
         }
         SDL_Log("driving %s (CARS_DATA %zu), %zu CPU cars", name.c_str(), idx, player->race.opponents.size());
+        {
+            // frontend_start_race: the lap to beat for "new lap record" (DAT_0011d268) is the
+            // best lap of the track's records, none in the special modes (g_game_mode & 0x64);
+            // time attack against the ghost: the ghost's lap (attack_load)
+            float record = 0;
+            const int record_map = opt.track.size() >= 4 ? std::atoi(opt.track.c_str() + 3) : 0;
+            if ((opt.game_mode & 0x64) == 0) {
+                if (shared.menu) {
+                    record = shared.menu->lap_record(record_map);
+                } else {
+                    scr::ChoiceFile c;
+                    if (shared.choice_path.empty() || !c.load(shared.choice_path))
+                        if (auto orig = scr::resolve_game_file(*game_dir, "CONFIG/CHOICE.DAT")) c.load(*orig);
+                    record = scr::lap_record(c, record_map);
+                }
+            }
+            if (opt.game_mode == 4 && opt.ghost && ghost.lap > 0) record = ghost.lap;
+            player->race.set_lap_record(record);
+        }
         // Sounds: SOUND.DAT samples with the SFXSBASE, track and announcer tables (sfx_load_tables).
         auto sound_dat = scr::resolve_game_file(*game_dir, "DATA/SOUND.DAT");
         if (gen && sound_dat && sound_bank.load(*gen, *sound_dat, data ? *data : std::string(), opt.track, opt.speech)) {
@@ -2915,7 +2934,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hs.time_left = r.time_left;
                     hs.total_time = r.total_time;
                     hs.lap_time = r.lap_time;
-                    hs.best_lap = r.best_lap_text;
+                    hs.best_lap = r.record_text;
                     hs.speed = c.speed;
                     hs.maxspd = c.setup.maxspd;
                     hs.rpm = c.engine_rpm;

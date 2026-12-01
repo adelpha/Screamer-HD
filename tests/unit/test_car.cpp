@@ -189,3 +189,15 @@ TEST_CASE("race: CPU cars on MAP1 leave the grid along their racing lines") {
     }
     CHECK(race.opponents[0].pos_z > -2779 + 2000);  // the lines run towards +z here
 }
+
+TEST_CASE("race: the lap record and the HUD's BEST LAP text") {
+    // race_init_player_car: s_00_00_00_00101f88 shows DAT_0011d268 from the start
+    scr::Race race;
+    CHECK(race.track_record == 0.0f);
+    CHECK(race.record_text == "00:00:00");
+    race.set_lap_record(83.5f);
+    CHECK(race.track_record == 83.5f);
+    CHECK(race.record_text == "01:23:50");
+    race.set_lap_record(180.0f);  // read_choice_dat's default record
+    CHECK(race.record_text == "03:00:00");
+}
