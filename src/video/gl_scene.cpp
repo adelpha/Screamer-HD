@@ -39,7 +39,7 @@ constexpr int kFirstGroupUnit = 4;
 constexpr float kMeshSlack = 0.35f;  // (render3d.cpp's kEdgeSlack)
 constexpr int kProbeUnit = 23;   // the glass's probes
 constexpr int kProbeDistUnit = 24;
-constexpr int kMaxProbes = 48;   // (as in the shader)
+constexpr int kMaxProbes = SceneSink::kGlassProbes;   // (as in the shader)
 constexpr int kShadowUnit = 22;  // the shadow picture
 constexpr int kMaxShadows = 16, kShadowGrid = 4, kShadowTile = 512;  // (as in the shaders)
 constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the vertex shader's)
@@ -125,7 +125,7 @@ uniform float u_slack;     // pixels the road's edges are moved out
 uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
 uniform int u_probe_n;
-uniform vec4 u_probe[48], u_probe_out[48];  // the glass's probes (from the camera), the ways they look
+uniform vec4 u_probe[64], u_probe_out[64];  // the glass's probes (from the camera), the ways they look
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -216,10 +216,10 @@ void main() {
             flags |= 128;
             flat_color = m2.y + float(f);
             // (the nearest that looks the same way, the same for the whole triangle)
-            float best = 1e30;
+            float best = 1.6e9;  // (none within 40000: as painted)
             for (int i = 0; i < u_probe_n; ++i) {
                 vec3 q = (world_a + world_b + world_c) / 3.0 - u_probe[i].xyz;
-                float e = dot(q, q) * (dot(u_probe_out[i].xyz, -t4.xyz) > 0.6 ? 1.0 : 100.0);
+                float e = dot(u_probe_out[i].xyz, -t4.xyz) > 0.6 ? dot(q, q) : 1e30;
                 if (e < best) {
                     best = e;
                     v_shadow = -10 - i;
@@ -614,7 +614,7 @@ uniform int u_dist;              // (the cubes) the distance from the middle in 
 uniform sampler2DArray u_probes;      // six layers each
 uniform sampler2DArray u_probe_dist;  // and how far off what they show is (log2, smoothed)
 uniform int u_probe_n;                // 0: no glass
-uniform vec4 u_probe[48];             // where they are, from the camera (world axes)
+uniform vec4 u_probe[64];             // where they are, from the camera (world axes)
 #endif
 uniform vec3 u_refl_amount;      // paint, glass, wheels
 uniform vec4 u_proj;             // the camera's projection: cx, cy, fx, fy
@@ -2660,12 +2660,12 @@ void GlScene::set_glass(bool on) { d_->glass_on = on; }
 void GlScene::begin_probes(int n) {
     Impl& d = *d_;
     d.probing = true;
+    if (n <= 0) return;
     d.probe_n = 0;
     d.probe_at.assign(size_t(std::min(n, kMaxProbes)), {});
     if (d.probe_tex) glDeleteTextures(1, &d.probe_tex);
     if (d.probe_dist_tex) glDeleteTextures(1, &d.probe_dist_tex);
     d.probe_tex = d.probe_dist_tex = 0;
-    if (n <= 0) return;
     d.probe_w = kCubeFaceW * 2;
     d.probe_h = kCubeFaceH * 2;
     glGenTextures(1, &d.probe_tex);
@@ -2693,12 +2693,13 @@ uniform sampler2DArray u_cube;
 uniform int u_layer;
 out vec4 o_color;
 void main() {
-    ivec2 at = ivec2(gl_FragCoord.xy) * 16 - 8;
-    ivec2 size = textureSize(u_cube, 0).xy;
+    // (20 x 24 cells, each with what is half a cell round it)
+    ivec2 size = textureSize(u_cube, 0).xy, cell = size / ivec2(20, 24);
+    ivec2 at = ivec2(gl_FragCoord.xy) * cell - cell / 2;
     float sum = 0.0;
     for (int y = 0; y < 32; ++y)
         for (int x = 0; x < 32; ++x) {
-            float a = texelFetch(u_cube, ivec3(clamp(at + ivec2(x, y), ivec2(0), size - 1), u_layer), 0).a;
+            float a = texelFetch(u_cube, ivec3(clamp(at + ivec2(x, y) * cell / 16, ivec2(0), size - 1), u_layer), 0).a;
             sum += (a > 0.998 ? 1.0 : a) * 12.0 + 5.0;
         }
     o_color = vec4(sum / 1024.0);

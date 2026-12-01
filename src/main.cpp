@@ -2888,10 +2888,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     cube_renderer.share_mesh(renderer3d);
                     cube_renderer.set_anim_counter(clock.anim_counter());
                     // the probes for the scenery's glass: one in front of each group of triangles that lie
-                    // near each other and look the same way, once (again when the textures or the track's
-                    // edits change them)
+                    // near each other and look the same way. There may be many: the nearest to the eye have one, a
+                    // few drawn anew in a picture as it moves on.
                     static uint64_t probes_of = 0;
-                    static std::vector<std::array<float, 6>> glass;
+                    static std::vector<std::array<float, 6>> glass, probe_at;  // (probe_at: one per group)
+                    static std::vector<int> probe_slot;                        // per slot: the group it is drawn for, -1 none
                     hw_sink->set_glass(opt.glass);
                     if (const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0; of && of != probes_of) {
                         probes_of = of;
@@ -2900,7 +2901,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             std::vector<size_t> members;
                         };
                         std::vector<Group> groups;
-                        float reach = 1500.0f;
+                        float reach = 1600.0f;
                         do {  // (as many as there is room for)
                             reach *= 1.25f;
                             groups.clear();
@@ -2921,8 +2922,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                 }
                                 best->members.push_back(k);
                             }
-                        } while (groups.size() > 48 && reach < 50000.0f);
-                        std::vector<std::array<float, 6>> at;
+                        } while (groups.size() > 1500 && reach < 50000.0f);
+                        probe_at.clear();
                         for (const Group& q : groups) {
                             std::array<float, 6> a{};
                             for (const size_t k : q.members)
@@ -2934,17 +2935,52 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             for (const size_t k : q.members)
                                 front = std::max(front, (glass[k][0] - a[0]) * a[3] + (glass[k][1] - a[1]) * a[4] + (glass[k][2] - a[2]) * a[5]);
                             for (size_t c = 0; c < 3; ++c) a[c] += a[c + 3] * (front + 200.0f);
-                            at.push_back(a);
+                            probe_at.push_back(a);
                         }
-                        const auto t0 = std::chrono::steady_clock::now();
-                        static scr::Framebuffer probe_fb(scr::kCubeFaceW * 2, scr::kCubeFaceH * 2);
-                        probe_fb.wide = true;
-                        hw_sink->begin_probes(int(at.size()));
-                        for (size_t i = 0; i < at.size(); ++i)
-                            if (cube_renderer.draw_cube(*track, at[i][0], at[i][1], at[i][2], 60000.0f, probe_fb)) hw_sink->store_probe(int(i), at[i]);
+                        const int slots = std::min<int>(scr::SceneSink::kGlassProbes, int(probe_at.size()));
+                        probe_slot.assign(size_t(slots), -1);
+                        hw_sink->begin_probes(slots);
                         hw_sink->end_probes();
-                        SDL_Log("glass: %zu triangles, %zu probes (%.0f ms)", glass.size(), at.size(),
-                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                        SDL_Log("glass: %zu triangles, %zu groups, %d probes at a time", glass.size(), probe_at.size(), slots);
+                    }
+                    if (opt.glass && probes_of && !probe_slot.empty()) {
+                        const auto far2 = [&](int g) {
+                            const auto& q = probe_at[size_t(g)];
+                            const float dx = q[0] - view_cam.x, dy = q[1] - view_cam.y, dz = q[2] - view_cam.z;
+                            return dx * dx + dy * dy + dz * dz;
+                        };
+                        static std::vector<std::pair<float, int>> order;
+                        order.clear();
+                        for (int g = 0; g < int(probe_at.size()); ++g) order.emplace_back(far2(g), g);
+                        std::nth_element(order.begin(), order.begin() + ptrdiff_t(probe_slot.size() - 1), order.end());
+                        order.resize(probe_slot.size());
+                        std::sort(order.begin(), order.end());
+                        // (a picture after a jump of the camera, and the first: more at once)
+                        int empty = 0;
+                        for (const int s : probe_slot) empty += s < 0 ? 1 : 0;
+                        int budget = empty ? int(probe_slot.size()) : 2;
+                        hw_sink->begin_probes(0);
+                        for (const auto& [d2, g] : order) {
+                            if (!budget) break;
+                            if (std::find(probe_slot.begin(), probe_slot.end(), g) != probe_slot.end()) continue;
+                            // an empty slot, or the one whose group is farthest (by enough that two do not take turns)
+                            int slot = -1;
+                            float worst = d2 * 1.2f;
+                            for (size_t s = 0; s < probe_slot.size(); ++s) {
+                                const float d = probe_slot[s] < 0 ? 1e30f : far2(probe_slot[s]);
+                                if (d > worst) {
+                                    worst = d;
+                                    slot = int(s);
+                                }
+                            }
+                            if (slot < 0) break;
+                            const auto& q = probe_at[size_t(g)];
+                            if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) break;
+                            hw_sink->store_probe(slot, q);
+                            probe_slot[size_t(slot)] = g;
+                            --budget;
+                        }
+                        hw_sink->end_probes();
                     }
                     const bool at_once = opt.cube_at_once && cube_renderer.draw_cube(*track, cx, cy, cz, 30000.0f * float(opt.reflections), cube_fb);
                     cube_renderer.set_sink(nullptr);
