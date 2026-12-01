@@ -114,7 +114,7 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxRefl, 1234, 2, 2},      // the cars' reflections (video::Quality)
          {kOwnText + kTxSpec, 1234, 1, 1},      // the sun's highlights on them
          {kOwnText + kTxDepth, 1234, 0, 1},     // Renderer::set_pure_depth
-         {kOwnText + kTxShadows, 1234, 0, 1}},  // soft shadows (video::Quality)
+         {kOwnText + kTxShadows, 1234, 1, 1}},  // soft shadows (video::Quality)
         // 10 (ours) CONTROLS, 11 its KEYBOARD and 12 its CONTROLLER pages (one line per action,
         // the text from Menu::bind_text)
         {{kOwnText + kTxKeyboard, kActionKeyboard, 0, 0},
@@ -379,7 +379,7 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == 22 + kPaintValues) video.reflections = std::clamp(v, 0, 2);
                 if (i == 23 + kPaintValues) video.specular = v != 0;
                 if (i == 24 + kPaintValues) video.pure_depth = v != 0;
-                if (i == 25 + kPaintValues) video.shadows = v != 0;
+                if (i == 25 + kPaintValues) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
                 break;
             }
         }
@@ -417,7 +417,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[22 + kPaintValues] = video.reflections;
     ext[23 + kPaintValues] = video.specular;
     ext[24 + kPaintValues] = video.pure_depth;
-    ext[25 + kPaintValues] = video.shadows;
+    ext[25 + kPaintValues] = video.shadows ? 1 : 2;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();

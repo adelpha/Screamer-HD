@@ -73,7 +73,7 @@ struct Options {
     bool hidden = false;            // --hidden: as --headless, but the real video driver and renderer on a window that is never shown
     std::string upload;             // --upload: how the picture gets to the renderer (index | rgba; empty: index when the renderer can)
     bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
-    bool car_depth = false;         // --car-depth on|off|UNITS: the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
+    bool car_depth = true;          // --car-depth on|off|UNITS: with the hardware renderer, the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
@@ -240,8 +240,8 @@ void print_usage() {
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
         "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
         "  --depth original|pure  pure: depth alone decides what covers what on the track\n"
-        "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun, or the\n"
-        "                       original's dark patch under each car (default)\n"
+        "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
+        "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
@@ -440,7 +440,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         }
         else if (a == "--depth") o.pure_depth = std::string(next("--depth")) == "pure";
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
-        else if (a == "--shadows") o.quality.shadows = std::string(next("--shadows")) == "soft";
+        else if (a == "--shadows") o.quality.shadows = std::string(next("--shadows")) != "original";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
         else if (a == "--textures") {
             const std::string v = next("--textures");
@@ -985,7 +985,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         }
     }
     // how much of the original's body lean is drawn (sideways up to 18 degrees)
-    const auto body_lean = [&]() { return opt.body_lean > 0 ? opt.body_lean / 18.0f : opt.car_depth ? 14.0f / 18.0f : 1.0f; };
+    const auto body_lean = [&]() { return opt.body_lean > 0 ? opt.body_lean / 18.0f : opt.car_depth && opt.hardware ? 14.0f / 18.0f : 1.0f; };
     struct CarInstance {
         scr::Model model;
         scr::Pose pose;
@@ -1378,7 +1378,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     renderer3d.set_static_mesh(opt.static_mesh);
     renderer3d.set_car_slack(opt.car_slack);
     renderer3d.set_car_cards(opt.car_cards);
-    renderer3d.set_car_depth(opt.car_depth, opt.car_wheel_bias, opt.car_lining_bias, opt.car_cover);
+    // the cars by plain depth: only the hardware renderer's
+    const auto car_depth_for = [&](scr::SceneSink* sink) {
+        renderer3d.set_car_depth(sink && opt.car_depth, opt.car_wheel_bias, opt.car_lining_bias, opt.car_cover);
+    };
 
     // --scene menu: the front end (kept by main across races)
     scr::Menu* menu = nullptr;
@@ -2040,7 +2043,6 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (freecam && !editing && ev.key.key == SDLK_V && !ev.key.repeat && track) {
                     // photo mode: the cars in the original's order or by plain depth
                     opt.car_depth = !opt.car_depth;
-                    renderer3d.set_car_depth(opt.car_depth, opt.car_wheel_bias, opt.car_lining_bias, opt.car_cover);
                     break;
                 }
                 if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {
@@ -2609,6 +2611,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 fb.layer_same = keep_layer;
                 if (hw_sink && !keep_layer) fb.clear_layer();
                 renderer3d.set_sink(hw_sink);
+                car_depth_for(hw_sink);
                 renderer3d.begin(*track, view_cam, fb, 0, true);
                 renderer3d.draw_placements();
                 for (size_t oi = 0; oi < obstacles.list.size(); ++oi) {
@@ -3328,6 +3331,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (menu_sink) fb.clear_layer();
                 fb.scene_flip_x = fb.scene_flip_y = false;
                 renderer3d.set_sink(menu_sink);
+                car_depth_for(menu_sink);
                 if (!skip_draw) menu->draw(fb, renderer3d, alpha);
                 renderer3d.set_sink(nullptr);
                 if (!skip_draw && quit_hold > kQuitHoldShow) {

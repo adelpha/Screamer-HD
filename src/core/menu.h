@@ -110,7 +110,7 @@ struct VideoSettings {
     int reflections = 2;         // the cars' reflections (hardware renderer): off, low, high
     bool specular = true;        // the sun's highlights on them
     bool pure_depth = false;     // depth alone decides what covers what on the tracks
-    bool shadows = false;        // soft shadows from the sun (hardware renderer); off: the original's
+    bool shadows = true;         // soft shadows from the sun (hardware renderer); off: the original's
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's

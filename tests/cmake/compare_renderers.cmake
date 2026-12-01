@@ -11,7 +11,7 @@ file(MAKE_DIRECTORY "${out_dir}")
 foreach(r software hardware)
   set(shot "${OUTPUT}_${r}.png")
   file(REMOVE "${shot}")
-  execute_process(COMMAND "${EXE}" --hidden --mute --video-api opengl --renderer3d ${r} --reflections off --specular off ${ARG_LIST} --dump-fb "${shot}"
+  execute_process(COMMAND "${EXE}" --hidden --mute --video-api opengl --renderer3d ${r} --reflections off --specular off --shadows original --car-depth off ${ARG_LIST} --dump-fb "${shot}"
     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
   if(NOT rc EQUAL 0)
     message(FATAL_ERROR "screamer (${r}) exited with ${rc}\n${out}\n${err}")

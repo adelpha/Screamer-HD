@@ -2909,6 +2909,9 @@ void GlScene::draw_scene(const SceneFrame& f) {
             glDepthFunc(GL_ALWAYS);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
             glStencilFunc(GL_EQUAL, wheels, 0xff);
+            // (each time the far end of the depths first, so that the nearest of them is what stays)
+            draw(c.under, false, -1e7f);
+            glDepthFunc(GL_GEQUAL);
             draw(c.under, false, -f.car_cover);
             depth_only(false);
             // (near by: what of it is under the ground counts as on it, then its own depths again, the
@@ -2929,6 +2932,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
             // the wheels' own depths where the bodywork left them
             glDepthFunc(GL_ALWAYS);
             glStencilFunc(GL_EQUAL, wheels, 0xff);
+            draw(c.under, false, -1e7f);
+            glDepthFunc(GL_GEQUAL);
             draw(c.under, false, 0.0f);
             depth_only(false);
         }

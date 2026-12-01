@@ -33,7 +33,7 @@ struct Quality {
     int scaling = 0;    // the picture scaled up to the window: 0 sharp, 1 pixel, 2 smooth (3: nearest)
     int reflections = 2;  // the cars' reflections: 0 off, 1 low, 2 high (main draws the cube)
     bool specular = true;  // the sun's highlights on the cars
-    bool shadows = false;  // soft shadows of the cars and what else moves (off: the original's, which main draws)
+    bool shadows = true;  // soft shadows of the cars and what else moves (off: the original's, which main draws)
     bool operator==(const Quality&) const = default;
 };
 const char* api_name(Api api);                 // "sdl", "opengl"
