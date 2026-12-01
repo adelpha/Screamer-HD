@@ -327,37 +327,66 @@ void Renderer::mesh_visible() {
     }
 }
 
+Pose Renderer::placement_pose(size_t i, const Model*& model) const {
+    const Placement& p = track_->placements[i];
+    const int instead = pure_depth_ && i < track_->depth_object.size() ? track_->depth_object[i] : -1;
+    const Model& m = instead >= 0 ? track_->depth_objects[size_t(instead)] : track_->objects[size_t(p.object)];
+    Pose pose{float(p.x), float(p.y), float(p.z), float(p.ax), float(p.ay), float(p.az), p.animation, p.reflection};
+    // The original draws whole objects far to near (cell by cell) without a depth
+    // buffer, and the track relies on the order: flat ground quads beside the road are
+    // drawn before the road and its verges, which cover them where the quad pokes
+    // through. (Only ground below the eye: flat ceilings overhead keep their depth.)
+    if (!pure_depth_ && p.slot != 0 && m.flat && float(p.y + m.flat_y) < cam_->y) pose.depth_bias = -kFlatGroundBias;
+    // The objects the original itself draws early (vis_sort_cells: as if so much further
+    // away), the ground sheets and the cliff faces under a road: what lies up to that far
+    // behind them is drawn over them. A cliff's top edge stands above the road it carries
+    // and is only hidden by the road, the verge and the hills beyond being painted on top.
+    static constexpr float kClassBias[5] = {0.0f, 6000.0f, 3200.0f, 24000.0f, 800.0f};
+
+    if (!pure_depth_ && m.draw_class >= 1 && m.draw_class <= 4) pose.depth_bias = std::min(pose.depth_bias, -kClassBias[m.draw_class]);
+    // (road pieces; some stretches of road are listed with the scenery)
+    pose.seal_edges = p.slot == 0 || (m.has_strips && !seal_all_edges_);
+    if ((weld_joints_ || instead >= 0) && i < track_->welds.size() && !track_->welds[i].empty()) pose.shifts = &track_->welds[i];
+    model = &m;
+    return pose;
+}
+
+// (use_mesh_) What of the track is not in its mesh: animated parts as objects, the rest left to the CPU.
+void Renderer::add_animated_placements() {
+    left_.clear();
+    const bool objects = sink_ && sink_->takes_objects();
+    const float reach = std::max(45000.0f, cam_->far_distance);  // (the reflections look all round)
+    for (const uint32_t i : mesh_->left_list) {
+        ModelJob job{};
+        const Placement& p = track_->placements[i];
+        job.pose = placement_pose(i, job.model);
+        if (!objects) {
+            left_.push_back({i, false});
+            continue;
+        }
+        job.pose.seal_edges = false;  // (the road's; its moving parts meet nothing edge to edge)
+        job.pose.shifts = nullptr;  // (the welds move still parts)
+        if (std::fabs(float(p.x) - cam_->x) > reach || std::fabs(float(p.z) - cam_->z) > reach) continue;
+        if (!add_object(job, true)) left_.push_back({i, job.object});
+    }
+}
+
 void Renderer::draw_placement_range(Geo& g, size_t i0, size_t i1) {
     const auto& all = track_->placements;
     g.meshed = use_mesh_;
     for (size_t n = i0; n < i1; ++n) {
-        const size_t i = use_mesh_ ? mesh_->left_list[n] : n;
+        const size_t i = use_mesh_ ? left_[n].placement : n;
         const Placement& p = all[i];
         const float dx = float(p.x) - cam_->x, dz = float(p.z) - cam_->z;
         if (std::fabs(dx) > cam_->far_distance || std::fabs(dz) > cam_->far_distance) continue;
-        const int instead = pure_depth_ && i < track_->depth_object.size() ? track_->depth_object[i] : -1;
-        const Model& m = instead >= 0 ? track_->depth_objects[size_t(instead)] : track_->objects[size_t(p.object)];
-        Pose pose{float(p.x), float(p.y), float(p.z), float(p.ax), float(p.ay), float(p.az), p.animation, p.reflection};
-        // The original draws whole objects far to near (cell by cell) without a depth
-        // buffer, and the track relies on the order: flat ground quads beside the road are
-        // drawn before the road and its verges, which cover them where the quad pokes
-        // through. (Only ground below the eye: flat ceilings overhead keep their depth.)
-        if (!pure_depth_ && p.slot != 0 && m.flat && float(p.y + m.flat_y) < cam_->y) pose.depth_bias = -kFlatGroundBias;
-        // The objects the original itself draws early (vis_sort_cells: as if so much further
-        // away), the ground sheets and the cliff faces under a road: what lies up to that far
-        // behind them is drawn over them. A cliff's top edge stands above the road it carries
-        // and is only hidden by the road, the verge and the hills beyond being painted on top.
-        static constexpr float kClassBias[5] = {0.0f, 6000.0f, 3200.0f, 24000.0f, 800.0f};
-
-        if (!pure_depth_ && m.draw_class >= 1 && m.draw_class <= 4) pose.depth_bias = std::min(pose.depth_bias, -kClassBias[m.draw_class]);
-        // (road pieces; some stretches of road are listed with the scenery)
-        pose.seal_edges = p.slot == 0 || (m.has_strips && !seal_all_edges_);
-        if ((weld_joints_ || instead >= 0) && i < track_->welds.size() && !track_->welds[i].empty()) pose.shifts = &track_->welds[i];
+        const Model* m = nullptr;
+        const Pose pose = placement_pose(i, m);
+        g.animated = use_mesh_ && left_[n].animated;
         g.source.placement = int32_t(i);
-        draw_model_into(g, m, pose, nullptr);
+        draw_model_into(g, *m, pose, nullptr);
         g.source.placement = -1;
     }
-    g.meshed = false;
+    g.meshed = g.animated = false;
 }
 
 void Renderer::flush_geometry() {
@@ -373,11 +402,22 @@ void Renderer::flush_geometry() {
         const prof::Zone z("mesh in view");
         mesh_visible();
     }
-    const size_t placements = !placements_pending_ ? 0 : use_mesh_ ? mesh_->left_list.size() : track_->placements.size();
-    const size_t chunks = (placements + kPlacementsPerJob - 1) / kPlacementsPerJob;
     // the models the sink draws from meshes: nothing of them to work out here
     objects_.clear();
     object_parts_.clear();
+    {
+        const std::array<bool, 4> options{folded_faces_, face_lists_, textures_, clamp_edges_};
+        if (object_meshes_of_ != track_ || object_meshes_version_ != track_->geometry_version || object_options_ != options || object_meshes_.size() > 64 || animated_meshes_.size() > 256) {
+            object_meshes_.clear();
+            animated_meshes_.clear();
+            object_meshes_of_ = track_;
+            object_meshes_version_ = track_->geometry_version;
+            object_options_ = options;
+        }
+    }
+    if (use_mesh_) add_animated_placements();
+    const size_t placements = !placements_pending_ ? 0 : use_mesh_ ? left_.size() : track_->placements.size();
+    const size_t chunks = (placements + kPlacementsPerJob - 1) / kPlacementsPerJob;
     {
         const bool objects = sink_ && sink_->takes_objects();
         size_t kept = 0, at = placements_at_;
@@ -455,6 +495,7 @@ void Renderer::Geo::clear() {
     bias_test_only = false;
     meshed = false;
     object = false;
+    animated = false;
     env = {};
     car_by_depth = false;
 }
@@ -557,19 +598,13 @@ std::array<float, 3> Renderer::ground_under(const Pose& pose, const Mat3& rot) c
     return {};
 }
 
-bool Renderer::add_object(ModelJob& job) {
+bool Renderer::add_object(ModelJob& job, bool animated_only) {
     const Model& model = *job.model;
     const Pose& pose = job.pose;
     if (!static_mesh_ || lod_ || trace_ || job.part_mask || pose.billboard || pose.bias_test_only || pose.seal_edges || pose.shifts) return false;
     // (a car in the original's order is drawn on the CPU's triangles: here only for its shadow and its reflection)
     const bool drawn = !(model.car && !car_depth_) && !pose.shadow_only;
-    const std::array<bool, 4> options{folded_faces_, face_lists_, textures_, clamp_edges_};
-    if (object_meshes_of_ != track_ || object_options_ != options || object_meshes_.size() > 64) {
-        object_meshes_.clear();
-        object_meshes_of_ = track_;
-        object_options_ = options;
-    }
-    std::shared_ptr<ObjectMesh>& mesh = object_meshes_[&model];
+    std::shared_ptr<ObjectMesh>& mesh = (animated_only ? animated_meshes_ : object_meshes_)[&model];
     if (!mesh || mesh->check != object_check(model)) {
         mesh = std::make_shared<ObjectMesh>();
         TrackMeshOptions o;
@@ -577,7 +612,7 @@ bool Renderer::add_object(ModelJob& job) {
         o.face_lists = face_lists_;
         o.textures = textures_;
         o.clamp_edges = clamp_edges_;
-        build_object_mesh(model, track_->materials ? &*track_->materials : nullptr, car_depth_ && linings_of_ == track_ ? &linings_ : nullptr, o, *mesh);
+        build_object_mesh(model, track_->materials ? &*track_->materials : nullptr, car_depth_ && linings_of_ == track_ ? &linings_ : nullptr, o, *mesh, animated_only);
     }
     job.object = drawn;
     if (!mesh->tris.empty()) {
@@ -590,7 +625,7 @@ bool Renderer::add_object(ModelJob& job) {
         ob.shadow_only = pose.shadow_only;
         ob.sheltered = pose.reflection != 0;
         ob.at = {pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z};
-        ob.radius = model.radius;
+        ob.radius = animated_only ? -1.0f : model.radius;  // (the scenery casts no shadow)
         ob.in_view = drawn;
         if (model.radius >= 0) {
             float cx, cy, cz;
@@ -599,9 +634,9 @@ bool Renderer::add_object(ModelJob& job) {
         }
         const std::array<float, 3> ground = model.car ? ground_under(pose, rot) : std::array<float, 3>{};
         for (size_t pi = 0; pi < model.parts.size(); ++pi) {
-            Mat3 m;
-            float ox, oy, oz;
-            part_frame(model, pose, rot, pi, m, ox, oy, oz);
+            Mat3 m{};
+            float ox = 0, oy = 0, oz = 0;
+            if (mesh->parts[pi].count) part_frame(model, pose, rot, pi, m, ox, oy, oz);
             const Part& part = model.parts[pi];
             const float wheel = !model.car ? kWheelBias : car_wheel_bias_;
             const float bias = pose.depth_bias + (part.wheel ? wheel + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
@@ -791,6 +826,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
             if (g.meshed && mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
+            if (g.animated && !part.frames.empty() && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.object && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (face_lists_ && list_index >= 0 && !((f.lists >> list_index) & 1)) continue;
             if (trace_) {

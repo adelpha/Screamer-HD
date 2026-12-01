@@ -176,7 +176,7 @@ uint64_t object_check(const Model& m) {
     return h;
 }
 
-void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::vector<uint8_t>* linings, const TrackMeshOptions& o, ObjectMesh& mesh) {
+void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::vector<uint8_t>* linings, const TrackMeshOptions& o, ObjectMesh& mesh, bool animated_only) {
     static uint64_t serials = 0;
     mesh.serial = ++serials;
     mesh.check = object_check(m);
@@ -191,7 +191,8 @@ void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::ve
         for (int pass = 0; pass < 2; ++pass) {
             for (const Face& f : part.faces) {
                 const Material* mat = lib ? lib->find(f.material) : nullptr;
-                if (!object_face(part, f, mat)) {
+                if (animated_only && mesh_face(m, part, f, mat)) continue;
+                if (!object_face(part, f, mat) || (animated_only && part.frames.empty())) {
                     if (f.count >= 3) mesh.left = true;
                     continue;
                 }

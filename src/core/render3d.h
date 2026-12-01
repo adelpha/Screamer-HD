@@ -430,6 +430,7 @@ private:
         std::array<float, 3> ground{};  // and the ground under it (Fill::ground)
         bool meshed = false;          // a placement whose mesh_face()s the sink draws
         bool object = false;          // a model whose object_face()s the sink draws
+        bool animated = false;        // a placement whose animated parts the sink draws
         std::array<int, 2> env{};     // Renderer::env_scroll
         std::vector<size_t> part_order;
         std::vector<uint16_t> face_seq;  // the faces of the part being drawn, in order
@@ -452,7 +453,10 @@ private:
     std::array<int, 2> env_scroll(const Pose& pose) const;
     std::array<float, 3> ground_under(const Pose& pose, const Mat3& rot) const;
     // The model drawn from a mesh (SceneFrame::objects)? Added to this frame's, if so; true: all of it.
-    bool add_object(ModelJob& job);
+    // (animated_only: a placement of the track, its animated parts)
+    bool add_object(ModelJob& job, bool animated_only = false);
+    Pose placement_pose(size_t i, const Model*& model) const;
+    void add_animated_placements();
     void draw_polygon(Geo& g, const ClipVert* poly, size_t count, const Material* mat, uint8_t face_color,
                       int32_t animation, int32_t reflection, float depth_bias, uint8_t open_edges);
     bool sphere_visible(float x, float y, float z, float r) const;
@@ -519,7 +523,14 @@ private:
     std::array<bool, 7> mesh_options_{};
     std::vector<std::array<int, 2>> mesh_ranges_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> object_meshes_;
+    std::map<const Model*, std::shared_ptr<ObjectMesh>> animated_meshes_;  // (animated_only)
+    struct LeftPlacement {
+        uint32_t placement;
+        bool animated;  // its animated parts are drawn from a mesh
+    };
+    std::vector<LeftPlacement> left_;  // (use_mesh_) the placements something of which is worked out here
     const Track* object_meshes_of_ = nullptr;
+    uint64_t object_meshes_version_ = 0;
     std::array<bool, 4> object_options_{};
     std::vector<SceneObject> objects_;
     std::vector<float> object_parts_;

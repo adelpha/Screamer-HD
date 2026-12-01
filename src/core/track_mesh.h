@@ -57,7 +57,7 @@ struct TrackMeshOptions {
 };
 void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh);
 
-// A model that moves (a car, an animated object, an obstacle): its triangles in its parts' own
+// A model that moves (a car, an animated object, an obstacle; a placement's animated parts): its triangles in its parts' own
 // axes, for the graphics card, which gets where the parts are every frame (SceneObject).
 struct ObjectMesh {
     // Per triangle, kTriTexels texels of four floats (a, b, c: the corners, the part's own axes):
@@ -87,6 +87,8 @@ struct ObjectMesh {
 };
 bool object_face(const Part& part, const Face& f, const Material* mat);
 uint64_t object_check(const Model& m);
-void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::vector<uint8_t>* linings, const TrackMeshOptions& o, ObjectMesh& mesh);
+// animated_only: a track placement's model: only its animated parts (Part::frames; the rest is in the TrackMesh, or left).
+void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::vector<uint8_t>* linings, const TrackMeshOptions& o, ObjectMesh& mesh,
+                       bool animated_only = false);
 
 } // namespace scr
