@@ -131,6 +131,44 @@ TEST_CASE("track edits: two corners meet half way, or the second goes onto the f
     CHECK(e.position(a) == e.corners()[size_t(a)].file);
 }
 
+TEST_CASE("track edits: the corners in a ball are put together") {
+    scr::Track t = two_pieces();
+    const auto base = t.welds;
+    scr::TrackEditor e(t, base, {});
+    const int a = corner(e, 0, 0, 1000), b = corner(e, 1, 0, 0);
+    REQUIRE(a >= 0);
+    REQUIRE(b >= 0);
+    const auto pa = e.position(a), pb = e.position(b);
+    const std::array<float, 3> middle{(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2};
+    CHECK(e.corners_in(middle, 70.0f).empty());  // (they are 150 apart)
+    CHECK(!e.meet_in(middle, 70.0f));
+    CHECK(e.corners_in(middle, 80.0f).size() == 2);
+    REQUIRE(e.meet_in(middle, 80.0f));
+    CHECK(distance(e.position(a), middle) < 1e-2f);
+    CHECK(distance(e.position(b), middle) < 1e-2f);
+    CHECK(e.selection().size() == 2);
+    CHECK(!e.meet_in(middle, 80.0f));  // (already together)
+    REQUIRE(e.undo());
+    CHECK(distance(e.position(a), e.position(b)) == 150.0f);
+
+    // the ball's place is under the mouse
+    scr::Camera cam;
+    cam.x = 300;
+    cam.y = 500;
+    cam.z = -700;
+    cam.yaw = 333;
+    cam.pitch = 1900;
+    cam.roll = 40;
+    const scr::Framebuffer fb(640, 400);
+    float reach = 1500.0f, sx = 0, sy = 0, iz = 0;
+    const auto at = e.ball_at(cam, fb, nullptr, 123.0f, 321.0f, -1, reach);
+    REQUIRE(scr::project_point(cam, fb, at[0], at[1], at[2], sx, sy, iz));
+    CHECK(std::fabs(sx - 123.0f) < 0.1f);
+    CHECK(std::fabs(sy - 321.0f) < 0.1f);
+    CHECK(std::fabs(1.0f / iz - 1500.0f) < 1.0f);
+    CHECK(e.ball_at(cam, fb, nullptr, 0.0f, 0.0f, a, reach) == e.position(a));
+}
+
 TEST_CASE("track edits: two edges are snapped end to end") {
     scr::Track t = two_pieces();
     scr::TrackEditor e(t, t.welds, {});

@@ -217,6 +217,7 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |
 | M | Two corners (or two edges, end to end) meet half way; more than two: all meet in their middle |
 | J | The second corner (or edge) is moved onto the first |
+| L | A ball at the mouse (on the corner it points at, else on what is there): the wheel sizes it (Shift faster, Ctrl finer), Enter or M puts every corner inside it, hidden ones too, together in their middle; L or Esc puts it away |
 | Arrows, Page Up / Down | Nudge the picked corners 1 unit (Shift: 8, Ctrl: a quarter) away from you, sideways, up or down |
 | Del / Backspace | Put the picked corners back where they were |
 | Ctrl+Z, Ctrl+Y | Undo, redo |

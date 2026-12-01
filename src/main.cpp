@@ -1720,6 +1720,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     bool edit_scale = false;  // O: the wheel scales instead,
     int edit_scale_axis = 3;  // along this axis (3: every way)
     bool edit_scale_own = true;
+    // L: a ball at the mouse, sized with the wheel; Enter or M puts the corners in it together
+    bool edit_ball = false;
+    float edit_ball_radius = 60.0f, edit_ball_far = 2000.0f;
+    std::array<float, 3> edit_ball_at{};
     std::string edit_note;  // the last thing done, shown under the help
     auto set_editing = [&](bool on) {
         if (on && !editor && track) {
@@ -1885,8 +1889,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     const bool ctrl = (mod & SDL_KMOD_CTRL) != 0, shift = (mod & SDL_KMOD_SHIFT) != 0;
                     const SDL_Keycode k = ev.key.key;
                     bool used = true;
-                    if (k == SDLK_ESCAPE && !editor->selection().empty()) {
+                    if (k == SDLK_ESCAPE && edit_ball) {
+                        edit_ball = false;
+                    } else if (k == SDLK_ESCAPE && !editor->selection().empty()) {
                         editor->clear_selection();
+                    } else if (k == SDLK_L && !ev.key.repeat) {
+                        edit_ball = !edit_ball;
+                        edit_note = edit_ball ? "BALL: WHEEL SIZES IT, ENTER JOINS" : "";
+                    } else if (edit_ball && !ev.key.repeat && (k == SDLK_M || k == SDLK_RETURN || k == SDLK_KP_ENTER)) {
+                        const size_t n = editor->corners_in(edit_ball_at, edit_ball_radius).size();
+                        if (editor->meet_in(edit_ball_at, edit_ball_radius)) edit_changed((std::to_string(n) + " CORNERS PUT TOGETHER").c_str());
+                        else edit_note = n < 2 ? "LESS THAN TWO CORNERS IN THE BALL" : "THEY ARE TOGETHER ALREADY";
                     } else if (k == SDLK_M && !ev.key.repeat) {
                         if (editor->meet()) edit_changed("MET HALF WAY");
                     } else if (k == SDLK_J && !ev.key.repeat) {
@@ -2068,7 +2081,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
                 break;
             case SDL_EVENT_MOUSE_WHEEL:
-                if (freecam && editing && !editor->dragging() && !editor->selection().empty()) {
+                if (freecam && editing && edit_ball) {
+                    // the ball's size: 10% a step (Shift 50%, Ctrl 2%)
+                    const float steps = ev.wheel.y != 0 ? ev.wheel.y : ev.wheel.x;
+                    const SDL_Keymod mod = SDL_GetModState();
+                    const float by = (mod & SDL_KMOD_SHIFT) ? 1.5f : (mod & SDL_KMOD_CTRL) ? 1.02f : 1.1f;
+                    edit_ball_radius = std::clamp(edit_ball_radius * std::pow(by, steps), 0.5f, 20000.0f);
+                } else if (freecam && editing && !editor->dragging() && !editor->selection().empty()) {
                     // (Shift may turn the wheel sideways)
                     const float steps = ev.wheel.y != 0 ? ev.wheel.y : ev.wheel.x;
                     const SDL_Keymod mod = SDL_GetModState();
@@ -2317,6 +2336,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         fc_x = mid[0] - std::cos(pch) * std::sin(a) * 700.0f;
                         fc_y = mid[1] - std::sin(pch) * 700.0f;
                         fc_z = mid[2] + std::cos(a) * std::cos(pch) * 700.0f;
+                        if (opt.hold.find("editball") != std::string::npos) {
+                            edit_ball = true;
+                            edit_ball_at = mid;
+                        }
                         if (opt.hold.find("editmeet") != std::string::npos && editor->meet()) edit_changed("MET HALF WAY");
                     }
                 }
@@ -3014,6 +3037,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                 editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
                                                   k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
                     editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f);
+                    if (edit_ball) {
+                        if (!opt.headless && window && !edit_look) {
+                            float wx, wy, mx, my;
+                            SDL_GetMouseState(&wx, &wy);
+                            mouse_to_fb(wx, wy, mx, my);
+                            edit_ball_at = editor->ball_at(cam, fb, &renderer3d, mx, my, edit_hover, edit_ball_far);
+                        }
+                        editor->draw_ball(cam, fb, edit_ball_at, edit_ball_radius, edit_colors);
+                    }
                     const char* const kHelp[] = {
                         opt.pure_depth ? "EDIT MODE: DEPTH PURE (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK"
                                        : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
@@ -3023,6 +3055,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
+                        edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                     };
                     const int ts = std::max(1, fb.height() / 300);
@@ -3032,6 +3065,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         ty += 10 * ts;
                     }
                     if (!edit_note.empty()) scr::draw_overlay_text(fb, 4 * ts, ty, edit_note, edit_colors.hover, edit_colors.shadow, ts);
+                    if (edit_ball) {
+                        char buf[64];
+                        std::snprintf(buf, sizeof buf, "BALL OF %.4g UNITS  %zu CORNERS IN IT", double(edit_ball_radius), editor->corners_in(edit_ball_at, edit_ball_radius).size());
+                        scr::draw_overlay_text(fb, 4 * ts, ty + 10 * ts, buf, edit_colors.selected, edit_colors.shadow, ts);
+                    }
                 }
                 if (view_note_timer > 0.0f && hud && !keep_layer) {
                     // F9's note: the new view distance

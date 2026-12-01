@@ -105,6 +105,10 @@ struct FaceRef {
 // The edit mode's state and operations; nothing in it knows about windows or input.
 class TrackEditor {
 public:
+    // the marks' colours: palette indices
+    struct Colors {
+        uint8_t corner = 15, hover = 14, selected = 10, gap = 12, shadow = 0;
+    };
     // base: the automatic welds (Track::welds as load_track left them); edits: what the
     // track's edit file held. Applies them to the track.
     TrackEditor(Track& track, std::vector<std::vector<VertexShift>> base, TrackEdits edits, bool pure = false);
@@ -158,6 +162,14 @@ public:
     // the corners go to their middle, or onto the first one picked. False if nothing moved.
     bool meet() { return snap(false); }
     bool join() { return snap(true); }
+    // The ball: the world point under mx, my (what depth's last frame shows there, else as far off as before: reach;
+    // a corner near it instead, where there is one), the corners nearer than radius to a point, and
+    // all of those put together in the middle of their spots (each spot once, however many corners are
+    // there); they are picked then. False if there are not two spots to bring together.
+    std::array<float, 3> ball_at(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, int hover_corner, float& reach) const;
+    std::vector<int> corners_in(const std::array<float, 3>& middle, float radius) const;
+    bool meet_in(const std::array<float, 3>& middle, float radius);
+    void draw_ball(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& middle, float radius, const Colors& colors) const;
     bool nudge(float dx, float dy, float dz);  // every selected corner, world axes
     // What is picked turned about its middle: axis (world, any length but nought) and degrees.
     bool rotate(const std::array<float, 3>& axis, float degrees);
@@ -180,10 +192,7 @@ public:
     float min_gap = 4.0f;
 
     // Marks drawn over the picture: corners near the camera, the hovered and selected ones,
-    // selected edges and the open gaps. Colours are palette indices.
-    struct Colors {
-        uint8_t corner = 15, hover = 14, selected = 10, gap = 12, shadow = 0;
-    };
+    // selected edges and the open gaps.
     void draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
                       const Colors& colors, float range = 3000.0f) const;
 
