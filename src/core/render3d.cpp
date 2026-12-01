@@ -566,12 +566,27 @@ void Renderer::part_frame(const Model& model, const Pose& pose, const Mat3& rot,
             // A part of an animated object (object_load_bbox): this frame's matrix (stored by
             // columns; it also swaps y and z, which is why the game flips its back-face test
             // for these objects) and position, following the global animation counter.
-            const auto& fr = full.frames[size_t((int64_t(full.frames.size()) * (anim_counter_ & 0xffff)) >> 16) % full.frames.size()];
+            std::array<float, 12> fr{};
+            const size_t n = full.frames.size();
+            if (anim_phase_ < 0) {
+                const auto& f = full.frames[size_t((int64_t(n) * (anim_counter_ & 0xffff)) >> 16) % n];
+                for (size_t k = 0; k < 12; ++k) fr[k] = float(f[k]);
+            } else {
+                const float at = std::min(anim_phase_, 0.99999f) * float(n);
+                const size_t f0 = size_t(at) % n;
+                const auto &a = full.frames[f0], &c = full.frames[(f0 + 1) % n];
+                // (a frame far from the one before, as where a cycle begins again: no in-between)
+                float t = at - float(size_t(at)), turned = 0, moved = 0;
+                for (size_t k = 0; k < 9; ++k) turned += std::fabs(float(c[k]) - float(a[k])) / 16384.0f;
+                for (size_t k = 9; k < 12; ++k) moved += std::fabs(float(c[k]) - float(a[k]));
+                if (turned > 3.0f || moved > 2000.0f) t = 0;
+                for (size_t k = 0; k < 12; ++k) fr[k] = float(a[k]) + (float(c[k]) - float(a[k])) * t;
+            }
             Mat3 pm{};
             for (int r = 0; r < 3; ++r)
-                for (int c = 0; c < 3; ++c) pm.m[r][c] = float(fr[size_t(c * 3 + r)]) / 16384.0f;
+                for (int c = 0; c < 3; ++c) pm.m[r][c] = fr[size_t(c * 3 + r)] / 16384.0f;
             prot = multiply(rot, pm);
-            apply(rot, float(fr[9]), float(fr[10]), float(fr[11]), ox, oy, oz);
+            apply(rot, fr[9], fr[10], fr[11], ox, oy, oz);
         }
         ox += pose.x - cam_->x;
         oy += pose.y - cam_->y;

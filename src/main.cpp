@@ -1720,6 +1720,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     float fc_x = 0, fc_y = 0, fc_z = 0, fc_yaw = 0, fc_pitch = 0;  // angles in 2048 units
     float fc_saved_sfx = 0, fc_saved_music = 0;
     int32_t fc_anim = 0;
+    float fc_phase = 0;
     // Tab in photo mode: the edit mode (core/track_edit.h). The mouse picks corners (Shift adds,
     // Ctrl takes edges), the right button held looks about; M meets the two picked half way, J
     // puts the second onto the first, the arrows and PgUp/PgDn nudge (Shift 8 units, Ctrl a
@@ -1830,6 +1831,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             fc_yaw = cam.yaw;
             fc_pitch = cam.pitch > 1024 ? cam.pitch - 2048 : cam.pitch;
             fc_anim = clock.anim_counter();
+            fc_phase = clock.anim_phase();
             fc_saved_sfx = mixer.sfx_volume;
             fc_saved_music = mixer.music_volume;
             mixer.sfx_volume = 0;
@@ -2344,6 +2346,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             } else if (track) {
                 fb.palette() = track->palette;
                 renderer3d.set_anim_counter(freecam ? fc_anim : clock.anim_counter());
+                // the animated parts between their frames (interactive runs; as far behind the step as the rest)
+                renderer3d.set_anim_phase(!interactive ? -1.0f : freecam ? fc_phase : [&]() {
+                    const float p = clock.anim_phase() - (1.0f - alpha) * clock.frame_time() * 0.3f;
+                    return p < 0 ? p + 1.0f : p;
+                }());
                 if (step && !freecam && player && frame == 150 && opt.hold.find("freecam") != std::string::npos)
                     set_freecam(true);  // --hold freecam: photo mode at frame 150, flying forward (headless checks)
                 if (step && !freecam && player && frame == 150 && opt.hold.find("edit") != std::string::npos) {

@@ -322,6 +322,9 @@ public:
     // Skipped frames (a game step that is not shown): begin .. finish do nothing.
     void set_skip(bool skip) { skip_ = skip; }  // the fill threads, for other per-pixel work
     void set_anim_counter(int32_t counter) { anim_counter_ = counter; }  // SimClock::anim_counter()
+    // (ours) Animated parts (Part::frames) between two of their frames, at this phase (0..1, as the
+    // counter's turn); < 0: the original's, whole frames by the counter.
+    void set_anim_phase(float phase) { anim_phase_ = phase; }
     // Where finish() sends the frame instead of filling the Framebuffer (null: fill it here).
     // The Framebuffer passed to begin() then only gives the picture's size and shape.
     void set_sink(SceneSink* sink) { sink_ = sink; }
@@ -513,6 +516,7 @@ private:
     float fade_iz_ = 0;            // 1 / (128 + fade_depth): pixels with a smaller 1/z are in the fade
     float fade_start_ = 0, fade_range_ = 1;
     int32_t anim_counter_ = 0;
+    float anim_phase_ = -1.0f;
     SceneSink* sink_ = nullptr;
     bool trace_ = false;
     bool static_mesh_ = true;

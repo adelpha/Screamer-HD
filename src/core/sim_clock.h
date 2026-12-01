@@ -49,6 +49,7 @@ public:
     // Texture animation counter (0..65535, one turn every 1 / 0.3 s at any frame rate): animated
     // track materials show frame frames * (counter & 0x3fff) >> 14 (cell_begin, mat*_draw).
     int32_t anim_counter() const { return anim_counter_; }
+    float anim_phase() const { return anim_phase_; }  // the counter's turn, 0..1
     float frame_time_raw() const { return raw_; }         // g_frame_time_raw
     int pow_table_row() const { return pow_row_; }        // index into the per-fps damping table
     uint32_t pending_ticks() const { return ticks_; }
