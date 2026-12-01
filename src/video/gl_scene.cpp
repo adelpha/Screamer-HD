@@ -771,7 +771,9 @@ void main() {
     // pixels past the polygon's own edges (sealing): as if a little further away
     if ((flags & 2) != 0 && any(lessThan(v_w, vec3(0.0)))) tz *= 0.995;
     // below the ground: on it (a little of the distance kept, so that nearer faces still win)
-    if (v_ground > tz) tz = 1.0 / mix(1.0 / v_ground, 1.0 / tz, 0.02);
+    // (no further than it takes: seen at a low angle the ground is a long way nearer, and what is between
+    // must still hide the car)
+    if (v_ground > tz) tz = 1.0 / max(mix(1.0 / v_ground, 1.0 / tz, 0.02), max(1.0 / tz - 200.0, 1.0));
     gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
 
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
@@ -993,7 +995,12 @@ struct GlScene::Impl {
         GLint first = 0;
         GLsizei count = 0;
     };
-    ListRange list_plain, list_under, list_body, list_cube, list_shadow;  // (triangles)
+    ListRange list_plain, list_cube, list_shadow;  // (triangles)
+    struct CarRange {
+        ListRange under, body;
+        float dist = 0;
+    };
+    std::vector<CarRange> list_cars;  // the cars in view, far to near
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
     GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0;
     GLint sh_first = -1, sh_anim = -1, sh_c = -1, sh_x = -1, sh_y = -1, sh_l = -1;
@@ -1164,8 +1171,20 @@ struct GlScene::Impl {
             l.count = GLsizei(object_list.size()) - l.first;
         };
         range(list_plain, [&]() { for (const SceneObject& o : *f.objects) if (o.in_view && !o.car) add(o, true, true); });
-        range(list_under, [&]() { for (const SceneObject& o : *f.objects) if (o.in_view && o.car) add(o, true, false); });
-        range(list_body, [&]() { for (const SceneObject& o : *f.objects) if (o.in_view && o.car) add(o, false, true); });
+        list_cars.clear();
+        std::vector<std::pair<float, const SceneObject*>> cars;
+        for (const SceneObject& o : *f.objects)
+            if (o.in_view && o.car) cars.push_back({o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2], &o});
+        std::stable_sort(cars.begin(), cars.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        size_t car_tris = 0;
+        for (const auto& [d2, o] : cars) {
+            CarRange c;
+            c.dist = std::sqrt(d2);
+            range(c.under, [&]() { add(*o, true, false); });
+            range(c.body, [&]() { add(*o, false, true); });
+            car_tris += size_t(c.under.count + c.body.count);
+            list_cars.push_back(c);
+        }
         range(list_cube, [&]() { for (const SceneObject& o : *f.objects) if (!o.own && !o.shadow_only) add(o, true, true); });
         range(list_shadow, [&]() {
             for (size_t i = 0; i < f.objects->size(); ++i)
@@ -1173,7 +1192,7 @@ struct GlScene::Impl {
         });
         fill_object_texture(2, GL_RG32I, object_list.data(), object_list.size() * sizeof(object_list[0]), GL_STREAM_DRAW);
         object_cam = *f.cam;
-        prof::count("object triangles", double(list_plain.count + list_under.count + list_body.count));
+        prof::count("object triangles", double(size_t(list_plain.count) + car_tris));
     }
     void bind_objects() {
         for (int i = 0; i < 3; ++i) {
@@ -2853,6 +2872,74 @@ void GlScene::draw_scene(const SceneFrame& f) {
         gl::BindVertexArray(d.vao);
     };
     bool cars_drawn = cars_end == cars_at && !objects;
+    // Cars from meshes, one after another, far to near: so that what one's wheels and bodywork do to
+    // the depths is between themselves.
+    const auto draw_object_cars = [&]() {
+        if (!objects || d.list_cars.empty()) return;
+        const gl::GpuZone z("cars");
+        gl::UseProgram(d.object_prog);
+        gl::BindVertexArray(d.sky_vao);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(0xff);
+        const auto draw = [&](const Impl::ListRange& l, bool ground, float add) {
+            if (!l.count) return;
+            prof::count("draw calls", 1);
+            gl::Uniform1i(d.object_obj_loc.first, l.first);
+            gl::Uniform1i(d.object_obj_loc.ground, ground ? 1 : 0);
+            gl::Uniform1f(d.object_loc.u_bias_add, add);
+            glDrawArrays(GL_TRIANGLES, 0, l.count * 3);
+        };
+        const auto depth_only = [&](bool on) {
+            const GLboolean c = on ? GL_FALSE : GL_TRUE;
+            glColorMask(c, c, c, c);
+            if (!on) glDepthFunc(GL_GEQUAL);
+        };
+        int id = 1;
+        for (const Impl::CarRange& c : d.list_cars) {
+            // (two stencil numbers of its own)
+            const int wheels = id, body = id + 1;
+            id = id + 2 > 253 ? 1 : id + 2;
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            // the wheels and linings by their own depths, then as if car_cover further away while the
+            // bodywork is drawn, so that it covers them where it leans into them
+            glStencilFunc(GL_ALWAYS, wheels, 0xff);
+            draw(c.under, false, 0.0f);
+            depth_only(true);
+            glDepthFunc(GL_ALWAYS);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+            glStencilFunc(GL_EQUAL, wheels, 0xff);
+            draw(c.under, false, -f.car_cover);
+            depth_only(false);
+            // (near by: what of it is under the ground counts as on it, then its own depths again, the
+            // far end of the depths first)
+            const bool ground = c.dist < 6000.0f;
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            glStencilFunc(GL_ALWAYS, body, 0xff);
+            draw(c.body, ground, 0.0f);
+            depth_only(true);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+            if (ground) {
+                glStencilFunc(GL_EQUAL, body, 0xff);
+                glDepthFunc(GL_ALWAYS);
+                draw(c.body, false, -1e7f);
+                glDepthFunc(GL_GEQUAL);
+                draw(c.body, false, 0.0f);
+            }
+            // the wheels' own depths where the bodywork left them
+            glDepthFunc(GL_ALWAYS);
+            glStencilFunc(GL_EQUAL, wheels, 0xff);
+            draw(c.under, false, 0.0f);
+            depth_only(false);
+        }
+        gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
+        glClearStencil(0);
+        glClear(GL_STENCIL_BUFFER_BIT);
+        glDisable(GL_STENCIL_TEST);
+        if (d.verts.empty()) return;
+        gl::UseProgram(d.scene_prog);
+        gl::BindVertexArray(d.vao);
+    };
     const auto draw_cars = [&]() {
         // The wheels and linings by their own depths, then as if car_cover further away while the
         // bodywork is drawn, so that it covers them where it leans into them; their own depths again
@@ -2863,7 +2950,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
             const gl::GpuZone zo("objects");
             draw_objects(d.list_plain, false, 0.0f);
         }
-        if (cars_end == cars_at && !(objects && (d.list_under.count || d.list_body.count))) return;
+        draw_object_cars();
+        if (cars_end == cars_at) return;
         const gl::GpuZone z("cars");
         const auto part = [&](size_t from, size_t to) {
             if (from == to) return;
@@ -2880,7 +2968,6 @@ void GlScene::draw_scene(const SceneFrame& f) {
                 part(cars_at, car_bodies_at);
                 gl::Uniform1f(d.loc.u_bias_add, 0.0f);
             }
-            draw_objects(d.list_under, false, add);
             glDepthFunc(GL_GEQUAL);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         };
@@ -2889,12 +2976,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
         glStencilFunc(GL_ALWAYS, 1, 0xff);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         part(cars_at, car_bodies_at);
-        draw_objects(d.list_under, false, 0.0f);
         depths(-f.car_cover, GL_KEEP);
         glStencilFunc(GL_ALWAYS, 0, 0xff);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         part(car_bodies_at, cars_end);
-        draw_objects(d.list_body, true, 0.0f);
         depths(0.0f, GL_ZERO);
         glDisable(GL_STENCIL_TEST);
     };
