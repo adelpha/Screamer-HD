@@ -78,6 +78,7 @@ struct Options {
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
     bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
     float motion_blur = 0.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
+    float road_sheen = 0.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
@@ -421,7 +422,10 @@ bool parse_args(int argc, char** argv, Options& o) {
             }
         }
         else if (a == "--glass") o.glass = std::string(next("--glass")) != "off";
-        else if (a == "--motion-blur") {
+        else if (a == "--road-sheen") {
+            const std::string v = next("--road-sheen");
+            o.road_sheen = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--motion-blur") {
             const std::string v = next("--motion-blur");
             o.motion_blur = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
         }
@@ -2621,6 +2625,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     const Sun& s = suns[opt.track];
                     hw_sink->set_sun(s.x, s.y, s.z, s.strength);
                     // (the picture's time: headless by the frame, so that it stays the same run to run)
+                    hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_motion_blur(opt.motion_blur, interactive && !opt.tween_test ? double(SDL_GetTicksNS()) / 1e9 : double(frame) * 0.02);
                 }
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)

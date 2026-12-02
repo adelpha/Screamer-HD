@@ -256,6 +256,8 @@ public:
     // (ours) Motion blur of the road and its painted lines as the camera moves: strength 0 off, 1 as
     // a 60th of a second's movement; time: the picture's time in seconds (headless: by frame).
     virtual void set_motion_blur(float /* strength */, double /* time */) {}
+    // (ours) The sun's soft sheen on the road and its painted lines (seen towards the sun): 0 off.
+    virtual void set_road_sheen(float /* strength */) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };

@@ -296,9 +296,10 @@ void main() {
         v_plain = 1;
     }
     if (seal_behind) flags |= 2;
+    if ((bits & 8192) != 0 && (bits & 16384) == 0) flags |= (bits & 1024) != 0 ? 256 | 512 : 256;  // the road (a painted line) under the sky
     v_fill = ivec4(max(group, 0), layer, mode, flags);
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
-    v_nz = u_view * -t4.xyz * ((flags & 128) == 0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);  // (the way out, for the glass)
+    v_nz = u_view * -t4.xyz * ((flags & (128 | 256)) == 0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);  // (the way out, for the glass and the road's sheen)
     v_layer = group >= 0 ? m1.xy : vec2(1.0);
 }
 )";
@@ -627,6 +628,7 @@ uniform mat3 u_cam_to_world;
 uniform mat3 u_face[6];          // world -> each face's camera
 uniform vec3 u_sun;              // towards the sun, world space
 uniform float u_spec;            // the highlights' strength (0: none)
+uniform float u_sheen;           // (the track mesh) the sun's sheen on the road (0: none)
 uniform vec3 u_darken_mul, u_darken_add;
 uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10;
 uniform vec4 u_fade;          // on, 1/z where it starts, start depth, range
@@ -740,6 +742,29 @@ float sun_light(vec3 p, vec3 n, float d) {
     return lit;
 }
 #endif
+
+// (ours) The sun's sheen on the road: a broad highlight of a rough surface (GGX, Schlick's
+// Fresnel, Kelemen's visibility), strongest seen towards the sun at a low angle; the painted
+// lines a little smoother and shinier. Where a moving object's shadow falls, less of it.
+vec3 road_sheen(vec3 col, float iz, bool line) {
+    float d = 1.0 / iz;
+    vec3 p = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
+    vec3 eye = u_cam_to_world * vec3(0.0, 0.0, 128.0);
+    vec3 v = normalize(eye - p);
+    vec3 n = u_cam_to_world * v_nz;
+    if (dot(n, n) < 1e-12) return col;
+    n = normalize(n);
+    if (dot(n, v) < 0.0) n = -n;
+    float nl = dot(n, u_sun);
+    if (nl <= 0.0) return col;
+    vec3 h = normalize(u_sun + v);
+    float nh = max(dot(n, h), 0.0), vh = max(dot(v, h), 0.05);
+    float a = line ? 0.4 : 0.55;
+    a *= a;
+    float k = nh * nh * (a - 1.0) + 1.0;
+    float spec = a / (3.14159265 * k * k) * mix(line ? 0.07 : 0.04, 1.0, pow(1.0 - vh, 5.0)) * nl / (4.0 * vh * vh);
+    return col + vec3(1.0, 0.96, 0.88) * min(spec, 4.0) * 2.0 * u_sheen * smoothstep(0.5, 1.0, g_lit);
+}
 
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
 // cube) and the sun's highlight, by the angle it is seen at (Fresnel).
@@ -915,7 +940,9 @@ void main() {
     if (u_dist != 0) far_alpha = dist_alpha(length(vec3((u_proj.x - gl_FragCoord.x) / iz / u_proj.z, (u_proj.y - gl_FragCoord.y) / iz / u_proj.w, 128.0 - 1.0 / iz)));
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0), fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
+        vec3 flat_surface = car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0);
+        if (u_sheen > 0.0 && (flags & 256) != 0) flat_surface = road_sheen(flat_surface, iz, (flags & 512) != 0);
+        o_add = vec4(mix(flat_surface, fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
     }
     // wrapped to the material (or kept on it), in the layer it repeats across (filtered: kept
@@ -945,6 +972,7 @@ void main() {
 #ifdef GLASS
     if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10) surface = glass(surface, gloss, iz, -10 - v_shadow);
 #endif
+    if (u_sheen > 0.0 && (flags & 256) != 0) surface = road_sheen(surface, iz, (flags & 512) != 0);
     o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
 }
 )";
@@ -1074,7 +1102,7 @@ struct GlScene::Impl {
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
-        GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
+        GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
         void find(GLuint p) {
             u_size = gl::GetUniformLocation(p, "u_size");
             u_darken_mul = gl::GetUniformLocation(p, "u_darken_mul");
@@ -1105,6 +1133,7 @@ struct GlScene::Impl {
             u_face = gl::GetUniformLocation(p, "u_face");
             u_sun = gl::GetUniformLocation(p, "u_sun");
             u_spec = gl::GetUniformLocation(p, "u_spec");
+            u_sheen = gl::GetUniformLocation(p, "u_sheen");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_cube"), kCubeUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano"), 3);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_palette"), 0);
@@ -1608,6 +1637,7 @@ struct GlScene::Impl {
     // The motion blur (ours): the road's 1 / z and how much of a pixel it covers (the mask, drawn
     // with the picture's samples, then resolved), and a copy of the picture to blur from.
     float blur_strength = 0;
+    float sheen = 0;  // the road's sheen (set_road_sheen)
     double blur_time = 0;
     GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
     GLint blur_loc[8]{};
@@ -2835,6 +2865,8 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
 
+void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
+
 void GlScene::set_motion_blur(float strength, double time) {
     Impl& d = *d_;
     if (strength <= 0 && d.blur_strength > 0) d.free_blur();
@@ -3233,7 +3265,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
             const bool refl = !cube && d.quality.reflections > 0 && d.cube_tex && d.cube_drawn[5];
             d.shadow_uniforms(l, f, !cube);
             d.glass_uniforms(l, f, cube, !cube && refl);
-            if (cube || (!refl && d.shadow_count)) {
+            const bool sheen = !cube && d.sheen > 0;
+            gl::Uniform1f(l.u_sheen, sheen ? d.sheen * std::clamp(d.sun_strength, 0.0f, 1.0f) : 0.0f);
+            if (sheen && !refl) gl::Uniform3f(l.u_sun, d.sun[0], d.sun[1], d.sun[2]);
+            if (cube || (!refl && (d.shadow_count || sheen))) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
                 gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
