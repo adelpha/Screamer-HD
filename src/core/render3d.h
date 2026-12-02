@@ -247,7 +247,7 @@ public:
     // ways out, and a number that changes when those do (0: none, or not possible here). Then
     // begin_probes(n) makes room for n, and between begin_probes(0) and end_probes a draw_cube and a
     // store_probe draw one.
-    static constexpr int kGlassProbes = 64;
+    static constexpr int kGlassProbes = 128;
     virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
     virtual void begin_probes(int) {}
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}

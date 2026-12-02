@@ -39,6 +39,7 @@ constexpr int kFirstGroupUnit = 4;
 constexpr float kMeshSlack = 0.35f;  // (render3d.cpp's kEdgeSlack)
 constexpr int kProbeUnit = 23;   // the glass's probes
 constexpr int kProbeDistUnit = 24;
+constexpr int kProbeDataUnit = 25;  // where they are and the ways they look
 constexpr int kMaxProbes = SceneSink::kGlassProbes;   // (as in the shader)
 constexpr int kShadowUnit = 22;  // the shadow picture
 constexpr int kMaxShadows = 16, kShadowGrid = 4, kShadowTile = 512;  // (as in the shaders)
@@ -125,7 +126,7 @@ uniform float u_slack;     // pixels the road's edges are moved out
 uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
 uniform int u_probe_n;
-uniform vec4 u_probe[64], u_probe_out[64];  // the glass's probes (from the camera), the ways they look
+uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera), the way they look; two texels each
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -220,8 +221,8 @@ void main() {
             // (of the whole face: the two triangles of a pane take the same one)
             vec3 mid = t7.w != 0.0 ? (world_a + world_b + world_c + t7.xyz + (world_a - t0.xyz)) / 4.0 : (world_a + world_b + world_c) / 3.0;
             for (int i = 0; i < u_probe_n; ++i) {
-                vec3 q = mid - u_probe[i].xyz;
-                float e = dot(u_probe_out[i].xyz, -t4.xyz) > 0.6 ? dot(q, q) : 1e30;
+                vec3 q = mid - texelFetch(u_probe_data, ivec2(i * 2, 0), 0).xyz;
+                float e = dot(texelFetch(u_probe_data, ivec2(i * 2 + 1, 0), 0).xyz, -t4.xyz) > 0.6 ? dot(q, q) : 1e30;
                 if (e < best) {
                     best = e;
                     v_shadow = -10 - i;
@@ -616,7 +617,7 @@ uniform int u_dist;              // (the cubes) the distance from the middle in 
 uniform sampler2DArray u_probes;      // six layers each
 uniform sampler2DArray u_probe_dist;  // and how far off what they show is (log2, smoothed)
 uniform int u_probe_n;                // 0: no glass
-uniform vec4 u_probe[64];             // where they are, from the camera (world axes)
+uniform sampler2D u_probe_data;       // where they are, from the camera (world axes): texel 2 i
 #endif
 uniform vec3 u_refl_amount;      // paint, glass, wheels
 uniform vec4 u_proj;             // the camera's projection: cx, cy, fx, fy
@@ -818,7 +819,7 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
     n = normalize(n);
     if (dot(n, v) > 0.0) n = -n;
     vec3 r = reflect(v, n);
-    vec3 x = p - u_probe[probe].xyz;
+    vec3 x = p - texelFetch(u_probe_data, ivec2(probe * 2, 0), 0).xyz;
     vec3 h = r;
     float b = dot(x, r), xx = dot(x, x);
     for (int k = 0; k < 2; ++k) {
@@ -1019,7 +1020,7 @@ struct GlScene::Impl {
     struct SceneLoc {
         GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
-        GLint u_dist = -1, u_probe_n = -1, u_probe = -1, u_probe_out = -1;
+        GLint u_dist = -1, u_probe_n = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
         void find(GLuint p) {
@@ -1036,8 +1037,7 @@ struct GlScene::Impl {
             u_refl = gl::GetUniformLocation(p, "u_refl");
             u_dist = gl::GetUniformLocation(p, "u_dist");
             u_probe_n = gl::GetUniformLocation(p, "u_probe_n");
-            u_probe = gl::GetUniformLocation(p, "u_probe");
-            u_probe_out = gl::GetUniformLocation(p, "u_probe_out");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_probe_data"), kProbeDataUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probe_dist"), kProbeDistUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probes"), kProbeUnit);
             u_shadows = gl::GetUniformLocation(p, "u_shadows");
@@ -1128,7 +1128,7 @@ struct GlScene::Impl {
     std::vector<std::array<float, 6>> glass_points;
     const TrackMesh* glass_mesh = nullptr;
     const TrackMesh* glass_mesh_now = nullptr;  // the last picture's
-    GLuint probe_tex = 0, probe_fbo = 0;
+    GLuint probe_tex = 0, probe_fbo = 0, probe_data_tex = 0;
     int probe_n = 0, probe_w = 0, probe_h = 0;
     std::vector<std::array<float, 6>> probe_at;
     GLuint probe_dist_tex = 0, probe_dist_prog = 0;
@@ -1158,14 +1158,15 @@ struct GlScene::Impl {
         const int n = on && glass_on && probe_tex ? probe_n : 0;
         gl::Uniform1i(l.u_probe_n, n);
         if (!n) return;
-        std::vector<float> at, out;
+        std::vector<float> at;
         for (int i = 0; i < n; ++i) {
             const auto& q = probe_at[size_t(i)];
-            at.insert(at.end(), {q[0] - f.cam->x, q[1] - f.cam->y, q[2] - f.cam->z, 0.0f});
-            out.insert(out.end(), {q[3], q[4], q[5], 0.0f});
+            at.insert(at.end(), {q[0] - f.cam->x, q[1] - f.cam->y, q[2] - f.cam->z, 0.0f, q[3], q[4], q[5], 0.0f});
         }
-        gl::Uniform4fv(l.u_probe, n, at.data());
-        if (l.u_probe_out >= 0) gl::Uniform4fv(l.u_probe_out, n, out.data());
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kProbeDataUnit));
+        glBindTexture(GL_TEXTURE_2D, probe_data_tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, n * 2, 1, GL_RGBA, GL_FLOAT, at.data());
+        gl::ActiveTexture(GL_TEXTURE0);
     }
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
     GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0;
@@ -2668,8 +2669,17 @@ void GlScene::begin_probes(int n) {
     if (d.probe_tex) glDeleteTextures(1, &d.probe_tex);
     if (d.probe_dist_tex) glDeleteTextures(1, &d.probe_dist_tex);
     d.probe_tex = d.probe_dist_tex = 0;
-    d.probe_w = kCubeFaceW * 2;
-    d.probe_h = kCubeFaceH * 2;
+    // (all of them for good: a size that leaves room for many)
+    d.probe_w = kCubeFaceW * 3 / 2;
+    d.probe_h = kCubeFaceH * 3 / 2;
+    if (!d.probe_data_tex) {
+        glGenTextures(1, &d.probe_data_tex);
+        glBindTexture(GL_TEXTURE_2D, d.probe_data_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kMaxProbes * 2, 1, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    }
     glGenTextures(1, &d.probe_tex);
     glBindTexture(GL_TEXTURE_2D_ARRAY, d.probe_tex);
     gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, d.probe_w, d.probe_h, int(d.probe_at.size()) * 6, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -2679,10 +2689,10 @@ void GlScene::begin_probes(int n) {
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
     if (!d.probe_fbo) gl::GenFramebuffers(1, &d.probe_fbo);
-    // (the distances: a cell of 16 x 16 pixels each)
+    // (the distances: 20 x 24 cells a face)
     glGenTextures(1, &d.probe_dist_tex);
     glBindTexture(GL_TEXTURE_2D_ARRAY, d.probe_dist_tex);
-    gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R16F, d.probe_w / 16, d.probe_h / 16, int(d.probe_at.size()) * 6, 0, GL_RED, GL_FLOAT, nullptr);
+    gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R16F, 20, 24, int(d.probe_at.size()) * 6, 0, GL_RED, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2733,7 +2743,7 @@ void GlScene::store_probe(int i, const std::array<float, 6>& at) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, d.cube_tex);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
-        glViewport(0, 0, d.probe_w / 16, d.probe_h / 16);
+        glViewport(0, 0, 20, 24);
         for (int face = 0; face < 6; ++face) {
             gl::FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, d.probe_dist_tex, 0, i * 6 + face);
             gl::Uniform1i(d.probe_dist_layer, face);
