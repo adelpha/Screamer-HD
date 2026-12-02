@@ -1036,6 +1036,57 @@ void main() {
 }
 )";
 
+// (ours) The sun's flare: where its disc shows (an occlusion query of a square of it at the sky's
+// depth), and over the picture a glow round it, a streak across and ghosts along the line from it
+// through the middle of the screen, as a camera's lens would make them.
+constexpr const char* kSunTestVs = R"(#version 330 core
+uniform vec4 u_rect;  // x0, y0, x1, y1 (-1..1)
+void main() {
+    gl_Position = vec4((gl_VertexID & 1) != 0 ? u_rect.z : u_rect.x, (gl_VertexID & 2) != 0 ? u_rect.w : u_rect.y, 0.0, 1.0);
+}
+)";
+constexpr const char* kSunTestFs = R"(#version 330 core
+out vec4 o_color;
+void main() {
+    gl_FragDepth = 0.0;  // (the sky's: only where nothing was drawn)
+    o_color = vec4(0.0);
+}
+)";
+constexpr const char* kFlareFs = R"(#version 330 core
+flat in int v_face;
+uniform vec2 u_sun;     // its middle, in pixels
+uniform vec2 u_size;
+uniform float u_amount; // how much of it shows, times the strength
+out vec4 o_color;
+vec3 ghost(vec2 p, vec2 at, float r, vec3 tint) {
+    float d = length(p - at) / r;
+    return tint * (smoothstep(1.0, 0.75, d) * (0.4 + 0.6 * d * d) + smoothstep(1.25, 1.0, d) * smoothstep(0.9, 1.0, d) * 0.6);
+}
+void main() {
+    vec2 p = gl_FragCoord.xy;
+    float s = u_size.y;
+    vec2 axis = u_size * 0.5 - u_sun;
+    vec2 q = (p - u_sun) / s;
+    float r = length(q);
+    // the bloom: a bright middle, a glow and a wide veil
+    vec3 c = vec3(1.0, 0.93, 0.8) * (exp(-r * 60.0) * 0.9 + exp(-r * 14.0) * 0.35 + exp(-r * 3.5) * 0.12);
+    // rays round it and a streak across
+    float a = atan(q.y, q.x);
+    c += vec3(1.0, 0.95, 0.85) * pow(abs(cos(a * 6.0)), 40.0) * exp(-r * 12.0) * 0.25;
+    c += vec3(0.85, 0.9, 1.0) * exp(-abs(q.y) * 400.0) * exp(-abs(q.x) * 2.5) * 0.35;
+    // the ghosts, fainter the further the sun is from the middle
+    float far = clamp(length(axis) / (0.6 * length(u_size)), 0.0, 1.0);
+    vec3 g = ghost(p, u_sun + axis * 0.45, s * 0.018, vec3(0.35, 0.55, 0.3));
+    g += ghost(p, u_sun + axis * 0.7, s * 0.045, vec3(0.25, 0.35, 0.5));
+    g += ghost(p, u_sun + axis * 1.15, s * 0.03, vec3(0.5, 0.35, 0.2));
+    g += ghost(p, u_sun + axis * 1.45, s * 0.09, vec3(0.18, 0.28, 0.35));
+    g += ghost(p, u_sun + axis * 1.9, s * 0.055, vec3(0.4, 0.25, 0.35));
+    g += ghost(p, u_sun + axis * 2.3, s * 0.14, vec3(0.12, 0.2, 0.16));
+    c += g * 0.35 * (1.0 - 0.6 * far);
+    o_color = vec4(c * u_amount, 1.0);
+}
+)";
+
 // The sky: the background panorama (or the sky colour) under everything, as
 // Renderer::draw_background_rows works it out for each pixel.
 constexpr const char* kSkyVs = R"(#version 330 core
@@ -1657,6 +1708,93 @@ struct GlScene::Impl {
     float blur_strength = 0;
     float sheen = 0;  // the road's sheen (set_road_sheen)
     float sun_disc = 0;  // the sun in the sky (set_sun_disc)
+    // its flare: the last picture's query of how much of it shows
+    GLuint flare_prog = 0, sun_test_prog = 0, flare_query = 0;
+    GLint flare_loc[3]{}, sun_test_rect = -1;
+    bool flare_pending = false, flare_tried = false;
+    double flare_area = 0;  // (the query's square: pixels times samples)
+    float flare_shows = 0;
+    // where the sun's middle is in the picture, and how big its disc is there (false: behind)
+    bool sun_on_screen(const SceneFrame& f, float& x, float& y, float& radius) const {
+        const Camera& cam = *f.cam;
+        const Mat3 v = view_matrix(cam);
+        float s[3];
+        for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * sun[0] + v.m[r][1] * sun[1] + v.m[r][2] * sun[2];
+        if (s[2] > -0.05f) return false;
+        const float scale = float(f.height) / 200.0f;
+        const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
+        x = float(f.width) * 0.5f - fx * s[0] / -s[2];
+        y = cam.center_y * scale - fy * s[1] / -s[2];
+        radius = std::max(2.0f, fy * 0.0105f);  // (the disc's 0.6 degrees)
+        return true;
+    }
+    // (in the picture's framebuffer, after everything else and before the samples are averaged)
+    void test_sun(const SceneFrame& f, int ns) {
+        if (flare_pending) {
+            GLint passed = 0;
+            gl::GetQueryObjectiv(flare_query, GL_QUERY_RESULT, &passed);
+            flare_shows = flare_area > 0 ? std::clamp(float(double(passed) / flare_area), 0.0f, 1.0f) : 0.0f;
+            flare_pending = false;
+        } else {
+            flare_shows = 0;
+        }
+        if (!flare_tried) {
+            flare_tried = true;
+            sun_test_prog = gl::make_program("sun test", kSunTestVs, kSunTestFs);
+            flare_prog = gl::make_program("flare", vertex_source(kSkyVs, false).c_str(), kFlareFs);
+            if (sun_test_prog) sun_test_rect = gl::GetUniformLocation(sun_test_prog, "u_rect");
+            if (flare_prog) {
+                const char* names[] = {"u_sun", "u_size", "u_amount"};
+                for (int i = 0; i < 3; ++i) flare_loc[i] = gl::GetUniformLocation(flare_prog, names[i]);
+            }
+            if (sun_test_prog && flare_prog) gl::GenQueries(1, &flare_query);
+        }
+        float x, y, radius;
+        if (!flare_query || !sun_on_screen(f, x, y, radius)) return;
+        // a square of whole pixels about the disc; only what is on the screen can show
+        const float x0 = std::floor(x - radius), y0 = std::floor(y - radius), x1 = std::floor(x + radius) + 1, y1 = std::floor(y + radius) + 1;
+        flare_area = double(x1 - x0) * double(y1 - y0) * double(std::max(ns, 1));
+        const float cx0 = std::max(x0, 0.0f), cy0 = std::max(y0, 0.0f), cx1 = std::min(x1, float(f.width)), cy1 = std::min(y1, float(f.height));
+        if (cx0 >= cx1 || cy0 >= cy1) return;
+        gl::UseProgram(sun_test_prog);
+        gl::Uniform4f(sun_test_rect, cx0 / float(f.width) * 2 - 1, cy0 / float(f.height) * 2 - 1, cx1 / float(f.width) * 2 - 1, cy1 / float(f.height) * 2 - 1);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        gl::BindVertexArray(sky_vao);
+        gl::BeginQuery(GL_SAMPLES_PASSED, flare_query);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        gl::EndQuery(GL_SAMPLES_PASSED);
+        flare_pending = true;
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_TRUE);
+    }
+    // over the picture (its colour texture's framebuffer)
+    void draw_flare(const SceneFrame& f) {
+        float x, y, radius;
+        const float amount = flare_shows * sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
+        if (!flare_prog || amount <= 0.002f || !sun_on_screen(f, x, y, radius)) return;
+        const gl::GpuZone z("sun flare");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, f.width, f.height);
+        gl::UseProgram(flare_prog);
+        gl::Uniform2f(flare_loc[0], x, y);
+        gl::Uniform2f(flare_loc[1], float(f.width), float(f.height));
+        gl::Uniform1f(flare_loc[2], amount);
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        gl::BindVertexArray(sky_vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        gl::BindVertexArray(0);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+    }
     double blur_time = 0;
     GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
     GLint blur_loc[8]{};
@@ -3682,6 +3820,13 @@ void GlScene::draw_scene(const SceneFrame& f) {
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
         gl::DrawBuffers(1, &picture_buffer);
     }
+    const bool flare = !cube && !f.backdrop && d.sun_disc > 0;
+    if (flare) {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        d.test_sun(f, samples);
+    } else {
+        d.flare_pending = false;
+    }
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
@@ -3701,6 +3846,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (blur) d.draw_blur(f);
+    if (flare) d.draw_flare(f);
     else d.blur_have_prev = false;
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
