@@ -217,8 +217,10 @@ void main() {
             flat_color = m2.y + float(f);
             // (the nearest that looks the same way, the same for the whole triangle)
             float best = 1.6e9;  // (none within 40000: as painted)
+            // (of the whole face: the two triangles of a pane take the same one)
+            vec3 mid = t7.w != 0.0 ? (world_a + world_b + world_c + t7.xyz + (world_a - t0.xyz)) / 4.0 : (world_a + world_b + world_c) / 3.0;
             for (int i = 0; i < u_probe_n; ++i) {
-                vec3 q = (world_a + world_b + world_c) / 3.0 - u_probe[i].xyz;
+                vec3 q = mid - u_probe[i].xyz;
                 float e = dot(u_probe_out[i].xyz, -t4.xyz) > 0.6 ? dot(q, q) : 1e30;
                 if (e < best) {
                     best = e;

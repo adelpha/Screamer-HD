@@ -2930,11 +2930,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                 for (size_t c = 0; c < 6; ++c) a[c] += glass[k][c] / float(q.members.size());
                             const float len = std::max(1e-3f, std::sqrt(a[3] * a[3] + a[4] * a[4] + a[5] * a[5]));
                             for (size_t c = 3; c < 6; ++c) a[c] /= len;
-                            // (in front of all of it)
+                            // (in front of all of it, and of what stands out between the panes)
                             float front = 0;
                             for (const size_t k : q.members)
                                 front = std::max(front, (glass[k][0] - a[0]) * a[3] + (glass[k][1] - a[1]) * a[4] + (glass[k][2] - a[2]) * a[5]);
-                            for (size_t c = 0; c < 3; ++c) a[c] += a[c + 3] * (front + 200.0f);
+                            for (size_t c = 0; c < 3; ++c) a[c] += a[c + 3] * (front + 700.0f);
                             probe_at.push_back(a);
                         }
                         const int slots = std::min<int>(scr::SceneSink::kGlassProbes, int(probe_at.size()));
