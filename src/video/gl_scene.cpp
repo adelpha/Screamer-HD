@@ -751,19 +751,18 @@ vec3 road_sheen(vec3 col, float iz, bool line) {
     vec3 p = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
     vec3 eye = u_cam_to_world * vec3(0.0, 0.0, 128.0);
     vec3 v = normalize(eye - p);
+    // (the faces' own ways up leant well towards straight up: the pieces of road do not show as bands)
     vec3 n = u_cam_to_world * v_nz;
     if (dot(n, n) < 1e-12) return col;
     n = normalize(n);
-    if (dot(n, v) < 0.0) n = -n;
-    float nl = dot(n, u_sun);
-    if (nl <= 0.0) return col;
-    vec3 h = normalize(u_sun + v);
-    float nh = max(dot(n, h), 0.0), vh = max(dot(v, h), 0.05);
-    float a = line ? 0.4 : 0.55;
-    a *= a;
-    float k = nh * nh * (a - 1.0) + 1.0;
-    float spec = a / (3.14159265 * k * k) * mix(line ? 0.07 : 0.04, 1.0, pow(1.0 - vh, 5.0)) * nl / (4.0 * vh * vh);
-    return col + vec3(1.0, 0.96, 0.88) * min(spec, 4.0) * 2.0 * u_sheen * smoothstep(0.5, 1.0, g_lit);
+    if (n.y < 0.0) n = -n;
+    n = normalize(n + vec3(0.0, 3.0, 0.0));
+    if (u_sun.y <= 0.0) return col;
+    // a broad lobe about the sun's mirror image, a gentle rise at a low angle
+    vec3 r = reflect(-v, n);
+    float glow = pow(max(dot(r, u_sun), 0.0), line ? 10.0 : 5.0);
+    float grazing = 0.35 + 0.65 * pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    return col + vec3(1.0, 0.96, 0.88) * glow * grazing * (line ? 0.45 : 0.3) * u_sheen * smoothstep(0.5, 1.0, g_lit);
 }
 
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
