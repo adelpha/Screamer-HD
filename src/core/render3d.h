@@ -253,6 +253,9 @@ public:
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
     virtual void set_glass(bool) {}
+    // (ours) Motion blur of the road and its painted lines as the camera moves: strength 0 off, 1 as
+    // a 60th of a second's movement; time: the picture's time in seconds (headless: by frame).
+    virtual void set_motion_blur(float /* strength */, double /* time */) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };

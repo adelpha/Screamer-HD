@@ -38,6 +38,7 @@ public:
     void store_probe(int i, const std::array<float, 6>& at) override;
     void end_probes() override;
     void set_glass(bool on) override;
+    void set_motion_blur(float strength, double time) override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;
     // FILTER, ANISO, AA and FADE (Quality), from the next scene on.
     void set_quality(const Quality& q);

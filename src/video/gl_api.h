@@ -17,6 +17,8 @@ namespace scr::gl {
     X(PFNGLBUFFERDATAPROC, BufferData)                                         \
     X(PFNGLBUFFERSUBDATAPROC, BufferSubData)                                   \
     X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, CheckFramebufferStatus)                 \
+    X(PFNGLCLEARBUFFERFVPROC, ClearBufferfv)                                   \
+    X(PFNGLDRAWBUFFERSPROC, DrawBuffers)                                       \
     X(PFNGLCOMPILESHADERPROC, CompileShader)                                   \
     X(PFNGLCREATEPROGRAMPROC, CreateProgram)                                   \
     X(PFNGLCREATESHADERPROC, CreateShader)                                     \

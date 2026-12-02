@@ -127,6 +127,7 @@ uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
 uniform int u_probe_n;
 uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera), the way they look; two texels each
+uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -166,6 +167,7 @@ void main() {
     vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
     vec4 t4 = texelFetch(u_tris, t + 4), t5 = texelFetch(u_tris, t + 5), t6 = texelFetch(u_tris, t + 6), t7 = texelFetch(u_tris, t + 7);
     int bits = int(t3.w), part = int(t4.w) * 4;
+    if (u_mask != 0 && (bits & 8192) == 0) { hide(); return; }  // (the motion blur's mask: the road alone)
     vec3 origin = texelFetch(u_parts, part).xyz - u_cam;
     v_nz = vec3(0.0);
     v_iz = 1.0;
@@ -634,6 +636,7 @@ uniform float u_grad_scale;   // texel gradients times this pick the mipmap leve
 uniform int u_linear;         // the textures are filtered (bilinear, trilinear)
 uniform int u_fog;            // the fade as fog towards the sky (else the dither)
 uniform int u_a2c;            // multisampled: transparent texels by alpha to coverage
+uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
 layout(location = 0, index = 0) out vec4 o_add;
 layout(location = 0, index = 1) out vec4 o_mul;
 
@@ -883,6 +886,12 @@ void main() {
     // must still hide the car)
     if (v_ground > tz) tz = 1.0 / max(mix(1.0 / v_ground, 1.0 / tz, 0.02), max(1.0 / tz - 200.0, 1.0));
     gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
+    if (u_mask != 0) {  // (drawn again: where it is what shows, half a step of depth to spare)
+        gl_FragDepth += 0.5 / 131072.0;
+        o_add = vec4(iz, 1.0, 0.0, 0.0);
+        o_mul = vec4(0.0);
+        return;
+    }
 
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
 #ifdef SHADOWS
@@ -937,6 +946,49 @@ void main() {
     if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10) surface = glass(surface, gloss, iz, -10 - v_shadow);
 #endif
     o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
+}
+)";
+
+// (ours) The motion blur: each pixel of the road (the mask: its 1 / z times how much of the pixel
+// it covers, and that) is drawn as the average of the road along the way it moved on the screen
+// since the last picture, so many taps a pixel, a little offset from one pixel to the next.
+constexpr const char* kBlurFs = R"(#version 330 core
+flat in int v_face;
+uniform sampler2D u_color, u_mask;
+uniform mat3 u_rot;         // the camera's space now -> then
+uniform vec3 u_shift;
+uniform vec4 u_proj, u_proj_prev;  // cx, cy, fx, fy
+uniform float u_scale, u_max;      // the movement's share blurred; the longest in pixels
+uniform int u_taps;
+uniform vec2 u_size;
+out vec4 o_color;
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec4 c = texelFetch(u_color, px, 0);
+    vec2 m = texelFetch(u_mask, px, 0).rg;
+    o_color = c;
+    if (m.g < 0.01) return;
+    float d = m.g / max(m.r, 1e-12);
+    vec3 p = vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
+    vec3 q = u_rot * p + u_shift;
+    float dq = 128.0 - q.z;
+    if (dq < 16.0) return;
+    vec2 then = vec2(u_proj_prev.x - q.x * u_proj_prev.z / dq, u_proj_prev.y - q.y * u_proj_prev.w / dq);
+    vec2 v = (gl_FragCoord.xy - then) * u_scale;
+    float len = length(v);
+    if (len < 0.75) return;
+    if (len > u_max) v *= u_max / len;
+    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec3 sum = c.rgb;
+    float w = 1.0;
+    for (int i = 0; i < u_taps; ++i) {
+        vec2 s = gl_FragCoord.xy + v * ((float(i) + jitter) / float(u_taps) - 0.5);
+        if (texelFetch(u_mask, clamp(ivec2(s), ivec2(0), ivec2(u_size) - 1), 0).g > 0.5) {
+            sum += textureLod(u_color, s / u_size, 0.0).rgb;
+            w += 1.0;
+        }
+    }
+    o_color = vec4(mix(c.rgb, sum / w, clamp(m.g, 0.0, 1.0)), c.a);
 }
 )";
 
@@ -1068,8 +1120,9 @@ struct GlScene::Impl {
     GLuint track_prog = 0;
     SceneLoc track_loc;
     struct MeshLoc {
-        GLint view = -1, cam = -1, lens = -1, slack = -1, anim = -1;
+        GLint view = -1, cam = -1, lens = -1, slack = -1, anim = -1, mask = -1;
         void find(GLuint p) {
+            mask = gl::GetUniformLocation(p, "u_mask");
             view = gl::GetUniformLocation(p, "u_view6");
             cam = gl::GetUniformLocation(p, "u_cam");
             lens = gl::GetUniformLocation(p, "u_lens");
@@ -1547,8 +1600,130 @@ struct GlScene::Impl {
         if (ms_color) gl::DeleteRenderbuffers(1, &ms_color);
         if (ms_depth) gl::DeleteRenderbuffers(1, &ms_depth);
         fbo = color = depth = ms_fbo = ms_color = ms_depth = 0;
+        free_blur();
         w = h = samples = 0;
         drawn = false;
+    }
+
+    // The motion blur (ours): the road's 1 / z and how much of a pixel it covers (the mask, drawn
+    // with the picture's samples, then resolved), and a copy of the picture to blur from.
+    float blur_strength = 0;
+    double blur_time = 0;
+    GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
+    GLint blur_loc[8]{};
+    bool blur_ok = false, blur_have_prev = false;
+    Camera blur_prev{};
+    double blur_prev_time = 0;
+    float blur_prev_proj[4]{};
+    void free_blur() {
+        if (blur_mask_fbo) gl::DeleteFramebuffers(1, &blur_mask_fbo);
+        if (blur_copy_fbo) gl::DeleteFramebuffers(1, &blur_copy_fbo);
+        if (blur_mask) glDeleteTextures(1, &blur_mask);
+        if (blur_copy) glDeleteTextures(1, &blur_copy);
+        if (blur_ms_mask) gl::DeleteRenderbuffers(1, &blur_ms_mask);
+        blur_mask = blur_ms_mask = blur_mask_fbo = blur_copy = blur_copy_fbo = 0;
+        blur_ok = blur_have_prev = false;
+    }
+    bool ensure_blur() {
+        if (blur_ok) return true;
+        if (!fbo) return false;
+        blur_mask = make_texture_2d(GL_RG32F, w, h, GL_RG, GL_FLOAT, nullptr);
+        blur_copy = make_texture_2d(GL_RGBA8, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindTexture(GL_TEXTURE_2D, blur_copy);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl::GenFramebuffers(1, &blur_mask_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, blur_mask_fbo);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_mask, 0);
+        bool ok = gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gl::GenFramebuffers(1, &blur_copy_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, blur_copy_fbo);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_copy, 0);
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        // (the mask beside the picture: drawn into with glDrawBuffers)
+        if (samples) {
+            gl::GenRenderbuffers(1, &blur_ms_mask);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, blur_ms_mask);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RG32F, w, h);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
+            gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_RENDERBUFFER, blur_ms_mask);
+        } else {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, blur_mask, 0);
+        }
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (ok && !blur_prog) {
+            blur_prog = gl::make_program("motion blur", vertex_source(kSkyVs, false).c_str(), kBlurFs);
+            if (blur_prog) {
+                gl::UseProgram(blur_prog);
+                gl::Uniform1i(gl::GetUniformLocation(blur_prog, "u_color"), 0);
+                gl::Uniform1i(gl::GetUniformLocation(blur_prog, "u_mask"), 1);
+                const char* names[] = {"u_rot", "u_shift", "u_proj", "u_proj_prev", "u_scale", "u_max", "u_taps", "u_size"};
+                for (int i = 0; i < 8; ++i) blur_loc[i] = gl::GetUniformLocation(blur_prog, names[i]);
+            }
+        }
+        if (!ok || !blur_prog) {
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no motion blur");
+            free_blur();
+            blur_strength = 0;
+            return false;
+        }
+        blur_ok = true;
+        return true;
+    }
+
+    // The picture blurred along the road's movement on the screen since the last picture (where
+    // the camera was then), as far as it moves in a 60th of a second times the strength.
+    void draw_blur(const SceneFrame& f) {
+        const Camera& cam = *f.cam;
+        const float scale = float(f.height) / 200.0f;
+        const float proj[4] = {float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale};
+        const double dt = blur_time - blur_prev_time;
+        const float dx = cam.x - blur_prev.x, dy = cam.y - blur_prev.y, dz = cam.z - blur_prev.z;
+        // (not across a cut: the first picture, a jump, a long wait)
+        const bool go = blur_have_prev && dt > 1e-4 && dt < 0.25 && dx * dx + dy * dy + dz * dz < 6000.0f * 6000.0f;
+        if (go) {
+            const gl::GpuZone z("motion blur");
+            gl::BindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, blur_copy_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glViewport(0, 0, f.width, f.height);
+            gl::UseProgram(blur_prog);
+            // the camera's space now -> then: then's view times now's turned back, and where it was
+            const Mat3 now = view_matrix(cam), then = view_matrix(blur_prev);
+            float rot[9], shift[3];
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    float s = 0;
+                    for (int k = 0; k < 3; ++k) s += then.m[r][k] * now.m[c][k];
+                    rot[r * 3 + c] = s;
+                }
+                shift[r] = then.m[r][0] * dx + then.m[r][1] * dy + then.m[r][2] * dz;
+            }
+            gl::UniformMatrix3fv(blur_loc[0], 1, GL_TRUE, rot);
+            gl::Uniform3f(blur_loc[1], shift[0], shift[1], shift[2]);
+            gl::Uniform4f(blur_loc[2], proj[0], proj[1], proj[2], proj[3]);
+            gl::Uniform4f(blur_loc[3], blur_prev_proj[0], blur_prev_proj[1], blur_prev_proj[2], blur_prev_proj[3]);
+            gl::Uniform1f(blur_loc[4], float(blur_strength / 60.0 / dt));
+            gl::Uniform1f(blur_loc[5], 0.08f * float(f.height));
+            gl::Uniform1i(blur_loc[6], 16);
+            gl::Uniform2f(blur_loc[7], float(f.width), float(f.height));
+            gl::ActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, blur_mask);
+            gl::ActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, blur_copy);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            gl::BindVertexArray(sky_vao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            gl::BindVertexArray(0);
+        }
+        blur_prev = cam;
+        std::memcpy(blur_prev_proj, proj, sizeof proj);
+        blur_prev_time = blur_time;
+        blur_have_prev = true;
     }
 
     // The reflections' cube (ours): six faces of the scene around the player's car, drawn a
@@ -2660,6 +2835,13 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
 
+void GlScene::set_motion_blur(float strength, double time) {
+    Impl& d = *d_;
+    if (strength <= 0 && d.blur_strength > 0) d.free_blur();
+    d.blur_strength = std::max(0.0f, strength);
+    d.blur_time = time;
+}
+
 void GlScene::begin_probes(int n) {
     Impl& d = *d_;
     d.probing = true;
@@ -3405,6 +3587,34 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
+    const bool blur = !cube && mesh && d.blur_strength > 0 && d.ensure_blur();
+    if (blur) {
+        // the road where it is what shows, again, into the mask beside the picture
+        const gl::GpuZone z("motion blur mask");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        const GLenum mask_buffer = GL_COLOR_ATTACHMENT1;
+        gl::DrawBuffers(1, &mask_buffer);
+        const float zero[4] = {0, 0, 0, 0};
+        gl::ClearBufferfv(GL_COLOR, 0, zero);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        gl::UseProgram(d.track_prog);
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::Uniform1i(d.track_mesh_loc.mask, 1);
+        gl::BindVertexArray(d.sky_vao);
+        gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
+        gl::Uniform1i(d.track_mesh_loc.mask, 0);
+        const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
+        gl::DrawBuffers(1, &picture_buffer);
+    }
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
@@ -3416,7 +3626,15 @@ void GlScene::draw_scene(const SceneFrame& f) {
         gl::BindFramebuffer(GL_READ_FRAMEBUFFER, d.ms_fbo);
         gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.fbo);
         gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (blur) {
+            glReadBuffer(GL_COLOR_ATTACHMENT1);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.blur_mask_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
     }
+    if (blur) d.draw_blur(f);
+    else d.blur_have_prev = false;
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
         if (d.cube_face == 5) {
