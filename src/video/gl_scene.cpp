@@ -573,6 +573,17 @@ int sky_index(vec2 frag) {
 uniform int u_sky_dir;
 uniform mat3 u_sky_face[6];  // each face's camera -> world
 uniform vec4 u_sky_proj;     // cx, cy, fx, fy
+uniform mat3 u_sky_cam;      // (the picture) its camera -> world
+uniform vec4 u_sun_disc;     // (ours) towards the sun, how bright its disc (0: none)
+// the sun in the sky: a small bright disc, a glow round it and a wide faint halo
+vec3 sun_disc(vec3 d) {
+    if (u_sun_disc.w <= 0.0) return vec3(0.0);
+    float c = dot(normalize(d), u_sun_disc.xyz);
+    if (c < 0.0) return vec3(0.0);
+    float disc = smoothstep(0.99986, 0.99992, c);  // (about 0.9 degrees across)
+    vec3 glow = vec3(1.0, 0.9, 0.7) * (pow(c, 2000.0) * 0.6 + pow(c, 200.0) * 0.25 + pow(c, 24.0) * 0.12);
+    return (vec3(1.0, 0.98, 0.92) * disc * 1.5 + glow) * u_sun_disc.w;
+}
 vec3 sky_of(vec3 d) {
     vec2 size = vec2(textureSize(u_pano_rgb, 0));
     float up = atan(d.y, length(d.xz));
@@ -589,11 +600,17 @@ vec3 sky_of(vec3 d) {
 }
 // the sky's colour at a pixel (a replacement panorama: filtered)
 vec3 sky_color(vec2 frag) {
-    if (u_sky_dir != 0 && u_has_pano != 0) return sky_of(u_sky_face[v_face] * vec3((u_sky_proj.x - frag.x) / u_sky_proj.z, (u_sky_proj.y - frag.y) / u_sky_proj.w, -1.0));
+    vec3 ray = vec3((u_sky_proj.x - frag.x) / u_sky_proj.z, (u_sky_proj.y - frag.y) / u_sky_proj.w, -1.0);
+    if (u_sky_dir != 0) {
+        vec3 d = u_sky_face[v_face] * ray;
+        if (u_has_pano != 0) return min(sky_of(d) + sun_disc(d), vec3(1.0));
+        return min(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb + sun_disc(d), vec3(1.0));
+    }
+    vec3 sun = sun_disc(u_sky_cam * ray);
     vec2 p;
     if (u_has_pano != 0 && u_has_rgb != 0 && sky_pos(frag, p))
-        return texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb;
-    return texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb;
+        return min(texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb + sun, vec3(1.0));
+    return min(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb + sun, vec3(1.0));
 }
 )";
 
@@ -1468,7 +1485,7 @@ struct GlScene::Impl {
     float sun_strength = 1.0f;
     // the sky's uniforms in each program (sky pass, scene)
     struct SkyLoc {
-        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1;
+        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1;
         void find(GLuint p) {
             has_pano = gl::GetUniformLocation(p, "u_has_pano");
             sky = gl::GetUniformLocation(p, "u_sky");
@@ -1481,6 +1498,8 @@ struct GlScene::Impl {
             dir = gl::GetUniformLocation(p, "u_sky_dir");
             face = gl::GetUniformLocation(p, "u_sky_face");
             proj = gl::GetUniformLocation(p, "u_sky_proj");
+            cam = gl::GetUniformLocation(p, "u_sky_cam");
+            sun = gl::GetUniformLocation(p, "u_sun_disc");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
@@ -1637,6 +1656,7 @@ struct GlScene::Impl {
     // with the picture's samples, then resolved), and a copy of the picture to blur from.
     float blur_strength = 0;
     float sheen = 0;  // the road's sheen (set_road_sheen)
+    float sun_disc = 0;  // the sun in the sky (set_sun_disc)
     double blur_time = 0;
     GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
     GLint blur_loc[8]{};
@@ -2527,6 +2547,17 @@ struct GlScene::Impl {
         const GLint s_sky = s_.sky, s_has_pano = s_.has_pano, s_fill = s_.fill, s_wide = s_.wide, s_a = s_.a, s_b = s_.b, s_rot = s_.rot;
         gl::Uniform1i(s_sky, f.sky);
         gl::Uniform1i(s_.dir, count == 6 ? 1 : 0);
+        {
+            // (the sun: a fainter disc in the reflections; none in a menu's scene)
+            const float strength = f.backdrop ? 0.0f : sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
+            gl::Uniform4f(s_.sun, sun[0], sun[1], sun[2], strength);
+            if (count == 1) {
+                const Mat3 v = view_matrix(cams[0]);
+                gl::UniformMatrix3fv(s_.cam, 1, GL_FALSE, &v.m[0][0]);
+                const float scale = float(f.height) / 200.0f;
+                gl::Uniform4f(s_.proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+            }
+        }
         if (count == 6) {
             float faces[6 * 9];
             for (int i = 0; i < 6; ++i) {
@@ -2865,6 +2896,8 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
 
 void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
+
+void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
 
 void GlScene::set_motion_blur(float strength, double time) {
     Impl& d = *d_;
