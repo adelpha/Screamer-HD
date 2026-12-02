@@ -1151,9 +1151,9 @@ struct GlScene::Impl {
         }
     }
     uint64_t glass_mesh_serial = 0;
-    // (for the program in use; on: the picture, not the cubes)
-    void glass_uniforms(const SceneLoc& l, const SceneFrame& f, bool on) {
-        gl::Uniform1i(l.u_dist, on ? 0 : 1);
+    // (for the program in use; cube: a face of the cubes, which keeps distances in alpha; on: the glass)
+    void glass_uniforms(const SceneLoc& l, const SceneFrame& f, bool cube, bool on) {
+        gl::Uniform1i(l.u_dist, cube ? 1 : 0);
         if (l.u_probe_n < 0) return;
         const int n = on && glass_on && probe_tex ? probe_n : 0;
         gl::Uniform1i(l.u_probe_n, n);
@@ -2863,7 +2863,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     gl::Uniform1i(l.u_a2c, 0);
     gl::Uniform1i(l.u_refl, 0);
     d.shadow_uniforms(l, f, false);
-    d.glass_uniforms(l, f, false);
+    d.glass_uniforms(l, f, true, false);
     gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cams[0].center_y * float(f.height) / 200.0f, cams[0].focal * f.unit_x, cams[0].focal * float(f.height) / 200.0f);
     d.sky_uniforms(f, d.layer_track_sky_loc, cams, 6);
     float views[6 * 9];
@@ -2904,7 +2904,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::Uniform1i(ol.u_a2c, 0);
         gl::Uniform1i(ol.u_refl, 0);
         d.shadow_uniforms(ol, f, false);
-        d.glass_uniforms(ol, f, false);
+        d.glass_uniforms(ol, f, true, false);
         gl::Uniform4f(ol.u_proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         d.sky_uniforms(f, d.layer_object_sky_loc, cams, 6);
         gl::UniformMatrix3fv(oo.view, 6, GL_TRUE, views);
@@ -3050,7 +3050,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
             // the cars' reflections (not in the cube's own faces) and highlights
             const bool refl = !cube && d.quality.reflections > 0 && d.cube_tex && d.cube_drawn[5];
             d.shadow_uniforms(l, f, !cube);
-            d.glass_uniforms(l, f, !cube && refl);
+            d.glass_uniforms(l, f, cube, !cube && refl);
             if (cube || (!refl && d.shadow_count)) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
