@@ -760,9 +760,9 @@ vec3 road_sheen(vec3 col, float iz, bool line) {
     if (u_sun.y <= 0.0) return col;
     // a broad lobe about the sun's mirror image, a gentle rise at a low angle
     vec3 r = reflect(-v, n);
-    float glow = pow(max(dot(r, u_sun), 0.0), line ? 10.0 : 5.0);
+    float glow = pow(max(dot(r, u_sun), 0.0), 5.0);
     float grazing = 0.35 + 0.65 * pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    return col + vec3(1.0, 0.96, 0.88) * glow * grazing * (line ? 0.45 : 0.3) * u_sheen * smoothstep(0.5, 1.0, g_lit);
+    return col + vec3(1.0, 0.96, 0.88) * glow * grazing * (line ? 0.33 : 0.3) * u_sheen * smoothstep(0.5, 1.0, g_lit);
 }
 
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
