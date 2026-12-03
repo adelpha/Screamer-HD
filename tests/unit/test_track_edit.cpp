@@ -224,10 +224,46 @@ TEST_CASE("track edits: corners are picked where the renderer draws them") {
     REQUIRE(scr::project_point(cam, fb, p[0], p[1], p[2], sx, sy, iz));
     CHECK(std::fabs(sx - 160.0f) < 0.01f);  // straight ahead, below the centre
     CHECK(sy > cam.center_y);
-    CHECK(e.pick_corner(cam, fb, nullptr, sx + 2.0f, sy - 1.0f, 8.0f) == a);
+    // (the far corner of the piece is drawn a few pixels above it: the two marks fanned out round them)
+    const auto marks = e.marks(cam, fb, nullptr, sx, sy);
+    float mx = -1, my = -1;
+    int fanned = 0;
+    for (const auto& k : marks) {
+        if (k.corner == a) mx = k.x, my = k.y;
+        fanned += k.fanned >= 0;
+    }
+    CHECK(fanned == 2);
+    CHECK(std::hypot(mx - sx, my - sy) > 5.0f);
+    CHECK(e.pick_corner(cam, fb, nullptr, mx + 1.0f, my - 1.0f, 8.0f) == a);
     CHECK(e.pick_corner(cam, fb, nullptr, sx + 40.0f, sy, 8.0f) != a);
     // behind the eye: not on screen
     CHECK(!scr::project_point(cam, fb, 0.0f, 300.0f, 3100.0f, sx, sy, iz));
+}
+
+TEST_CASE("track edits: the road locked") {
+    scr::Track t = two_pieces();
+    t.objects[0].parts[0].faces[0].normal = {0, -16384, 0};  // (into the object: facing up, road)
+    scr::TrackEditor e(t, t.welds, {});
+    scr::Framebuffer fb(320, 200);
+    scr::Camera cam;
+    cam.x = 0;
+    cam.y = 300;
+    cam.z = 3000;
+    const int a = corner(e, 0, 0, 1000);
+    REQUIRE(a >= 0);
+    CHECK(e.corners()[size_t(a)].road);
+    CHECK(e.road_piece(0));
+    float sx, sy, iz;
+    const auto p = e.position(a);
+    REQUIRE(scr::project_point(cam, fb, p[0], p[1], p[2], sx, sy, iz));
+    CHECK(e.pick_corner(cam, fb, nullptr, sx, sy, 30.0f) >= 0);
+    e.select({a}, false);
+    e.set_road_locked(true);
+    CHECK(e.selection().empty());
+    CHECK(e.pick_corner(cam, fb, nullptr, sx, sy, 30.0f) < 0);
+    CHECK(e.pick_face(cam, fb, sx, sy - 10.0f).placement < 0);
+    e.set_road_locked(false);
+    CHECK(e.pick_corner(cam, fb, nullptr, sx, sy, 30.0f) >= 0);
 }
 
 TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours following") {

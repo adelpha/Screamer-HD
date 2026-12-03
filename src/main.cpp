@@ -150,6 +150,7 @@ struct Options {
     int car_index = 0;              // --scene drive: CARS_DATA record (0..12)
     std::string start;              // --scene drive: X,Z start position
     std::string hold;
+    float edit_mouse[2] = {-1.0f, -1.0f};  // --edit-mouse X,Y: (headless) the mouse in edit mode, in picture pixels
     int view = 2;                   // --scene drive: starting view 0..3 (F1..F4)
     bool mute = false;              // no audio device
     int sfx_volume = 100, music_volume = 70;  // 0..100
@@ -218,6 +219,7 @@ void print_usage() {
         "  --start X,Z          --scene drive: start position (default: the intro demo's grid)\n"
         "  --hold KEYS          --scene drive: controls held every frame, e.g. accel,left (headless runs); finish ends\n"
         "                       the race at frame 700, promptno answers PLAY AGAIN? with no\n"
+        "  --edit-mouse X,Y     (headless, --hold edit) the mouse at that pixel of the picture in edit mode\n"
         "  --detail high|low    track detail: GFX/MAPnH.DAT (default, as the game's high detail) or MAPnL.DAT\n"
         "  --camera X,Y,Z,YAW,PITCH[,ROLL]  camera for --scene track (game units, angles 0..2047)\n"
         "  --render-size WxH    internal resolution for 3D scenes (default 320x200)\n"
@@ -510,6 +512,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--car-index") o.car_index = std::atoi(next("--car-index"));
         else if (a == "--start") o.start = next("--start");
         else if (a == "--hold") o.hold = next("--hold");
+        else if (a == "--edit-mouse") std::sscanf(next("--edit-mouse"), "%f,%f", &o.edit_mouse[0], &o.edit_mouse[1]);
         else if (a == "--view") o.view = std::atoi(next("--view"));
         else if (a == "--mute") o.mute = true;
         else if (a == "--sfx-volume") o.sfx_volume = std::clamp(std::atoi(next("--sfx-volume")), 0, 100);
@@ -1769,6 +1772,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     float edit_ball_radius = 60.0f, edit_ball_far = 2000.0f;
     std::array<float, 3> edit_ball_at{};
     std::string edit_note;  // the last thing done, shown under the help
+    bool edit_road_lock = false;  // U: the road's faces, corners and pieces cannot be picked
     auto set_editing = [&](bool on) {
         if (on && !editor && track) {
             // (in PURE: the pure edits, over the welds with the others in them)
@@ -1781,6 +1785,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 editor = std::make_unique<scr::TrackEditor>(*track, weld_base, track_edits);
             }
             edit_colors = scr::overlay_colors(track->palette);
+            editor->set_road_locked(edit_road_lock);
         }
         editing = on && editor;
         edit_press = false;
@@ -1995,6 +2000,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
                         else if (editor->toggle_tiling(tiles)) edit_changed(tiles ? "TEXTURE TILES" : "TEXTURE STRETCHES");
                         else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_U && !ev.key.repeat) {
+                        edit_road_lock = !edit_road_lock;
+                        editor->set_road_locked(edit_road_lock);
+                        edit_hover = edit_hover_edge = -1;
+                        edit_note = edit_road_lock ? "ROAD LOCKED: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED" : "ROAD UNLOCKED";
                     } else if (k == SDLK_K && !ev.key.repeat) {
                         if (editor->select_piece()) edit_note = "THE WHOLE PIECE";
                     } else if ((k == SDLK_F || k == SDLK_V) && !ev.key.repeat) {
@@ -2394,6 +2404,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             edit_ball_at = mid;
                         }
                         if (opt.hold.find("editmeet") != std::string::npos && editor->meet()) edit_changed("MET HALF WAY");
+                    }
+                    if (editor && opt.hold.find("editlock") != std::string::npos) {
+                        // (and the road locked: what of it was picked let go)
+                        edit_road_lock = true;
+                        editor->set_road_locked(true);
                     }
                 }
                 if (step && frame == 150 && opt.hold.find("wire") != std::string::npos) {
@@ -3145,21 +3160,27 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
                 if (freecam && editing && editor) {
                     // the edit mode's marks: what the mouse is over (Ctrl: edges), the picked, the gaps
+                    float mouse_x = -1e9f, mouse_y = -1e9f;
                     if (!opt.headless && window) {
                         float wx, wy, mx, my;
                         SDL_GetMouseState(&wx, &wy);
                         mouse_to_fb(wx, wy, mx, my);
+                        if (!edit_look) mouse_x = mx, mouse_y = my;
                         const float radius = float(fb.height()) / 40.0f;
                         const bool edges = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
                         edit_hover = edit_look || edges ? -1 : editor->pick_corner(cam, fb, &renderer3d, mx, my, radius);
                         edit_hover_edge = edit_look || !edges ? -1 : editor->pick_edge(cam, fb, &renderer3d, mx, my, radius);
+                    }
+                    if (opt.headless && opt.edit_mouse[0] >= 0) {
+                        mouse_x = opt.edit_mouse[0], mouse_y = opt.edit_mouse[1];
+                        edit_hover = editor->pick_corner(cam, fb, &renderer3d, mouse_x, mouse_y, float(fb.height()) / 40.0f);
                     }
                     if (!editor->selection().empty())
                         for (int k = 0; k < 3; ++k)
                             if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
                                 editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
                                                   k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
-                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f);
+                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f, mouse_x, mouse_y);
                     if (edit_ball) {
                         if (!opt.headless && window && !edit_look) {
                             float wx, wy, mx, my;
@@ -3180,6 +3201,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
                         edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
+                        editor->road_locked() ? "U ROAD LOCKED (ITS FACES, CORNERS AND PIECES CANNOT BE PICKED): UNLOCK" : "U LOCK THE ROAD: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED",
                     };
                     const int ts = std::max(1, fb.height() / 300);
                     int ty = 4 * ts;

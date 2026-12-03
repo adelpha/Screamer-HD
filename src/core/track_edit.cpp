@@ -31,6 +31,7 @@ std::array<float, 3> turn_back(const Mat3& r, float x, float y, float z) {
 }
 
 constexpr float kPickRange = 30000.0f;  // corners further away than this are not picked
+constexpr float kFanRange = 8000.0f;    // nor fanned out of a crowd
 
 bool still_part(const Part& p) { return p.angles == std::array<int32_t, 3>{} && p.frames.empty(); }
 
@@ -565,7 +566,7 @@ std::string builtin_pure_edits(const std::string& track) {
 namespace {
 // Whether a face is drawn as road (TrackMesh::kRoad: a road placement's face that faces up or
 // down) or as a painted line (Face::strip).
-bool road_face(const Model& m, const Placement& p, const Face& f) {
+bool is_road_face(const Model& m, const Placement& p, const Face& f) {
     if (f.count < 3) return false;
     if (f.strip) return true;
     if (p.slot != 0 && !m.has_strips) return false;
@@ -597,7 +598,7 @@ RoadEdits find_road_edits(const Track& t, const TrackEdits& edits) {
         const Placement& p = t.placements[source[size_t(pl)]];
         for (const Part& part : m->parts)
             for (const Face& f : part.faces)
-                if (road_face(*m, p, f)) return true;
+                if (is_road_face(*m, p, f)) return true;
         return false;
     };
     for (size_t i = 0; i < edits.ops.size(); ++i) {
@@ -611,7 +612,7 @@ RoadEdits find_road_edits(const Track& t, const TrackEdits& edits) {
         Model& m = models[op.placement];
         const Placement& p = t.placements[source[size_t(op.placement)]];
         if (size_t(op.part) < m.parts.size() && size_t(op.face) < m.parts[size_t(op.part)].faces.size())
-            out.ops[i] = road_face(m, p, m.parts[size_t(op.part)].faces[size_t(op.face)]);
+            out.ops[i] = is_road_face(m, p, m.parts[size_t(op.part)].faces[size_t(op.face)]);
         Born born;
         apply_op(m, op, born);
     }
@@ -627,7 +628,7 @@ RoadEdits find_road_edits(const Track& t, const TrackEdits& edits) {
                 for (size_t v = 0; v < f.count; ++v)
                     if (f.vtx[v] < part.vertices.size() && spot_of(part, part.vertices[f.vtx[v]]) == k.spot) here = true;
                 if (!here || f.count < 3) continue;
-                (road_face(*m, p, f) ? road : other) = true;
+                (is_road_face(*m, p, f) ? road : other) = true;
             }
         }
         if (road) out.corners.insert(k);
@@ -733,6 +734,16 @@ void TrackEditor::rebuild() {
     corners_.clear();
     index_.clear();
     rot_.resize(track_.placements.size());
+    // the copies' slots: the ones they copy
+    slot_.assign(track_.placements.size(), 1);
+    {
+        const size_t own = own_placements(track_);
+        for (size_t i = 0; i < own && i < slot_.size(); ++i) slot_[i] = track_.placements[i].slot;
+        size_t next = own;
+        for (const MeshOp& op : edits_.ops)
+            if (op.kind == MeshOp::Copy && next < slot_.size()) slot_[next++] = size_t(op.placement) < slot_.size() ? slot_[size_t(op.placement)] : 1;
+    }
+    road_piece_.assign(track_.placements.size(), 0);
     std::set<std::pair<int, int>> edge_set;
     for (size_t pi = 0; pi < track_.placements.size(); ++pi) {
         const Placement& p = track_.placements[pi];
@@ -761,14 +772,19 @@ void TrackEditor::rebuild() {
         for (size_t part_index = 0; part_index < m.parts.size(); ++part_index) {
             const Part& part = m.parts[part_index];
             if (!still_part(part)) continue;
-            for (const Face& f : part.faces)
+            for (size_t fi = 0; fi < part.faces.size(); ++fi) {
+                const Face& f = part.faces[fi];
+                const bool road = f.count >= 3 && road_face({int(pi), int(part_index), int(fi)});
+                if (road) road_piece_[pi] = 1;
                 for (int i = 0; i < f.count && i < 6; ++i) {
                     const uint16_t a = f.vtx[size_t(i)], b = f.vtx[size_t((i + 1) % f.count)];
                     if (a >= part.vertices.size() || b >= part.vertices.size()) continue;
                     const int ca = corner_at(part_index, a), cb = corner_at(part_index, b);
                     if ((f.open_edges >> i) & 1) corners_[size_t(ca)].open = corners_[size_t(cb)].open = true;
+                    if (road) corners_[size_t(ca)].road = corners_[size_t(cb)].road = true;
                     if (ca != cb) edge_set.insert({std::min(ca, cb), std::max(ca, cb)});
                 }
+            }
         }
     }
     edges_.assign(edge_set.begin(), edge_set.end());
@@ -793,9 +809,119 @@ void TrackEditor::rebuild() {
     for (const auto& item : picked) {
         std::vector<int> now;
         for (const CornerKey& k : item)
-            if (const auto it = index_.find(k); it != index_.end()) now.push_back(it->second);
+            if (const auto it = index_.find(k); it != index_.end() && !(road_locked_ && corners_[size_t(it->second)].road)) now.push_back(it->second);
         if (!now.empty()) selection_.push_back(std::move(now));
     }
+}
+
+bool TrackEditor::road_face(const FaceRef& d) const {
+    const size_t pi = size_t(d.placement);
+    if (pi >= track_.placements.size()) return false;
+    Placement p = track_.placements[pi];
+    if (p.object < 0 || size_t(p.object) >= track_.objects.size()) return false;
+    const Model& m = drawn_model(track_, pi);
+    if (size_t(d.part) >= m.parts.size() || size_t(d.face) >= m.parts[size_t(d.part)].faces.size()) return false;
+    Face f = m.parts[size_t(d.part)].faces[size_t(d.face)];
+    if (f.count < 3) return false;
+    if (pi < slot_.size()) p.slot = slot_[pi];
+    // (the pure edits take the painted lines off the faces they cut up or move: the file's face says)
+    const FaceRef o = source_face(d);
+    const Model& om = track_.objects[size_t(p.object)];
+    if (size_t(o.part) < om.parts.size() && size_t(o.face) < om.parts[size_t(o.part)].faces.size() && om.parts[size_t(o.part)].faces[size_t(o.face)].strip)
+        f.strip = true;
+    return is_road_face(m, p, f);
+}
+
+void TrackEditor::set_road_locked(bool on) {
+    road_locked_ = on;
+    if (!on) return;
+    for (auto& item : selection_)
+        item.erase(std::remove_if(item.begin(), item.end(), [&](int c) { return corners_[size_t(c)].road; }), item.end());
+    selection_.erase(std::remove_if(selection_.begin(), selection_.end(), [](const auto& item) { return item.empty(); }), selection_.end());
+    // (a face of the selection is the drawn faces cut from it: any of them road)
+    faces_.erase(std::remove_if(faces_.begin(), faces_.end(), [&](const FaceRef& f) { return road_piece(f.placement) && face_is_road(f); }), faces_.end());
+}
+
+bool TrackEditor::face_is_road(const FaceRef& f) const {
+    const Model& m = drawn_model(track_, size_t(f.placement));
+    if (size_t(f.part) >= m.parts.size()) return false;
+    for (size_t fi = 0; fi < m.parts[size_t(f.part)].faces.size(); ++fi)
+        if (source_face({f.placement, f.part, int(fi)}).face == f.face && road_face({f.placement, f.part, int(fi)})) return true;
+    return false;
+}
+
+std::vector<std::pair<int, int>> TrackEditor::faces_of(int corner) const {
+    std::vector<std::pair<int, int>> out;
+    if (corner < 0 || size_t(corner) >= corners_.size()) return out;
+    const EditCorner& c = corners_[size_t(corner)];
+    const Model& m = drawn_model(track_, size_t(c.placement));
+    for (const auto& [part, vertex] : c.vertices) {
+        if (part >= m.parts.size()) continue;
+        const auto& faces = m.parts[part].faces;
+        for (size_t fi = 0; fi < faces.size(); ++fi)
+            if (faces[fi].count >= 3 && std::find(faces[fi].vtx.begin(), faces[fi].vtx.begin() + faces[fi].count, vertex) != faces[fi].vtx.begin() + faces[fi].count)
+                out.push_back({int(part), int(fi)});
+    }
+    return out;
+}
+
+std::vector<TrackEditor::Mark> TrackEditor::marks(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my) const {
+    const ScreenProjection project(cam, fb);
+    const int unit = std::max(1, fb.height() / 360);
+    std::vector<Mark> out;
+    for (size_t i = 0; i < corners_.size(); ++i) {
+        if (road_locked_ && corners_[i].road) continue;
+        const auto p = position(int(i));
+        if (std::fabs(p[0] - cam.x) > kPickRange || std::fabs(p[2] - cam.z) > kPickRange) continue;
+        Mark k;
+        if (!project(p[0], p[1], p[2], k.cx, k.cy, k.iz)) continue;
+        if (k.cx < -64 || k.cy < -64 || k.cx > float(fb.width() + 64) || k.cy > float(fb.height() + 64)) continue;
+        k.corner = int(i);
+        k.x = k.cx;
+        k.y = k.cy;
+        k.seen = in_sight(depth, k.cx, k.cy, k.iz);
+        out.push_back(k);
+    }
+    // crowds: marks in sight on one spot (as good as), near the mouse or the middle of the screen
+    const float reach = float(fb.height()) / 8.0f, sep = float(2 * unit + 4);
+    const float mid_x = float(fb.width()) * 0.5f, mid_y = float(fb.height()) * 0.5f;
+    std::vector<size_t> near;
+    for (size_t i = 0; i < out.size(); ++i) {
+        const Mark& k = out[i];
+        const auto p = position(k.corner);
+        if (std::fabs(p[0] - cam.x) > kFanRange || std::fabs(p[1] - cam.y) > kFanRange || std::fabs(p[2] - cam.z) > kFanRange) continue;
+        if (k.seen && (std::hypot(k.cx - mx, k.cy - my) < reach || std::hypot(k.cx - mid_x, k.cy - mid_y) < reach)) near.push_back(i);
+    }
+    std::sort(near.begin(), near.end(), [&](size_t a, size_t b) { return out[a].cx < out[b].cx; });
+    std::vector<size_t> up(near.size());
+    for (size_t i = 0; i < up.size(); ++i) up[i] = i;
+    const auto root = [&](size_t i) {
+        while (up[i] != i) i = up[i] = up[up[i]];
+        return i;
+    };
+    for (size_t i = 0; i < near.size(); ++i)
+        for (size_t j = i + 1; j < near.size() && out[near[j]].cx - out[near[i]].cx <= sep; ++j)
+            if (std::fabs(out[near[j]].cy - out[near[i]].cy) <= sep) up[root(j)] = root(i);
+    std::map<size_t, std::vector<size_t>> crowds;
+    for (size_t i = 0; i < near.size(); ++i) crowds[root(i)].push_back(near[i]);
+    for (auto& [r, crowd] : crowds) {
+        if (crowd.size() < 2) continue;
+        std::sort(crowd.begin(), crowd.end(), [&](size_t a, size_t b) { return out[a].corner < out[b].corner; });
+        float cx = 0, cy = 0;
+        for (const size_t i : crowd) cx += out[i].cx, cy += out[i].cy;
+        cx /= float(crowd.size());
+        cy /= float(crowd.size());
+        const float n = float(crowd.size());
+        const float radius = std::max(float(10 * unit), n * float(3 * unit + 3) / 6.2831853f);
+        for (size_t j = 0; j < crowd.size(); ++j) {
+            const float a = -1.5707963f + 6.2831853f * float(j) / n;
+            Mark& k = out[crowd[j]];
+            k.x = cx + radius * std::cos(a);
+            k.y = cy + radius * std::sin(a);
+            k.fanned = int(j);
+        }
+    }
+    return out;
 }
 
 std::array<float, 3> TrackEditor::position(int corner) const {
@@ -806,24 +932,21 @@ std::array<float, 3> TrackEditor::position(int corner) const {
 }
 
 int TrackEditor::pick_corner(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, float radius) const {
-    const ScreenProjection project(cam, fb);
     int best = -1, best_hidden = -1;
     float bd = radius * radius, bdh = radius * radius, best_iz = 0, best_iz_h = 0;
-    for (size_t i = 0; i < corners_.size(); ++i) {
-        const auto p = position(int(i));
-        if (std::fabs(p[0] - cam.x) > kPickRange || std::fabs(p[2] - cam.z) > kPickRange) continue;
-        float sx, sy, iz;
-        if (!project(p[0], p[1], p[2], sx, sy, iz)) continue;
+    for (const Mark& k : marks(cam, fb, depth, mx, my)) {
+        const int i = k.corner;
+        const float sx = k.x, sy = k.y, iz = k.iz;
         const float d = (sx - mx) * (sx - mx) + (sy - my) * (sy - my);
         // (several corners at one spot of the screen: the nearest to the eye)
-        const bool seen = in_sight(depth, sx, sy, iz);
+        const bool seen = k.seen;
         float& b = seen ? bd : bdh;
         float& biz = seen ? best_iz : best_iz_h;
         int& who = seen ? best : best_hidden;
         if (d < b - 0.5f || (d <= b + 0.5f && iz > biz)) {
             b = d;
             biz = iz;
-            who = int(i);
+            who = i;
         }
     }
     return best >= 0 ? best : best_hidden;
@@ -834,6 +957,7 @@ int TrackEditor::pick_edge(const Camera& cam, const Framebuffer& fb, const Rende
     int best = -1, best_hidden = -1;
     float bd = radius * radius, bdh = radius * radius;
     for (size_t e = 0; e < edges_.size(); ++e) {
+        if (road_locked_ && (corners_[size_t(edges_[e].first)].road || corners_[size_t(edges_[e].second)].road)) continue;
         const auto a = position(edges_[e].first), b = position(edges_[e].second);
         if (std::fabs(a[0] - cam.x) > kPickRange || std::fabs(a[2] - cam.z) > kPickRange) continue;
         float ax, ay, az, bx, by, bz;
@@ -937,6 +1061,7 @@ FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float m
             }
         }
     }
+    if (best.placement >= 0 && road_locked_ && road_face(best)) return {};
     return best.placement < 0 ? best : source_face(best);
 }
 
@@ -955,7 +1080,8 @@ void TrackEditor::select_face(const FaceRef& f, bool add) {
             if (source_face({r.placement, r.part, int(fi)}).face != r.face) continue;
             for (size_t i = 0; i < part.faces[fi].count; ++i)
                 if (const auto it = index_.find({r.placement, spot_of(part, part.vertices[part.faces[fi].vtx[i]])}); it != index_.end())
-                    if (std::find(item.begin(), item.end(), it->second) == item.end()) item.push_back(it->second);
+                    if (std::find(item.begin(), item.end(), it->second) == item.end() && !(road_locked_ && corners_[size_t(it->second)].road))
+                        item.push_back(it->second);
         }
         if (!item.empty()) selection_.push_back(item);
     }
@@ -964,7 +1090,8 @@ void TrackEditor::select_face(const FaceRef& f, bool add) {
 std::set<int> TrackEditor::picked_pieces() const {
     std::set<int> pieces;
     for (const auto& item : selection_)
-        for (const int c : item) pieces.insert(corners_[size_t(c)].placement);
+        for (const int c : item)
+            if (!(road_locked_ && road_piece(corners_[size_t(c)].placement))) pieces.insert(corners_[size_t(c)].placement);
     return pieces;
 }
 
@@ -989,7 +1116,7 @@ void TrackEditor::select_pieces(const std::set<int>& pieces) {
         }
         std::vector<int> item;
         for (size_t i = 0; i < corners_.size(); ++i)
-            if (corners_[i].placement == p) item.push_back(int(i));
+            if (corners_[i].placement == p && !(road_locked_ && corners_[i].road)) item.push_back(int(i));
         selection_.push_back(item);
     }
 }
@@ -1298,7 +1425,7 @@ std::array<float, 3> TrackEditor::ball_at(const Camera& cam, const Framebuffer& 
 std::vector<int> TrackEditor::corners_in(const std::array<float, 3>& middle, float radius) const {
     std::vector<int> out;
     for (size_t i = 0; i < corners_.size(); ++i)
-        if (dist2(position(int(i)), middle) <= radius * radius) out.push_back(int(i));
+        if (!(road_locked_ && corners_[i].road) && dist2(position(int(i)), middle) <= radius * radius) out.push_back(int(i));
     return out;
 }
 
@@ -1555,16 +1682,24 @@ void TrackEditor::find_gaps() {
 bool TrackEditor::select_gap(int dir, std::array<float, 3>& middle) {
     if (gaps_.empty()) return false;
     const int n = int(gaps_.size());
-    gap_at_ = gap_at_ < 0 ? (dir >= 0 ? 0 : n - 1) : ((gap_at_ + (dir >= 0 ? 1 : -1)) % n + n) % n;
+    // (road locked: only the gaps with a corner that is not the road's)
+    const auto open = [&](int g) { return !road_locked_ || !corners_[size_t(gaps_[size_t(g)].first)].road || !corners_[size_t(gaps_[size_t(g)].second)].road; };
+    int tries = 0;
+    do {
+        gap_at_ = gap_at_ < 0 ? (dir >= 0 ? 0 : n - 1) : ((gap_at_ + (dir >= 0 ? 1 : -1)) % n + n) % n;
+    } while (!open(gap_at_) && ++tries < n);
+    if (!open(gap_at_)) return false;
     const auto [a, b] = gaps_[size_t(gap_at_)];
-    selection_ = {{a}, {b}};
+    selection_.clear();
+    for (const int c : {a, b})
+        if (!(road_locked_ && corners_[size_t(c)].road)) selection_.push_back({c});
     const auto pa = position(a), pb = position(b);
     middle = {(pa[0] + pb[0]) * 0.5f, (pa[1] + pb[1]) * 0.5f, (pa[2] + pb[2]) * 0.5f};
     return true;
 }
 
 void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
-                               const Colors& colors, float range) const {
+                               const Colors& colors, float range, float mx, float my) const {
     const ScreenProjection project(cam, fb);
     const int w = fb.width(), h = fb.height();
     const int unit = std::max(1, h / 360);  // mark size, in pixels
@@ -1595,13 +1730,88 @@ void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Rendere
         if (project(pa[0], pa[1], pa[2], ax, ay, az) && project(pb[0], pb[1], pb[2], bx, by, bz))
             line(ax, ay, bx, by, c);
     };
-    // the corners where pieces meet, near the eye and in sight
-    for (size_t i = 0; i < corners_.size(); ++i) {
-        if (!corners_[i].open) continue;
-        const auto p = position(int(i));
-        if (!near_eye(p)) continue;
-        float sx, sy, iz;
-        if (project(p[0], p[1], p[2], sx, sy, iz) && in_sight(depth, sx, sy, iz)) box(sx, sy, 0, colors.corner, true);
+    // a face shaded (every fourth pixel on a slant) and outlined
+    auto shade = [&](int placement, int part_index, int face, uint8_t c) {
+        const Model& m = drawn_model(track_, size_t(placement));
+        if (size_t(part_index) >= m.parts.size()) return;
+        const Part& part = m.parts[size_t(part_index)];
+        if (size_t(face) >= part.faces.size()) return;
+        const Face& f = part.faces[size_t(face)];
+        float xs[6], ys[6];
+        for (size_t i = 0; i < f.count; ++i) {
+            const auto it = index_.find({placement, spot_of(part, part.vertices[f.vtx[i]])});
+            if (it == index_.end()) return;
+            const auto p = position(it->second);
+            float iz;
+            if (!project(p[0], p[1], p[2], xs[i], ys[i], iz)) return;
+        }
+        const int n = f.count;
+        float top = ys[0], bottom = ys[0];
+        for (int i = 1; i < n; ++i) top = std::min(top, ys[i]), bottom = std::max(bottom, ys[i]);
+        for (int y = std::max(0, int(std::ceil(top))); y <= std::min(h - 1, int(std::floor(bottom))); ++y) {
+            float lo = 1e9f, hi = -1e9f;
+            for (int i = 0; i < n; ++i) {
+                const float y0 = ys[i], y1 = ys[(i + 1) % n];
+                if ((float(y) < std::min(y0, y1)) || (float(y) > std::max(y0, y1)) || y0 == y1) continue;
+                const float x = xs[i] + (xs[(i + 1) % n] - xs[i]) * (float(y) - y0) / (y1 - y0);
+                lo = std::min(lo, x), hi = std::max(hi, x);
+            }
+            for (int x = std::max(0, int(std::ceil(lo))); x <= std::min(w - 1, int(std::floor(hi))); ++x)
+                if ((x + y) % 6 == 0) plot(x, y, c);
+        }
+        for (int i = 0; i < n; ++i) line(xs[i], ys[i], xs[(i + 1) % n], ys[(i + 1) % n], c);
+    };
+    const std::vector<Mark> ms = marks(cam, fb, depth, mx, my);
+    std::unordered_map<int, size_t> mark_of;
+    for (size_t i = 0; i < ms.size(); ++i) mark_of[ms[i].corner] = i;
+    // where a corner's mark is
+    auto at = [&](int c, float& sx, float& sy) {
+        if (const auto it = mark_of.find(c); it != mark_of.end()) {
+            sx = ms[it->second].x, sy = ms[it->second].y;
+            return true;
+        }
+        const auto p = position(c);
+        float iz;
+        return project(p[0], p[1], p[2], sx, sy, iz);
+    };
+    // the faces of the corner under the mouse, and of picked single corners (a few)
+    size_t picked = 0;
+    for (const auto& item : selection_) picked += item.size();
+    if (picked <= 12)
+        for (const auto& item : selection_)
+            if (item.size() == 1)
+                for (const auto& [part, face] : faces_of(item[0])) shade(corners_[size_t(item[0])].placement, part, face, colors.selected);
+    if (hover_corner >= 0 && size_t(hover_corner) < corners_.size())
+        for (const auto& [part, face] : faces_of(hover_corner)) shade(corners_[size_t(hover_corner)].placement, part, face, colors.hover);
+    // the corners where pieces meet, near the eye and in sight; crowds fanned out, each with lines
+    // to the corners next to it on its faces
+    for (const Mark& k : ms) {
+        if (k.fanned >= 0) {
+            const uint8_t c = colors.fan[size_t(k.fanned) % colors.fan.size()];
+            const EditCorner& ec = corners_[size_t(k.corner)];
+            const Model& m = drawn_model(track_, size_t(ec.placement));
+            for (const auto& [part_index, face] : faces_of(k.corner)) {
+                const Part& part = m.parts[size_t(part_index)];
+                const Face& f = part.faces[size_t(face)];
+                for (size_t i = 0; i < f.count; ++i) {
+                    if (spot_of(part, part.vertices[f.vtx[i]]) != ec.spot) continue;
+                    for (const size_t j : {(i + 1) % f.count, (i + f.count - 1) % f.count}) {
+                        const auto it = index_.find({ec.placement, spot_of(part, part.vertices[f.vtx[j]])});
+                        if (it == index_.end()) continue;
+                        const auto p = position(it->second);
+                        float sx, sy, iz;
+                        if (project(p[0], p[1], p[2], sx, sy, iz)) line(k.x, k.y, sx, sy, c);
+                    }
+                }
+            }
+            box(k.cx, k.cy, 0, colors.shadow, true);
+            box(k.x, k.y, unit + 2, colors.shadow, false);
+            box(k.x, k.y, unit + 1, c, true);
+            continue;
+        }
+        if (!corners_[size_t(k.corner)].open || !k.seen || !near_eye(position(k.corner))) continue;
+        box(k.x, k.y, unit + 2, colors.shadow, false);
+        box(k.x, k.y, unit + 1, colors.corner, true);
     }
     // the open gaps nearby
     for (const auto& [a, b] : gaps_) {
@@ -1615,15 +1825,16 @@ void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Rendere
     for (const auto& item : selection_) {
         if (item.size() == 2) edge(item[0], item[1], colors.selected);
         for (const int c : item) {
-            const auto p = position(c);
-            float sx, sy, iz;
-            if (project(p[0], p[1], p[2], sx, sy, iz)) box(sx, sy, 2 * unit, colors.selected, true);
+            float sx, sy;
+            if (at(c, sx, sy)) box(sx, sy, 2 * unit, colors.selected, true);
         }
     }
     if (hover_corner >= 0 && size_t(hover_corner) < corners_.size()) {
-        const auto p = position(hover_corner);
-        float sx, sy, iz;
-        if (project(p[0], p[1], p[2], sx, sy, iz)) box(sx, sy, 3 * unit, colors.hover, false);
+        float sx, sy;
+        if (at(hover_corner, sx, sy)) {
+            box(sx, sy, 3 * unit, colors.hover, false);
+            box(sx, sy, 3 * unit + 1, colors.shadow, false);
+        }
     }
 }
 
@@ -1730,6 +1941,7 @@ TrackEditor::Colors overlay_colors(const Palette& palette) {
     c.selected = nearest(0, 255, 0);
     c.gap = nearest(255, 0, 0);
     c.shadow = nearest(0, 0, 0);
+    c.fan = {nearest(0, 255, 255), nearest(255, 0, 255), nearest(255, 140, 0), nearest(80, 140, 255), nearest(255, 120, 160), nearest(160, 255, 80)};
     return c;
 }
 

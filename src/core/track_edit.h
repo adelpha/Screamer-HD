@@ -81,6 +81,7 @@ struct EditCorner {
     std::vector<std::pair<uint16_t, uint16_t>> vertices;  // (part, vertex) at the spot
     std::array<float, 3> file{};                          // world position as the file puts it
     bool open = false;  // on an edge that no other face of its part shares (where pieces meet)
+    bool road = false;  // a corner of the road's driven surface or of a painted line (see RoadEdits)
 };
 
 // Moves from the welding and the edits: t.welds becomes `base` (the automatic welds) with every
@@ -121,6 +122,17 @@ public:
     // the marks' colours: palette indices
     struct Colors {
         uint8_t corner = 15, hover = 14, selected = 10, gap = 12, shadow = 0;
+        std::array<uint8_t, 6> fan{11, 13, 6, 9, 12, 2};  // the corners fanned out (each its own)
+    };
+    // A corner's mark on the screen: where the corner is, or (fanned) moved out of a crowd of
+    // marks on one spot, round their middle.
+    struct Mark {
+        int corner = -1;
+        float x = 0, y = 0;    // where it is drawn and picked
+        float cx = 0, cy = 0;  // where the corner is
+        float iz = 0;
+        bool seen = false;     // not behind something drawn
+        int fanned = -1;       // its place in its crowd (-1: not fanned out)
     };
     // base: the automatic welds (Track::welds as load_track left them); edits: what the
     // track's edit file held. Applies them to the track.
@@ -136,7 +148,20 @@ public:
     // The corner (or edge) nearest to screen point mx, my within radius pixels, -1 if none.
     // Corners hidden behind something drawn (by depth's last frame, which drew fb; may be null) are only
     // taken when no visible one is near.
+    // Marks on one spot of the screen (in sight, near the mouse at mx, my or the middle of the
+    // screen) are fanned out round it: see marks().
     int pick_corner(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, float radius) const;
+    std::vector<Mark> marks(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my) const;
+    // The faces (part, face of the drawn model) the corner is a corner of.
+    std::vector<std::pair<int, int>> faces_of(int corner) const;
+
+    // Road lock: the road's driven surface and painted lines (as find_road_edits counts them),
+    // their corners and the road pieces cannot be picked; what of them is picked is let go.
+    bool road_locked() const { return road_locked_; }
+    void set_road_locked(bool on);
+    bool road_piece(int placement) const { return size_t(placement) < road_piece_.size() && road_piece_[size_t(placement)]; }
+    bool road_face(const FaceRef& drawn) const;
+    bool face_is_road(const FaceRef& f) const;  // a face as the edits number it (any drawn face cut from it)
     int pick_edge(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, float radius) const;
 
     // The selection: items of one corner or two (an edge), in the order they were picked.
@@ -206,8 +231,10 @@ public:
 
     // Marks drawn over the picture: corners near the camera, the hovered and selected ones,
     // selected edges and the open gaps.
+    // The corners' marks fanned out as marks() says (mx, my: the mouse), and the faces of the
+    // hovered corner (and of picked single corners) shaded.
     void draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
-                      const Colors& colors, float range = 3000.0f) const;
+                      const Colors& colors, float range = 3000.0f, float mx = -1e9f, float my = -1e9f) const;
 
     bool dirty() const { return dirty_; }  // changed since mark_saved()
     void mark_saved() { dirty_ = false; }
@@ -243,7 +270,9 @@ private:
     std::vector<std::vector<int>> selection_;
     std::vector<State> undo_, redo_;
     std::vector<FaceRef> faces_;  // picked
-    bool pure_ = false, dragging_ = false;
+    bool pure_ = false, dragging_ = false, road_locked_ = false;
+    std::vector<char> road_piece_;  // per placement: it has road faces
+    std::vector<int> slot_;         // per placement: its MMP slot (a copy's: the one it copies)
     State drag_from_;
     std::vector<std::pair<int, std::array<float, 3>>> drag_pos_;
     std::vector<std::pair<int, int>> gaps_;
