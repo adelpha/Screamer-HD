@@ -48,7 +48,7 @@ constexpr int kCsmUnit = 26;   // (ours) the sun's shadow cascades
 constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
 constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
 constexpr float kAboveReach = 3000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
-constexpr int kMaxLamps = 32;  // (as in the shader)
+constexpr int kMaxLamps = 96;  // (as in the shader)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
 // (interpolated linearly across the screen, as the filler does), the weights of the triangle's
@@ -709,8 +709,8 @@ uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on gr
 uniform vec3 u_light_sun;     // the sun's light: its colour times how strong
 uniform vec3 u_light_sky, u_light_ground;  // the light from the sky above and the ground below
 uniform int u_lamps;
-uniform vec4 u_lamp_p[32];    // the lamps (the emission maps' light): where (from the camera, world axes), how far they reach
-uniform vec4 u_lamp_c[32];    // their colours
+uniform vec4 u_lamp_p[96];    // the lamps (the emission maps' light): where (from the camera, world axes), how far they reach
+uniform vec4 u_lamp_c[96];    // their colours
 layout(location = 0, index = 0) out vec4 o_add;
 layout(location = 0, index = 1) out vec4 o_mul;
 
@@ -1608,6 +1608,23 @@ struct GlScene::Impl {
             l.r = float(std::clamp(std::sqrt(q.w) * 10.0, 1400.0, 4000.0));
             lamps.push_back(l);
         }
+        // rows of lamps (tunnels): each as much dimmer as the others light where it is, so that
+        // together they are about twice as bright as one alone
+        {
+            const auto lum = [](const Lamp& q) { return 0.3 * q.c[0] + 0.59 * q.c[1] + 0.11 * q.c[2]; };
+            std::vector<double> crowd(lamps.size(), 0.0);
+            for (size_t i = 0; i < lamps.size(); ++i)
+                for (size_t j = 0; j < lamps.size(); ++j) {
+                    if (i == j) continue;
+                    const double dx = lamps[i].p[0] - lamps[j].p[0], dy = lamps[i].p[1] - lamps[j].p[1], dz = lamps[i].p[2] - lamps[j].p[2];
+                    const double x = (dx * dx + dy * dy + dz * dz) / (double(lamps[j].r) * lamps[j].r);
+                    if (x < 1.0) crowd[i] += lum(lamps[j]) * (1.0 - x) * (1.0 - x) / (1.0 + 5.0 * x);
+                }
+            for (size_t i = 0; i < lamps.size(); ++i) {
+                const double s = 1.0 / (1.0 + 0.5 * crowd[i] / std::max(lum(lamps[i]), 1e-6));
+                for (float& c : lamps[i].c) c = float(c * s);
+            }
+        }
         if (!lamps.empty()) {
             std::vector<double> ws;
             for (const Raw& q : merged) ws.push_back(q.w);
@@ -1630,11 +1647,15 @@ struct GlScene::Impl {
         gl::Uniform3f(l.u_light_sky, 0.92f * amb, 0.98f * amb, 1.1f * amb);
         gl::Uniform3f(l.u_light_ground, 0.82f * amb, 0.78f * amb, 0.72f * amb);
         // the lamps nearest (by how far they reach)
+        const Mat3 vm = view_matrix(cam);
+        const double fwd[3] = {-vm.m[2][0], -vm.m[2][1], -vm.m[2][2]};
         std::vector<std::pair<double, size_t>> nearby;
         for (size_t i = 0; i < lamps.size(); ++i) {
             const Lamp& q = lamps[i];
             const double dx = q.p[0] - cam.x, dy = q.p[1] - cam.y, dz = q.p[2] - cam.z;
-            const double d = std::sqrt(dx * dx + dy * dy + dz * dz) - q.r;
+            double d = std::sqrt(dx * dx + dy * dy + dz * dz) - q.r;
+            // (those behind the camera count as further: what is ahead is seen)
+            if (fwd[0] * dx + fwd[1] * dy + fwd[2] * dz < -double(q.r)) d = d * 3.0 + 3000.0;
             if (d < 30000.0) nearby.push_back({d, i});
         }
         const size_t n = std::min<size_t>(nearby.size(), kMaxLamps);
