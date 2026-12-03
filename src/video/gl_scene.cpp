@@ -1672,13 +1672,17 @@ struct GlScene::Impl {
         const size_t n = std::min<size_t>(nearby.size(), kMaxLamps);
         std::partial_sort(nearby.begin(), nearby.begin() + ptrdiff_t(n), nearby.end());
         float p[kMaxLamps * 4]{}, c[kMaxLamps * 4]{}, nv[kMaxLamps * 3]{};
+        // (the furthest of them fading out towards the first one left out, so that none comes or
+        // goes at once as the camera moves)
+        const double cut = nearby.size() > n ? nearby[n].first : 30000.0;
         for (size_t k = 0; k < n; ++k) {
             const Lamp& q = lamps[nearby[k].second];
+            const float fade = float(std::clamp((cut - nearby[k].first) / std::max(0.35 * cut, 1.0), 0.0, 1.0));
             p[k * 4 + 0] = float(q.p[0] - cam.x);
             p[k * 4 + 1] = float(q.p[1] - cam.y);
             p[k * 4 + 2] = float(q.p[2] - cam.z);
             p[k * 4 + 3] = q.r;
-            for (int j = 0; j < 3; ++j) c[k * 4 + size_t(j)] = q.c[j];
+            for (int j = 0; j < 3; ++j) c[k * 4 + size_t(j)] = q.c[j] * fade;
             for (int j = 0; j < 3; ++j) nv[k * 3 + size_t(j)] = q.n[j];
         }
         gl::Uniform1i(l.u_lamps, int(n));
