@@ -45,8 +45,8 @@ constexpr int kShadowUnit = 22;  // the shadow picture
 constexpr int kMaxShadows = 16, kShadowGrid = 4, kShadowTile = 512;  // (as in the shaders)
 constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the vertex shader's)
 constexpr int kCsmUnit = 26;   // (ours) the sun's shadow cascades
-constexpr int kCascades = 3, kCsmSize = 2048;  // (as in the shader)
-constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f};  // how far from the camera each reaches
+constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
+constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
 constexpr float kAboveReach = 3000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kMaxLamps = 32;  // (as in the shader)
 
@@ -818,16 +818,17 @@ float sun_light(vec3 p, vec3 n, float d) {
 // the track's depths from the sun. 1: lit.
 #ifdef LIGHTING
 uniform sampler2DArrayShadow u_csm;
-uniform mat4 u_csm_mat[3];   // (world, from the camera the cascades were drawn from) -> each
-uniform vec4 u_csm_end;      // how far each reaches; w: 0 none
+uniform mat4 u_csm_mat[4];   // (world, from the camera the cascades were drawn from) -> each
+uniform vec4 u_csm_end;      // how far each reaches
+uniform float u_csm_on;      // 0: none
 uniform vec3 u_csm_shift;    // this camera from that one
-uniform vec3 u_csm_texel;    // a texel's size in each (world)
+uniform vec4 u_csm_texel;    // a texel's size in each (world)
 uniform mat4 u_above_mat;    // (the same) -> the picture from straight above (layer 3)
 uniform float u_above_texel;
 // How much of the sky a point sees, roughly: none of it under a roof, a bridge or in a tunnel
 // (anything of the track above it, from the picture from above), softened round the edges.
 float sky_open(vec3 p, vec3 n) {
-    if (u_csm_end.w <= 0.0) return 1.0;
+    if (u_csm_on <= 0.0) return 1.0;
     vec3 q = p + u_csm_shift + n * u_above_texel * 2.0;
     vec4 c = u_above_mat * vec4(q, 1.0);
     vec3 t = c.xyz * 0.5 + 0.5;
@@ -839,7 +840,7 @@ float sky_open(vec3 p, vec3 n) {
     for (int k = 0; k < 8; ++k) {
         float r = sqrt((float(k) + 0.5) / 8.0) * 24.0;
         float b = a + float(k) * 2.3999632;
-        sum += texture(u_csm, vec4(t.xy + r * texel * vec2(cos(b), sin(b)), 3.0, t.z));
+        sum += texture(u_csm, vec4(t.xy + r * texel * vec2(cos(b), sin(b)), 4.0, t.z));
     }
     // (towards the picture's edge: open)
     return mix(sum / 8.0, 1.0, smoothstep(0.4, 0.5, max(off.x, off.y)));
@@ -859,15 +860,15 @@ float csm_at(int i, vec3 q, vec3 n) {
     return sum / 8.0;
 }
 float sun_shadow(vec3 p, vec3 n, float dist) {
-    if (u_csm_end.w <= 0.0) return 1.0;
+    if (u_csm_on <= 0.0) return 1.0;
     vec3 q = p + u_csm_shift;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         float end = u_csm_end[i];
         if (dist >= end) continue;
         float s = csm_at(i, q, n);
         // (towards its far end: into the next one, or into none)
         float edge = (dist - end * 0.85) / (end * 0.15);
-        if (edge > 0.0) s = mix(s, i < 2 ? csm_at(i + 1, q, n) : 1.0, edge);
+        if (edge > 0.0) s = mix(s, i < 3 ? csm_at(i + 1, q, n) : 1.0, edge);
         return s;
     }
     return 1.0;
@@ -1332,7 +1333,7 @@ struct GlScene::Impl {
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
         GLint u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_lamps = -1, u_lamp_p = -1, u_lamp_c = -1;
-        GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_above_mat = -1, u_above_texel = -1;
+        GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
             u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
@@ -1345,6 +1346,7 @@ struct GlScene::Impl {
             u_lamp_c = gl::GetUniformLocation(p, "u_lamp_c");
             u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
             u_csm_end = gl::GetUniformLocation(p, "u_csm_end");
+            u_csm_on = gl::GetUniformLocation(p, "u_csm_on");
             u_csm_shift = gl::GetUniformLocation(p, "u_csm_shift");
             u_csm_texel = gl::GetUniformLocation(p, "u_csm_texel");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_csm"), kCsmUnit);
@@ -1649,11 +1651,12 @@ struct GlScene::Impl {
         }
         if (l.u_csm_end < 0) return;
         const bool on = csm && csm_ready;
-        gl::Uniform4f(l.u_csm_end, kCsmEnd[0], kCsmEnd[1], kCsmEnd[2], on ? 1.0f : 0.0f);
+        gl::Uniform4f(l.u_csm_end, kCsmEnd[0], kCsmEnd[1], kCsmEnd[2], kCsmEnd[3]);
+        gl::Uniform1f(l.u_csm_on, on ? 1.0f : 0.0f);
         if (!on) return;
         gl::UniformMatrix4fv(l.u_csm_mat, kCascades, GL_TRUE, csm_mat);
         gl::Uniform3f(l.u_csm_shift, float(cam.x - csm_ref[0]), float(cam.y - csm_ref[1]), float(cam.z - csm_ref[2]));
-        gl::Uniform3f(l.u_csm_texel, csm_texel[0], csm_texel[1], csm_texel[2]);
+        gl::Uniform4f(l.u_csm_texel, csm_texel[0], csm_texel[1], csm_texel[2], csm_texel[3]);
         gl::UniformMatrix4fv(l.u_above_mat, 1, GL_TRUE, csm_mat + kCascades * 16);
         gl::Uniform1f(l.u_above_texel, csm_texel[kCascades]);
     }
