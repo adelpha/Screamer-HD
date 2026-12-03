@@ -47,7 +47,7 @@ constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the v
 constexpr int kCsmUnit = 26;   // (ours) the sun's shadow cascades
 constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
 constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
-constexpr float kAboveReach = 16000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
+constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
