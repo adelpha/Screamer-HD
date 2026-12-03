@@ -77,9 +77,9 @@ struct Options {
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
     bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
-    float motion_blur = 0.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
-    float road_sheen = 0.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
-    float sun_disc = 0.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
+    float motion_blur = 1.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
+    float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
+    float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
