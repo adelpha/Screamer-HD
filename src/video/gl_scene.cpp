@@ -3846,8 +3846,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (blur) d.draw_blur(f);
-    if (flare) d.draw_flare(f);
     else d.blur_have_prev = false;
+    if (flare) d.draw_flare(f);
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
         if (d.cube_face == 5) {
