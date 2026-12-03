@@ -613,6 +613,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.reflections = o.reflections;
     v.specular = o.quality.specular;
     v.shadows = o.quality.shadows;
+    v.lighting = o.lighting > 0.0f;
     v.pure_depth = o.pure_depth;
     return v;
 }
@@ -647,6 +648,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
     if (take("--specular")) o.quality.specular = v.specular;
     if (take("--shadows")) o.quality.shadows = v.shadows;
+    if (take("--lighting")) o.lighting = v.lighting ? 1.0f : 0.0f;
     if (take("--depth")) o.pure_depth = v.pure_depth;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
@@ -3393,6 +3395,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.reflections = mv.reflections;
                         now.specular = mv.specular;
                         now.shadows = mv.shadows;
+                        now.lighting = mv.lighting;
                         now.pure_depth = mv.pure_depth;
                         const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                         now.widescreen = mv.widescreen;

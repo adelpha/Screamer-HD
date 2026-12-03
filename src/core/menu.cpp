@@ -54,6 +54,7 @@ enum : int {
     kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
     kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
     kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure, kTxShadows, kTxShadowsSoft,
+    kTxLighting, kTxLightingOn,
 };
 const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUSIC", "CD MUSIC", "MIDI MUSIC", "VIDEO",
                                  "FULLSCREEN OFF", "FULLSCREEN ON", "WIDESCREEN OFF", "WIDESCREEN ON", "RES",
@@ -66,7 +67,7 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
                                  "TEXTURES ORIGINAL", "TEXTURES CUSTOM", "REFLECTIONS OFF", "REFLECTIONS LOW",
                                  "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE",
-                                 "SHADOWS ORIGINAL", "SHADOWS SOFT"};
+                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME"};
 
 // The VIDEO page's steps: view distance (times the original's far clip; 0: no limit) and the
 // frame limit (0: none).
@@ -114,7 +115,8 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxRefl, 1234, 2, 2},      // the cars' reflections (video::Quality)
          {kOwnText + kTxSpec, 1234, 1, 1},      // the sun's highlights on them
          {kOwnText + kTxDepth, 1234, 0, 1},     // Renderer::set_pure_depth
-         {kOwnText + kTxShadows, 1234, 1, 1}},  // soft shadows (video::Quality)
+         {kOwnText + kTxShadows, 1234, 1, 1},   // soft shadows (video::Quality)
+         {kOwnText + kTxLighting, 1234, 0, 1}},  // lit by the sun, the sky and lamps, with the track's own shadows (SceneSink::set_lighting)
         // 10 (ours) CONTROLS, 11 its KEYBOARD and 12 its CONTROLLER pages (one line per action,
         // the text from Menu::bind_text)
         {{kOwnText + kTxKeyboard, kActionKeyboard, 0, 0},
@@ -275,7 +277,7 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 4;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows
+constexpr size_t kExtValues = 22 + kPaintValues + 5;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting
 }
 
 std::vector<std::pair<int, int>> video_resolutions(bool widescreen) {
@@ -380,6 +382,7 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == 23 + kPaintValues) video.specular = v != 0;
                 if (i == 24 + kPaintValues) video.pure_depth = v != 0;
                 if (i == 25 + kPaintValues) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
+                if (i == 26 + kPaintValues) video.lighting = v != 0;
                 break;
             }
         }
@@ -418,6 +421,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[23 + kPaintValues] = video.specular;
     ext[24 + kPaintValues] = video.pure_depth;
     ext[25 + kPaintValues] = video.shadows ? 1 : 2;
+    ext[26 + kPaintValues] = video.lighting;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -886,6 +890,7 @@ VideoSettings Menu::video() const {
     v.specular = p(kSpecLine).value != 0;
     v.pure_depth = p(kDepthLine).value != 0;
     v.shadows = p(kShadowsLine).value != 0;
+    v.lighting = p(kLightingLine).value != 0;
     return v;
 }
 
@@ -921,6 +926,7 @@ void Menu::set_video(const VideoSettings& v) {
     p(kSpecLine).value = v.specular ? 1 : 0;
     p(kDepthLine).value = v.pure_depth ? 1 : 0;
     p(kShadowsLine).value = v.shadows ? 1 : 0;
+    p(kLightingLine).value = v.lighting ? 1 : 0;
 }
 
 void Menu::set_resolutions(bool widescreen, int w, int h) {
