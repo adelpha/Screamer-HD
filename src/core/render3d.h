@@ -260,6 +260,9 @@ public:
     virtual void set_road_sheen(float /* strength */) {}
     // (ours) The sun drawn in the sky where set_sun puts it: a disc and a soft halo; 0 off.
     virtual void set_sun_disc(float /* strength */) {}
+    // (ours) Lighting: the sun (by each face's angle to it, with the track's own shadows), the sky,
+    // and lamps where the emission maps glow; the original's painted shadow faces go. 0 off.
+    virtual void set_lighting(float /* strength */) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };
