@@ -92,6 +92,19 @@ void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& ba
 // The pure edits built in for a track file ("MAP2H"), or empty.
 std::string builtin_pure_edits(const std::string& track);
 
+// The edits that change how the road looks: its driven surface (the faces TrackMesh marks kRoad)
+// or its painted lines (Face::strip). For a track as load_track made it (no edits applied).
+// ops: one per edits.ops (copies, turns and tiling: of a placement with such faces).
+struct RoadEdits {
+    std::vector<bool> ops;
+    std::set<CornerKey> corners;
+    std::set<CornerKey> edges;  // (of those) also corners of other faces: the road's edges
+};
+RoadEdits find_road_edits(const Track& t, const TrackEdits& edits);
+// The edits without those (and without the edits of the copies taken out; the copies left
+// numbered anew).
+TrackEdits without_road_edits(const Track& t, const TrackEdits& edits, const RoadEdits& road);
+
 // The model drawn for a placement now (its own, or the one the pure edits made).
 const Model& drawn_model(const Track& t, size_t placement);
 

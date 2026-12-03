@@ -562,6 +562,110 @@ std::string builtin_pure_edits(const std::string& track) {
     return {};
 }
 
+namespace {
+// Whether a face is drawn as road (TrackMesh::kRoad: a road placement's face that faces up or
+// down) or as a painted line (Face::strip).
+bool road_face(const Model& m, const Placement& p, const Face& f) {
+    if (f.count < 3) return false;
+    if (f.strip) return true;
+    if (p.slot != 0 && !m.has_strips) return false;
+    const auto nw = turn(rotation_of(p), float(f.normal[0]) / 16384.0f, float(f.normal[1]) / 16384.0f, float(f.normal[2]) / 16384.0f);
+    return nw[1] < -0.7f;  // (normals point into the object: facing up)
+}
+} // namespace
+
+RoadEdits find_road_edits(const Track& t, const TrackEdits& edits) {
+    RoadEdits out;
+    out.ops.assign(edits.ops.size(), false);
+    const size_t own = own_placements(t);
+    // each placement's own (a copy's: the one it copies)
+    std::vector<size_t> source(own);
+    for (size_t i = 0; i < own; ++i) source[i] = i;
+    for (const MeshOp& op : edits.ops)
+        if (op.kind == MeshOp::Copy && size_t(op.placement) < source.size()) source.push_back(source[size_t(op.placement)]);
+    std::map<int, Model> models;  // as the operations so far left them
+    const auto model = [&](int pl) -> const Model* {
+        if (pl < 0 || size_t(pl) >= source.size()) return nullptr;
+        const Placement& p = t.placements[source[size_t(pl)]];
+        if (p.object < 0 || size_t(p.object) >= t.objects.size()) return nullptr;
+        if (const auto it = models.find(pl); it != models.end()) return &it->second;
+        return &models.emplace(pl, t.objects[size_t(p.object)]).first->second;
+    };
+    const auto any_road = [&](int pl) {
+        const Model* m = model(pl);
+        if (!m) return false;
+        const Placement& p = t.placements[source[size_t(pl)]];
+        for (const Part& part : m->parts)
+            for (const Face& f : part.faces)
+                if (road_face(*m, p, f)) return true;
+        return false;
+    };
+    for (size_t i = 0; i < edits.ops.size(); ++i) {
+        const MeshOp& op = edits.ops[i];
+        if (op.kind == MeshOp::Copy || op.kind == MeshOp::Turn || op.kind == MeshOp::Tile) {
+            out.ops[i] = any_road(op.placement);
+            continue;
+        }
+        const Model* cm = model(op.placement);
+        if (!cm) continue;
+        Model& m = models[op.placement];
+        const Placement& p = t.placements[source[size_t(op.placement)]];
+        if (size_t(op.part) < m.parts.size() && size_t(op.face) < m.parts[size_t(op.part)].faces.size())
+            out.ops[i] = road_face(m, p, m.parts[size_t(op.part)].faces[size_t(op.face)]);
+        Born born;
+        apply_op(m, op, born);
+    }
+    for (const auto& [k, d] : edits.corners) {
+        const Model* m = model(k.placement);
+        if (!m) continue;
+        const Placement& p = t.placements[source[size_t(k.placement)]];
+        bool road = false, other = false;
+        for (const Part& part : m->parts) {
+            if (!still_part(part)) continue;
+            for (const Face& f : part.faces) {
+                bool here = false;
+                for (size_t v = 0; v < f.count; ++v)
+                    if (f.vtx[v] < part.vertices.size() && spot_of(part, part.vertices[f.vtx[v]]) == k.spot) here = true;
+                if (!here || f.count < 3) continue;
+                (road_face(*m, p, f) ? road : other) = true;
+            }
+        }
+        if (road) out.corners.insert(k);
+        if (road && other) out.edges.insert(k);
+    }
+    return out;
+}
+
+TrackEdits without_road_edits(const Track& t, const TrackEdits& edits, const RoadEdits& road) {
+    TrackEdits out;
+    out.track = edits.track;
+    out.placements = edits.placements;
+    const size_t own = own_placements(t);
+    // the placements' numbers now (the copies left are numbered on afresh; -1: gone)
+    std::vector<int> number(own);
+    for (size_t i = 0; i < own; ++i) number[i] = int(i);
+    int next = int(own);
+    for (size_t i = 0; i < edits.ops.size(); ++i)
+        if (edits.ops[i].kind == MeshOp::Copy) {
+            const bool keep = !road.ops[i] && size_t(edits.ops[i].placement) < number.size() && number[size_t(edits.ops[i].placement)] >= 0;
+            number.push_back(keep ? next++ : -1);
+        }
+    const auto renumber = [&](int pl) { return pl >= 0 && size_t(pl) < number.size() ? number[size_t(pl)] : -1; };
+    for (size_t i = 0; i < edits.ops.size(); ++i) {
+        MeshOp op = edits.ops[i];
+        op.placement = renumber(op.placement);
+        if (road.ops[i] || op.placement < 0) continue;
+        out.ops.push_back(op);
+    }
+    for (const auto& [k, d] : edits.corners) {
+        CornerKey n = k;
+        n.placement = renumber(k.placement);
+        if (road.corners.count(k) || n.placement < 0) continue;
+        out.corners[n] = d;
+    }
+    return out;
+}
+
 const Model& drawn_model(const Track& t, size_t placement) {
     const int d = placement < t.depth_object.size() ? t.depth_object[placement] : -1;
     return d >= 0 ? t.depth_objects[size_t(d)] : t.objects[size_t(t.placements[placement].object)];
