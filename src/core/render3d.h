@@ -242,6 +242,17 @@ public:
     virtual void set_cube_face(int) {}
     // (ours) The sun for the cars' highlights: towards it (world, y up), and how strong (0: none).
     virtual void set_sun(float, float, float, float) {}
+    // (ours, an experiment) Reflections in the scenery's glass (the textures' gloss maps), from probes:
+    // cubes of the track, drawn once. glass_points: the middles of the triangles with glass and their
+    // ways out, and a number that changes when those do (0: none, or not possible here). Then
+    // begin_probes(n) makes room for n, and between begin_probes(0) and end_probes a draw_cube and a
+    // store_probe draw one.
+    static constexpr int kGlassProbes = 128;
+    virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
+    virtual void begin_probes(int) {}
+    virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
+    virtual void end_probes() {}
+    virtual void set_glass(bool) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };
@@ -322,6 +333,9 @@ public:
     // Skipped frames (a game step that is not shown): begin .. finish do nothing.
     void set_skip(bool skip) { skip_ = skip; }  // the fill threads, for other per-pixel work
     void set_anim_counter(int32_t counter) { anim_counter_ = counter; }  // SimClock::anim_counter()
+    // (ours) Animated parts (Part::frames) between two of their frames, at this phase (0..1, as the
+    // counter's turn); < 0: the original's, whole frames by the counter.
+    void set_anim_phase(float phase) { anim_phase_ = phase; }
     // Where finish() sends the frame instead of filling the Framebuffer (null: fill it here).
     // The Framebuffer passed to begin() then only gives the picture's size and shape.
     void set_sink(SceneSink* sink) { sink_ = sink; }
@@ -430,6 +444,7 @@ private:
         std::array<float, 3> ground{};  // and the ground under it (Fill::ground)
         bool meshed = false;          // a placement whose mesh_face()s the sink draws
         bool object = false;          // a model whose object_face()s the sink draws
+        bool animated = false;        // a placement whose animated parts the sink draws
         std::array<int, 2> env{};     // Renderer::env_scroll
         std::vector<size_t> part_order;
         std::vector<uint16_t> face_seq;  // the faces of the part being drawn, in order
@@ -452,7 +467,10 @@ private:
     std::array<int, 2> env_scroll(const Pose& pose) const;
     std::array<float, 3> ground_under(const Pose& pose, const Mat3& rot) const;
     // The model drawn from a mesh (SceneFrame::objects)? Added to this frame's, if so; true: all of it.
-    bool add_object(ModelJob& job);
+    // (animated_only: a placement of the track, its animated parts)
+    bool add_object(ModelJob& job, bool animated_only = false);
+    Pose placement_pose(size_t i, const Model*& model) const;
+    void add_animated_placements();
     void draw_polygon(Geo& g, const ClipVert* poly, size_t count, const Material* mat, uint8_t face_color,
                       int32_t animation, int32_t reflection, float depth_bias, uint8_t open_edges);
     bool sphere_visible(float x, float y, float z, float r) const;
@@ -509,6 +527,7 @@ private:
     float fade_iz_ = 0;            // 1 / (128 + fade_depth): pixels with a smaller 1/z are in the fade
     float fade_start_ = 0, fade_range_ = 1;
     int32_t anim_counter_ = 0;
+    float anim_phase_ = -1.0f;
     SceneSink* sink_ = nullptr;
     bool trace_ = false;
     bool static_mesh_ = true;
@@ -519,7 +538,14 @@ private:
     std::array<bool, 7> mesh_options_{};
     std::vector<std::array<int, 2>> mesh_ranges_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> object_meshes_;
+    std::map<const Model*, std::shared_ptr<ObjectMesh>> animated_meshes_;  // (animated_only)
+    struct LeftPlacement {
+        uint32_t placement;
+        bool animated;  // its animated parts are drawn from a mesh
+    };
+    std::vector<LeftPlacement> left_;  // (use_mesh_) the placements something of which is worked out here
     const Track* object_meshes_of_ = nullptr;
+    uint64_t object_meshes_version_ = 0;
     std::array<bool, 4> object_options_{};
     std::vector<SceneObject> objects_;
     std::vector<float> object_parts_;

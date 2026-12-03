@@ -76,6 +76,7 @@ struct Options {
     bool car_depth = true;          // --car-depth on|off|UNITS: with the hardware renderer, the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
+    bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
@@ -418,6 +419,7 @@ bool parse_args(int argc, char** argv, Options& o) {
                 if (const size_t e = v.find(',', c + 1); e != std::string::npos) o.car_cover = float(std::atof(v.c_str() + e + 1));
             }
         }
+        else if (a == "--glass") o.glass = std::string(next("--glass")) != "off";
         else if (a == "--body-lean") o.body_lean = float(std::atof(next("--body-lean")));
         else if (a == "--car-cards") o.car_cards = std::string(next("--car-cards")) != "off";
         else if (a == "--filter") {
@@ -1720,6 +1722,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     float fc_x = 0, fc_y = 0, fc_z = 0, fc_yaw = 0, fc_pitch = 0;  // angles in 2048 units
     float fc_saved_sfx = 0, fc_saved_music = 0;
     int32_t fc_anim = 0;
+    float fc_phase = 0;
     // Tab in photo mode: the edit mode (core/track_edit.h). The mouse picks corners (Shift adds,
     // Ctrl takes edges), the right button held looks about; M meets the two picked half way, J
     // puts the second onto the first, the arrows and PgUp/PgDn nudge (Shift 8 units, Ctrl a
@@ -1830,6 +1833,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             fc_yaw = cam.yaw;
             fc_pitch = cam.pitch > 1024 ? cam.pitch - 2048 : cam.pitch;
             fc_anim = clock.anim_counter();
+            fc_phase = clock.anim_phase();
             fc_saved_sfx = mixer.sfx_volume;
             fc_saved_music = mixer.music_volume;
             mixer.sfx_volume = 0;
@@ -2043,6 +2047,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (freecam && !editing && ev.key.key == SDLK_V && !ev.key.repeat && track) {
                     // photo mode: the cars in the original's order or by plain depth
                     opt.car_depth = !opt.car_depth;
+                    break;
+                }
+                if (freecam && !editing && ev.key.key == SDLK_L && !ev.key.repeat && track) {
+                    opt.glass = !opt.glass;  // photo mode: the scenery's glass
                     break;
                 }
                 if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {
@@ -2344,6 +2352,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             } else if (track) {
                 fb.palette() = track->palette;
                 renderer3d.set_anim_counter(freecam ? fc_anim : clock.anim_counter());
+                // the animated parts between their frames (interactive runs; as far behind the step as the rest)
+                renderer3d.set_anim_phase(!interactive ? -1.0f : freecam ? fc_phase : [&]() {
+                    const float p = clock.anim_phase() - (1.0f - alpha) * clock.frame_time() * 0.3f;
+                    return p < 0 ? p + 1.0f : p;
+                }());
                 if (step && !freecam && player && frame == 150 && opt.hold.find("freecam") != std::string::npos)
                     set_freecam(true);  // --hold freecam: photo mode at frame 150, flying forward (headless checks)
                 if (step && !freecam && player && frame == 150 && opt.hold.find("edit") != std::string::npos) {
@@ -2685,7 +2698,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         ap.z = float(tween_int(q.z, an.z, alpha));
                         an_yaw = tween_angle(q.yaw, an.yaw, alpha, kTwoPiF);
                     }
-                    ap.ay = float(int(an_yaw * kAnimToUnits) & 0x7ff);
+                    // (interactive runs: as they are, not in 2048ths of a turn, as the cars)
+                    ap.ay = interactive && opt.smooth_turn ? an_yaw * kAnimToUnits : float(int(an_yaw * kAnimToUnits) & 0x7ff);
                     renderer3d.draw_model(anim_models[i], ap);
                 }
                 if (player) {
@@ -2873,6 +2887,69 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     cube_renderer.set_sink(hw_sink);
                     cube_renderer.share_mesh(renderer3d);
                     cube_renderer.set_anim_counter(clock.anim_counter());
+                    // the probes for the scenery's glass: one in front of each group of triangles that lie
+                    // near each other and look the same way, the groups as large as they must be for there to be
+                    // room for all, each drawn once (a window keeps its probe: none is drawn anew as the camera moves,
+                    // which made windows change picture).
+                    static uint64_t probes_of = 0;
+                    static std::vector<std::array<float, 6>> glass, probe_at;  // (probe_at: one per group)
+                    hw_sink->set_glass(opt.glass);
+                    if (const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0; of && of != probes_of) {
+                        probes_of = of;
+                        struct Group {
+                            std::array<float, 3> mid{}, out{};
+                            std::vector<size_t> members;
+                        };
+                        std::vector<Group> groups;
+                        float reach = 1600.0f;
+                        do {  // (as many as there is room for)
+                            reach *= 1.25f;
+                            groups.clear();
+                            for (size_t k = 0; k < glass.size(); ++k) {
+                                const auto& g = glass[k];
+                                Group* best = nullptr;
+                                float bd = reach * reach;
+                                for (Group& q : groups) {
+                                    const float dx = g[0] - q.mid[0], dy = g[1] - q.mid[1], dz = g[2] - q.mid[2], d = dx * dx + dy * dy + dz * dz;
+                                    if (d < bd && g[3] * q.out[0] + g[4] * q.out[1] + g[5] * q.out[2] > 0.8f) {
+                                        bd = d;
+                                        best = &q;
+                                    }
+                                }
+                                if (!best) {
+                                    groups.push_back({{g[0], g[1], g[2]}, {g[3], g[4], g[5]}, {}});
+                                    best = &groups.back();
+                                }
+                                best->members.push_back(k);
+                            }
+                        } while (groups.size() > size_t(scr::SceneSink::kGlassProbes) && reach < 200000.0f);
+                        probe_at.clear();
+                        for (const Group& q : groups) {
+                            std::array<float, 6> a{};
+                            for (const size_t k : q.members)
+                                for (size_t c = 0; c < 6; ++c) a[c] += glass[k][c] / float(q.members.size());
+                            const float len = std::max(1e-3f, std::sqrt(a[3] * a[3] + a[4] * a[4] + a[5] * a[5]));
+                            for (size_t c = 3; c < 6; ++c) a[c] /= len;
+                            // (in front of all of it, and of what stands out between the panes)
+                            float front = 0;
+                            for (const size_t k : q.members)
+                                front = std::max(front, (glass[k][0] - a[0]) * a[3] + (glass[k][1] - a[1]) * a[4] + (glass[k][2] - a[2]) * a[5]);
+                            for (size_t c = 0; c < 3; ++c) a[c] += a[c + 3] * (front + 700.0f);
+                            probe_at.push_back(a);
+                        }
+                        if (probe_at.size() > size_t(scr::SceneSink::kGlassProbes)) probe_at.resize(size_t(scr::SceneSink::kGlassProbes));
+                        const uint64_t t0 = SDL_GetTicksNS();
+                        hw_sink->begin_probes(int(probe_at.size()));
+                        hw_sink->begin_probes(0);
+                        for (size_t g = 0; g < probe_at.size(); ++g) {
+                            const auto& q = probe_at[g];
+                            if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) break;
+                            hw_sink->store_probe(int(g), q);
+                        }
+                        hw_sink->end_probes();
+                        SDL_Log("glass: %zu triangles, %zu probes (reach %.0f), drawn in %.0f ms", glass.size(), probe_at.size(), double(reach),
+                                double(SDL_GetTicksNS() - t0) / 1e6);
+                    }
                     const bool at_once = opt.cube_at_once && cube_renderer.draw_cube(*track, cx, cy, cz, 30000.0f * float(opt.reflections), cube_fb);
                     cube_renderer.set_sink(nullptr);
                     if (!at_once)
