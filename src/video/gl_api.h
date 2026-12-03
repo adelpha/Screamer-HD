@@ -17,6 +17,8 @@ namespace scr::gl {
     X(PFNGLBUFFERDATAPROC, BufferData)                                         \
     X(PFNGLBUFFERSUBDATAPROC, BufferSubData)                                   \
     X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, CheckFramebufferStatus)                 \
+    X(PFNGLCLEARBUFFERFVPROC, ClearBufferfv)                                   \
+    X(PFNGLDRAWBUFFERSPROC, DrawBuffers)                                       \
     X(PFNGLCOMPILESHADERPROC, CompileShader)                                   \
     X(PFNGLCREATEPROGRAMPROC, CreateProgram)                                   \
     X(PFNGLCREATESHADERPROC, CreateShader)                                     \
@@ -66,6 +68,8 @@ namespace scr::gl {
     X(PFNGLMULTIDRAWARRAYSPROC, MultiDrawArrays)                               \
     X(PFNGLTEXBUFFERPROC, TexBuffer)                                           \
     X(PFNGLGENQUERIESPROC, GenQueries)                                         \
+    X(PFNGLBEGINQUERYPROC, BeginQuery)                                         \
+    X(PFNGLENDQUERYPROC, EndQuery)                                             \
     X(PFNGLDELETEQUERIESPROC, DeleteQueries)                                       X(PFNGLQUERYCOUNTERPROC, QueryCounter)                                         X(PFNGLGETQUERYOBJECTIVPROC, GetQueryObjectiv)                                 X(PFNGLGETQUERYOBJECTUI64VPROC, GetQueryObjectui64v)                           X(PFNGLGETINTEGER64VPROC, GetInteger64v)
 
 #define SCR_GL_DECLARE(type, name) extern type name;

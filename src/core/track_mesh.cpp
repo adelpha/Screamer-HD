@@ -63,6 +63,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
         const Model& m = instead >= 0 ? t.depth_objects[size_t(instead)] : t.objects[size_t(p.object)];
         mesh.ranges[pl].first = uint32_t(mesh.tri_count());
         const bool seal_edges = p.slot == 0 || (m.has_strips && !o.seal_all);
+        const bool road = p.slot == 0 || m.has_strips;  // (as Track's road: wherever it is listed)
         float bias = 0, flat_y = 1e30f;
         if (!o.pure_depth) {
             if (m.draw_class >= 1 && m.draw_class <= 4) bias = -kClassBias[m.draw_class];
@@ -132,6 +133,8 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                     if (strip) bits |= TrackMesh::kStrip;
                     if (f.folded && o.folded) bits |= TrackMesh::kFolded;
                     if (o.pure_depth) bits |= TrackMesh::kPureDepth;
+                    if (road && std::fabs(nw[1]) > 0.7f) bits |= TrackMesh::kRoad;
+                    if (p.reflection != 0) bits |= TrackMesh::kSheltered;
                     // (a fourth corner: the one this triangle leaves out)
                     const auto& d = n == 4 ? pos[f.vtx[k == 1 ? 3 : 1]] : a;
                     mesh.tris.insert(mesh.tris.end(),

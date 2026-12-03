@@ -127,6 +127,7 @@ uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
 uniform int u_probe_n;
 uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera), the way they look; two texels each
+uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -166,6 +167,7 @@ void main() {
     vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
     vec4 t4 = texelFetch(u_tris, t + 4), t5 = texelFetch(u_tris, t + 5), t6 = texelFetch(u_tris, t + 6), t7 = texelFetch(u_tris, t + 7);
     int bits = int(t3.w), part = int(t4.w) * 4;
+    if (u_mask != 0 && (bits & 8192) == 0) { hide(); return; }  // (the motion blur's mask: the road alone)
     vec3 origin = texelFetch(u_parts, part).xyz - u_cam;
     v_nz = vec3(0.0);
     v_iz = 1.0;
@@ -294,9 +296,10 @@ void main() {
         v_plain = 1;
     }
     if (seal_behind) flags |= 2;
+    if ((bits & 8192) != 0 && (bits & 16384) == 0) flags |= (bits & 1024) != 0 ? 256 | 512 : 256;  // the road (a painted line) under the sky
     v_fill = ivec4(max(group, 0), layer, mode, flags);
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
-    v_nz = u_view * -t4.xyz * ((flags & 128) == 0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);  // (the way out, for the glass)
+    v_nz = u_view * -t4.xyz * ((flags & (128 | 256)) == 0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);  // (the way out, for the glass and the road's sheen)
     v_layer = group >= 0 ? m1.xy : vec2(1.0);
 }
 )";
@@ -570,6 +573,17 @@ int sky_index(vec2 frag) {
 uniform int u_sky_dir;
 uniform mat3 u_sky_face[6];  // each face's camera -> world
 uniform vec4 u_sky_proj;     // cx, cy, fx, fy
+uniform mat3 u_sky_cam;      // (the picture) its camera -> world
+uniform vec4 u_sun_disc;     // (ours) towards the sun, how bright its disc (0: none)
+// the sun in the sky: a small bright disc, a glow round it and a wide faint halo
+vec3 sun_disc(vec3 d) {
+    if (u_sun_disc.w <= 0.0) return vec3(0.0);
+    float c = dot(normalize(d), u_sun_disc.xyz);
+    if (c < 0.0) return vec3(0.0);
+    float disc = smoothstep(0.99986, 0.99992, c);  // (about 0.9 degrees across)
+    vec3 glow = vec3(1.0, 0.9, 0.7) * (pow(c, 2000.0) * 0.6 + pow(c, 200.0) * 0.25 + pow(c, 24.0) * 0.12);
+    return (vec3(1.0, 0.98, 0.92) * disc * 1.5 + glow) * u_sun_disc.w;
+}
 vec3 sky_of(vec3 d) {
     vec2 size = vec2(textureSize(u_pano_rgb, 0));
     float up = atan(d.y, length(d.xz));
@@ -586,11 +600,17 @@ vec3 sky_of(vec3 d) {
 }
 // the sky's colour at a pixel (a replacement panorama: filtered)
 vec3 sky_color(vec2 frag) {
-    if (u_sky_dir != 0 && u_has_pano != 0) return sky_of(u_sky_face[v_face] * vec3((u_sky_proj.x - frag.x) / u_sky_proj.z, (u_sky_proj.y - frag.y) / u_sky_proj.w, -1.0));
+    vec3 ray = vec3((u_sky_proj.x - frag.x) / u_sky_proj.z, (u_sky_proj.y - frag.y) / u_sky_proj.w, -1.0);
+    if (u_sky_dir != 0) {
+        vec3 d = u_sky_face[v_face] * ray;
+        if (u_has_pano != 0) return min(sky_of(d) + sun_disc(d), vec3(1.0));
+        return min(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb + sun_disc(d), vec3(1.0));
+    }
+    vec3 sun = sun_disc(u_sky_cam * ray);
     vec2 p;
     if (u_has_pano != 0 && u_has_rgb != 0 && sky_pos(frag, p))
-        return texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb;
-    return texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb;
+        return min(texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb + sun, vec3(1.0));
+    return min(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb + sun, vec3(1.0));
 }
 )";
 
@@ -625,6 +645,7 @@ uniform mat3 u_cam_to_world;
 uniform mat3 u_face[6];          // world -> each face's camera
 uniform vec3 u_sun;              // towards the sun, world space
 uniform float u_spec;            // the highlights' strength (0: none)
+uniform float u_sheen;           // (the track mesh) the sun's sheen on the road (0: none)
 uniform vec3 u_darken_mul, u_darken_add;
 uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10;
 uniform vec4 u_fade;          // on, 1/z where it starts, start depth, range
@@ -634,6 +655,7 @@ uniform float u_grad_scale;   // texel gradients times this pick the mipmap leve
 uniform int u_linear;         // the textures are filtered (bilinear, trilinear)
 uniform int u_fog;            // the fade as fog towards the sky (else the dither)
 uniform int u_a2c;            // multisampled: transparent texels by alpha to coverage
+uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
 layout(location = 0, index = 0) out vec4 o_add;
 layout(location = 0, index = 1) out vec4 o_mul;
 
@@ -737,6 +759,28 @@ float sun_light(vec3 p, vec3 n, float d) {
     return lit;
 }
 #endif
+
+// (ours) The sun's sheen on the road: a broad highlight of a rough surface (GGX, Schlick's
+// Fresnel, Kelemen's visibility), strongest seen towards the sun at a low angle; the painted
+// lines a little smoother and shinier. Where a moving object's shadow falls, less of it.
+vec3 road_sheen(vec3 col, float iz, bool line) {
+    float d = 1.0 / iz;
+    vec3 p = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
+    vec3 eye = u_cam_to_world * vec3(0.0, 0.0, 128.0);
+    vec3 v = normalize(eye - p);
+    // (the faces' own ways up leant well towards straight up: the pieces of road do not show as bands)
+    vec3 n = u_cam_to_world * v_nz;
+    if (dot(n, n) < 1e-12) return col;
+    n = normalize(n);
+    if (n.y < 0.0) n = -n;
+    n = normalize(n + vec3(0.0, 3.0, 0.0));
+    if (u_sun.y <= 0.0) return col;
+    // a broad lobe about the sun's mirror image, a gentle rise at a low angle
+    vec3 r = reflect(-v, n);
+    float glow = pow(smoothstep(0.6, 1.0, dot(r, u_sun)), 2.0);  // (nothing beyond about 50 degrees)
+    float grazing = 0.35 + 0.65 * pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    return col + vec3(1.0, 0.96, 0.88) * glow * grazing * (line ? 0.5 : 0.45) * u_sheen * smoothstep(0.5, 1.0, g_lit);
+}
 
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
 // cube) and the sun's highlight, by the angle it is seen at (Fresnel).
@@ -883,6 +927,12 @@ void main() {
     // must still hide the car)
     if (v_ground > tz) tz = 1.0 / max(mix(1.0 / v_ground, 1.0 / tz, 0.02), max(1.0 / tz - 200.0, 1.0));
     gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
+    if (u_mask != 0) {  // (drawn again: where it is what shows, half a step of depth to spare)
+        gl_FragDepth += 0.5 / 131072.0;
+        o_add = vec4(iz, 1.0, 0.0, 0.0);
+        o_mul = vec4(0.0);
+        return;
+    }
 
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
 #ifdef SHADOWS
@@ -906,7 +956,9 @@ void main() {
     if (u_dist != 0) far_alpha = dist_alpha(length(vec3((u_proj.x - gl_FragCoord.x) / iz / u_proj.z, (u_proj.y - gl_FragCoord.y) / iz / u_proj.w, 128.0 - 1.0 / iz)));
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        o_add = vec4(mix(car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0), fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
+        vec3 flat_surface = car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0);
+        if (u_sheen > 0.0 && (flags & 256) != 0) flat_surface = road_sheen(flat_surface, iz, (flags & 512) != 0);
+        o_add = vec4(mix(flat_surface, fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
     }
     // wrapped to the material (or kept on it), in the layer it repeats across (filtered: kept
@@ -936,7 +988,102 @@ void main() {
 #ifdef GLASS
     if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10) surface = glass(surface, gloss, iz, -10 - v_shadow);
 #endif
+    if (u_sheen > 0.0 && (flags & 256) != 0) surface = road_sheen(surface, iz, (flags & 512) != 0);
     o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
+}
+)";
+
+// (ours) The motion blur: each pixel of the road (the mask: its 1 / z times how much of the pixel
+// it covers, and that) is drawn as the average of the road along the way it moved on the screen
+// since the last picture, so many taps a pixel, a little offset from one pixel to the next.
+constexpr const char* kBlurFs = R"(#version 330 core
+flat in int v_face;
+uniform sampler2D u_color, u_mask;
+uniform mat3 u_rot;         // the camera's space now -> then
+uniform vec3 u_shift;
+uniform vec4 u_proj, u_proj_prev;  // cx, cy, fx, fy
+uniform float u_scale, u_max;      // the movement's share blurred; the longest in pixels
+uniform int u_taps;
+uniform vec2 u_size;
+out vec4 o_color;
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec4 c = texelFetch(u_color, px, 0);
+    vec2 m = texelFetch(u_mask, px, 0).rg;
+    o_color = c;
+    if (m.g < 0.01) return;
+    float d = m.g / max(m.r, 1e-12);
+    vec3 p = vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
+    vec3 q = u_rot * p + u_shift;
+    float dq = 128.0 - q.z;
+    if (dq < 16.0) return;
+    vec2 then = vec2(u_proj_prev.x - q.x * u_proj_prev.z / dq, u_proj_prev.y - q.y * u_proj_prev.w / dq);
+    vec2 v = (gl_FragCoord.xy - then) * u_scale;
+    float len = length(v);
+    if (len < 0.75) return;
+    if (len > u_max) v *= u_max / len;
+    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec3 sum = c.rgb;
+    float w = 1.0;
+    for (int i = 0; i < u_taps; ++i) {
+        vec2 s = gl_FragCoord.xy + v * ((float(i) + jitter) / float(u_taps) - 0.5);
+        if (texelFetch(u_mask, clamp(ivec2(s), ivec2(0), ivec2(u_size) - 1), 0).g > 0.5) {
+            sum += textureLod(u_color, s / u_size, 0.0).rgb;
+            w += 1.0;
+        }
+    }
+    o_color = vec4(mix(c.rgb, sum / w, clamp(m.g, 0.0, 1.0)), c.a);
+}
+)";
+
+// (ours) The sun's flare: where its disc shows (an occlusion query of a square of it at the sky's
+// depth), and over the picture a glow round it, a streak across and ghosts along the line from it
+// through the middle of the screen, as a camera's lens would make them.
+constexpr const char* kSunTestVs = R"(#version 330 core
+uniform vec4 u_rect;  // x0, y0, x1, y1 (-1..1)
+void main() {
+    gl_Position = vec4((gl_VertexID & 1) != 0 ? u_rect.z : u_rect.x, (gl_VertexID & 2) != 0 ? u_rect.w : u_rect.y, 0.0, 1.0);
+}
+)";
+constexpr const char* kSunTestFs = R"(#version 330 core
+out vec4 o_color;
+void main() {
+    gl_FragDepth = 0.0;  // (the sky's: only where nothing was drawn)
+    o_color = vec4(0.0);
+}
+)";
+constexpr const char* kFlareFs = R"(#version 330 core
+flat in int v_face;
+uniform vec2 u_sun;     // its middle, in pixels
+uniform vec2 u_size;
+uniform float u_amount; // how much of it shows, times the strength
+out vec4 o_color;
+vec3 ghost(vec2 p, vec2 at, float r, vec3 tint) {
+    float d = length(p - at) / r;
+    return tint * (smoothstep(1.0, 0.75, d) * (0.4 + 0.6 * d * d) + smoothstep(1.25, 1.0, d) * smoothstep(0.9, 1.0, d) * 0.6);
+}
+void main() {
+    vec2 p = gl_FragCoord.xy;
+    float s = u_size.y;
+    vec2 axis = u_size * 0.5 - u_sun;
+    vec2 q = (p - u_sun) / s;
+    float r = length(q);
+    // the bloom: a bright middle, a glow and a wide veil
+    vec3 c = vec3(1.0, 0.93, 0.8) * (exp(-r * 60.0) * 0.9 + exp(-r * 14.0) * 0.35 + exp(-r * 3.5) * 0.12);
+    // rays round it and a streak across
+    float a = atan(q.y, q.x);
+    c += vec3(1.0, 0.95, 0.85) * pow(abs(cos(a * 6.0)), 40.0) * exp(-r * 12.0) * 0.25;
+    c += vec3(0.85, 0.9, 1.0) * exp(-abs(q.y) * 400.0) * exp(-abs(q.x) * 2.5) * 0.35;
+    // the ghosts, fainter the further the sun is from the middle
+    float far = clamp(length(axis) / (0.6 * length(u_size)), 0.0, 1.0);
+    vec3 g = ghost(p, u_sun + axis * 0.45, s * 0.018, vec3(0.35, 0.55, 0.3));
+    g += ghost(p, u_sun + axis * 0.7, s * 0.045, vec3(0.25, 0.35, 0.5));
+    g += ghost(p, u_sun + axis * 1.15, s * 0.03, vec3(0.5, 0.35, 0.2));
+    g += ghost(p, u_sun + axis * 1.45, s * 0.09, vec3(0.18, 0.28, 0.35));
+    g += ghost(p, u_sun + axis * 1.9, s * 0.055, vec3(0.4, 0.25, 0.35));
+    g += ghost(p, u_sun + axis * 2.3, s * 0.14, vec3(0.12, 0.2, 0.16));
+    c += g * 0.35 * (1.0 - 0.6 * far);
+    o_color = vec4(c * u_amount, 1.0);
 }
 )";
 
@@ -1022,7 +1169,7 @@ struct GlScene::Impl {
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
-        GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1;
+        GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
         void find(GLuint p) {
             u_size = gl::GetUniformLocation(p, "u_size");
             u_darken_mul = gl::GetUniformLocation(p, "u_darken_mul");
@@ -1053,6 +1200,7 @@ struct GlScene::Impl {
             u_face = gl::GetUniformLocation(p, "u_face");
             u_sun = gl::GetUniformLocation(p, "u_sun");
             u_spec = gl::GetUniformLocation(p, "u_spec");
+            u_sheen = gl::GetUniformLocation(p, "u_sheen");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_cube"), kCubeUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano"), 3);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_palette"), 0);
@@ -1068,8 +1216,9 @@ struct GlScene::Impl {
     GLuint track_prog = 0;
     SceneLoc track_loc;
     struct MeshLoc {
-        GLint view = -1, cam = -1, lens = -1, slack = -1, anim = -1;
+        GLint view = -1, cam = -1, lens = -1, slack = -1, anim = -1, mask = -1;
         void find(GLuint p) {
+            mask = gl::GetUniformLocation(p, "u_mask");
             view = gl::GetUniformLocation(p, "u_view6");
             cam = gl::GetUniformLocation(p, "u_cam");
             lens = gl::GetUniformLocation(p, "u_lens");
@@ -1387,7 +1536,7 @@ struct GlScene::Impl {
     float sun_strength = 1.0f;
     // the sky's uniforms in each program (sky pass, scene)
     struct SkyLoc {
-        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1;
+        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1;
         void find(GLuint p) {
             has_pano = gl::GetUniformLocation(p, "u_has_pano");
             sky = gl::GetUniformLocation(p, "u_sky");
@@ -1400,6 +1549,8 @@ struct GlScene::Impl {
             dir = gl::GetUniformLocation(p, "u_sky_dir");
             face = gl::GetUniformLocation(p, "u_sky_face");
             proj = gl::GetUniformLocation(p, "u_sky_proj");
+            cam = gl::GetUniformLocation(p, "u_sky_cam");
+            sun = gl::GetUniformLocation(p, "u_sun_disc");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
@@ -1547,8 +1698,219 @@ struct GlScene::Impl {
         if (ms_color) gl::DeleteRenderbuffers(1, &ms_color);
         if (ms_depth) gl::DeleteRenderbuffers(1, &ms_depth);
         fbo = color = depth = ms_fbo = ms_color = ms_depth = 0;
+        free_blur();
         w = h = samples = 0;
         drawn = false;
+    }
+
+    // The motion blur (ours): the road's 1 / z and how much of a pixel it covers (the mask, drawn
+    // with the picture's samples, then resolved), and a copy of the picture to blur from.
+    float blur_strength = 0;
+    float sheen = 0;  // the road's sheen (set_road_sheen)
+    float sun_disc = 0;  // the sun in the sky (set_sun_disc)
+    // its flare: the last picture's query of how much of it shows
+    GLuint flare_prog = 0, sun_test_prog = 0, flare_query = 0;
+    GLint flare_loc[3]{}, sun_test_rect = -1;
+    bool flare_pending = false, flare_tried = false;
+    double flare_area = 0;  // (the query's square: pixels times samples)
+    float flare_shows = 0;
+    // where the sun's middle is in the picture, and how big its disc is there (false: behind)
+    bool sun_on_screen(const SceneFrame& f, float& x, float& y, float& radius) const {
+        const Camera& cam = *f.cam;
+        const Mat3 v = view_matrix(cam);
+        float s[3];
+        for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * sun[0] + v.m[r][1] * sun[1] + v.m[r][2] * sun[2];
+        if (s[2] > -0.05f) return false;
+        const float scale = float(f.height) / 200.0f;
+        const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
+        x = float(f.width) * 0.5f - fx * s[0] / -s[2];
+        y = cam.center_y * scale - fy * s[1] / -s[2];
+        radius = std::max(2.0f, fy * 0.0105f);  // (the disc's 0.6 degrees)
+        return true;
+    }
+    // (in the picture's framebuffer, after everything else and before the samples are averaged)
+    void test_sun(const SceneFrame& f, int ns) {
+        if (flare_pending) {
+            GLint passed = 0;
+            gl::GetQueryObjectiv(flare_query, GL_QUERY_RESULT, &passed);
+            flare_shows = flare_area > 0 ? std::clamp(float(double(passed) / flare_area), 0.0f, 1.0f) : 0.0f;
+            flare_pending = false;
+        } else {
+            flare_shows = 0;
+        }
+        if (!flare_tried) {
+            flare_tried = true;
+            sun_test_prog = gl::make_program("sun test", kSunTestVs, kSunTestFs);
+            flare_prog = gl::make_program("flare", vertex_source(kSkyVs, false).c_str(), kFlareFs);
+            if (sun_test_prog) sun_test_rect = gl::GetUniformLocation(sun_test_prog, "u_rect");
+            if (flare_prog) {
+                const char* names[] = {"u_sun", "u_size", "u_amount"};
+                for (int i = 0; i < 3; ++i) flare_loc[i] = gl::GetUniformLocation(flare_prog, names[i]);
+            }
+            if (sun_test_prog && flare_prog) gl::GenQueries(1, &flare_query);
+        }
+        float x, y, radius;
+        if (!flare_query || !sun_on_screen(f, x, y, radius)) return;
+        // a square of whole pixels about the disc; only what is on the screen can show
+        const float x0 = std::floor(x - radius), y0 = std::floor(y - radius), x1 = std::floor(x + radius) + 1, y1 = std::floor(y + radius) + 1;
+        flare_area = double(x1 - x0) * double(y1 - y0) * double(std::max(ns, 1));
+        const float cx0 = std::max(x0, 0.0f), cy0 = std::max(y0, 0.0f), cx1 = std::min(x1, float(f.width)), cy1 = std::min(y1, float(f.height));
+        if (cx0 >= cx1 || cy0 >= cy1) return;
+        gl::UseProgram(sun_test_prog);
+        gl::Uniform4f(sun_test_rect, cx0 / float(f.width) * 2 - 1, cy0 / float(f.height) * 2 - 1, cx1 / float(f.width) * 2 - 1, cy1 / float(f.height) * 2 - 1);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        gl::BindVertexArray(sky_vao);
+        gl::BeginQuery(GL_SAMPLES_PASSED, flare_query);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        gl::EndQuery(GL_SAMPLES_PASSED);
+        flare_pending = true;
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_TRUE);
+    }
+    // over the picture (its colour texture's framebuffer)
+    void draw_flare(const SceneFrame& f) {
+        float x, y, radius;
+        const float amount = flare_shows * sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
+        if (!flare_prog || amount <= 0.002f || !sun_on_screen(f, x, y, radius)) return;
+        const gl::GpuZone z("sun flare");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, f.width, f.height);
+        gl::UseProgram(flare_prog);
+        gl::Uniform2f(flare_loc[0], x, y);
+        gl::Uniform2f(flare_loc[1], float(f.width), float(f.height));
+        gl::Uniform1f(flare_loc[2], amount);
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        gl::BindVertexArray(sky_vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        gl::BindVertexArray(0);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+    double blur_time = 0;
+    GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
+    GLint blur_loc[8]{};
+    bool blur_ok = false, blur_have_prev = false;
+    Camera blur_prev{};
+    double blur_prev_time = 0;
+    float blur_prev_proj[4]{};
+    void free_blur() {
+        if (blur_mask_fbo) gl::DeleteFramebuffers(1, &blur_mask_fbo);
+        if (blur_copy_fbo) gl::DeleteFramebuffers(1, &blur_copy_fbo);
+        if (blur_mask) glDeleteTextures(1, &blur_mask);
+        if (blur_copy) glDeleteTextures(1, &blur_copy);
+        if (blur_ms_mask) gl::DeleteRenderbuffers(1, &blur_ms_mask);
+        blur_mask = blur_ms_mask = blur_mask_fbo = blur_copy = blur_copy_fbo = 0;
+        blur_ok = blur_have_prev = false;
+    }
+    bool ensure_blur() {
+        if (blur_ok) return true;
+        if (!fbo) return false;
+        blur_mask = make_texture_2d(GL_RG32F, w, h, GL_RG, GL_FLOAT, nullptr);
+        blur_copy = make_texture_2d(GL_RGBA8, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindTexture(GL_TEXTURE_2D, blur_copy);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl::GenFramebuffers(1, &blur_mask_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, blur_mask_fbo);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_mask, 0);
+        bool ok = gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gl::GenFramebuffers(1, &blur_copy_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, blur_copy_fbo);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_copy, 0);
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        // (the mask beside the picture: drawn into with glDrawBuffers)
+        if (samples) {
+            gl::GenRenderbuffers(1, &blur_ms_mask);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, blur_ms_mask);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RG32F, w, h);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
+            gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_RENDERBUFFER, blur_ms_mask);
+        } else {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, blur_mask, 0);
+        }
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (ok && !blur_prog) {
+            blur_prog = gl::make_program("motion blur", vertex_source(kSkyVs, false).c_str(), kBlurFs);
+            if (blur_prog) {
+                gl::UseProgram(blur_prog);
+                gl::Uniform1i(gl::GetUniformLocation(blur_prog, "u_color"), 0);
+                gl::Uniform1i(gl::GetUniformLocation(blur_prog, "u_mask"), 1);
+                const char* names[] = {"u_rot", "u_shift", "u_proj", "u_proj_prev", "u_scale", "u_max", "u_taps", "u_size"};
+                for (int i = 0; i < 8; ++i) blur_loc[i] = gl::GetUniformLocation(blur_prog, names[i]);
+            }
+        }
+        if (!ok || !blur_prog) {
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no motion blur");
+            free_blur();
+            blur_strength = 0;
+            return false;
+        }
+        blur_ok = true;
+        return true;
+    }
+
+    // The picture blurred along the road's movement on the screen since the last picture (where
+    // the camera was then), as far as it moves in a 60th of a second times the strength.
+    void draw_blur(const SceneFrame& f) {
+        const Camera& cam = *f.cam;
+        const float scale = float(f.height) / 200.0f;
+        const float proj[4] = {float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale};
+        const double dt = blur_time - blur_prev_time;
+        const float dx = cam.x - blur_prev.x, dy = cam.y - blur_prev.y, dz = cam.z - blur_prev.z;
+        // (not across a cut: the first picture, a jump, a long wait)
+        const bool go = blur_have_prev && dt > 1e-4 && dt < 0.25 && dx * dx + dy * dy + dz * dz < 6000.0f * 6000.0f;
+        if (go) {
+            const gl::GpuZone z("motion blur");
+            gl::BindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, blur_copy_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glViewport(0, 0, f.width, f.height);
+            gl::UseProgram(blur_prog);
+            // the camera's space now -> then: then's view times now's turned back, and where it was
+            const Mat3 now = view_matrix(cam), then = view_matrix(blur_prev);
+            float rot[9], shift[3];
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    float s = 0;
+                    for (int k = 0; k < 3; ++k) s += then.m[r][k] * now.m[c][k];
+                    rot[r * 3 + c] = s;
+                }
+                shift[r] = then.m[r][0] * dx + then.m[r][1] * dy + then.m[r][2] * dz;
+            }
+            gl::UniformMatrix3fv(blur_loc[0], 1, GL_TRUE, rot);
+            gl::Uniform3f(blur_loc[1], shift[0], shift[1], shift[2]);
+            gl::Uniform4f(blur_loc[2], proj[0], proj[1], proj[2], proj[3]);
+            gl::Uniform4f(blur_loc[3], blur_prev_proj[0], blur_prev_proj[1], blur_prev_proj[2], blur_prev_proj[3]);
+            gl::Uniform1f(blur_loc[4], float(blur_strength / 60.0 / dt));
+            gl::Uniform1f(blur_loc[5], 0.08f * float(f.height));
+            gl::Uniform1i(blur_loc[6], 16);
+            gl::Uniform2f(blur_loc[7], float(f.width), float(f.height));
+            gl::ActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, blur_mask);
+            gl::ActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, blur_copy);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            gl::BindVertexArray(sky_vao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            gl::BindVertexArray(0);
+        }
+        blur_prev = cam;
+        std::memcpy(blur_prev_proj, proj, sizeof proj);
+        blur_prev_time = blur_time;
+        blur_have_prev = true;
     }
 
     // The reflections' cube (ours): six faces of the scene around the player's car, drawn a
@@ -2323,6 +2685,17 @@ struct GlScene::Impl {
         const GLint s_sky = s_.sky, s_has_pano = s_.has_pano, s_fill = s_.fill, s_wide = s_.wide, s_a = s_.a, s_b = s_.b, s_rot = s_.rot;
         gl::Uniform1i(s_sky, f.sky);
         gl::Uniform1i(s_.dir, count == 6 ? 1 : 0);
+        {
+            // (the sun: a fainter disc in the reflections; none in a menu's scene)
+            const float strength = f.backdrop ? 0.0f : sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
+            gl::Uniform4f(s_.sun, sun[0], sun[1], sun[2], strength);
+            if (count == 1) {
+                const Mat3 v = view_matrix(cams[0]);
+                gl::UniformMatrix3fv(s_.cam, 1, GL_FALSE, &v.m[0][0]);
+                const float scale = float(f.height) / 200.0f;
+                gl::Uniform4f(s_.proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+            }
+        }
         if (count == 6) {
             float faces[6 * 9];
             for (int i = 0; i < 6; ++i) {
@@ -2659,6 +3032,17 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 }
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
+
+void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
+
+void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
+
+void GlScene::set_motion_blur(float strength, double time) {
+    Impl& d = *d_;
+    if (strength <= 0 && d.blur_strength > 0) d.free_blur();
+    d.blur_strength = std::max(0.0f, strength);
+    d.blur_time = time;
+}
 
 void GlScene::begin_probes(int n) {
     Impl& d = *d_;
@@ -3051,7 +3435,10 @@ void GlScene::draw_scene(const SceneFrame& f) {
             const bool refl = !cube && d.quality.reflections > 0 && d.cube_tex && d.cube_drawn[5];
             d.shadow_uniforms(l, f, !cube);
             d.glass_uniforms(l, f, cube, !cube && refl);
-            if (cube || (!refl && d.shadow_count)) {
+            const bool sheen = !cube && d.sheen > 0;
+            gl::Uniform1f(l.u_sheen, sheen ? d.sheen * std::clamp(d.sun_strength, 0.0f, 1.0f) : 0.0f);
+            if (sheen && !refl) gl::Uniform3f(l.u_sun, d.sun[0], d.sun[1], d.sun[2]);
+            if (cube || (!refl && (d.shadow_count || sheen))) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
                 gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
@@ -3405,6 +3792,41 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
+    const bool blur = !cube && mesh && d.blur_strength > 0 && d.ensure_blur();
+    if (blur) {
+        // the road where it is what shows, again, into the mask beside the picture
+        const gl::GpuZone z("motion blur mask");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        const GLenum mask_buffer = GL_COLOR_ATTACHMENT1;
+        gl::DrawBuffers(1, &mask_buffer);
+        const float zero[4] = {0, 0, 0, 0};
+        gl::ClearBufferfv(GL_COLOR, 0, zero);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        gl::UseProgram(d.track_prog);
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::Uniform1i(d.track_mesh_loc.mask, 1);
+        gl::BindVertexArray(d.sky_vao);
+        gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
+        gl::Uniform1i(d.track_mesh_loc.mask, 0);
+        const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
+        gl::DrawBuffers(1, &picture_buffer);
+    }
+    const bool flare = !cube && !f.backdrop && d.sun_disc > 0;
+    if (flare) {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        d.test_sun(f, samples);
+    } else {
+        d.flare_pending = false;
+    }
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
@@ -3416,7 +3838,16 @@ void GlScene::draw_scene(const SceneFrame& f) {
         gl::BindFramebuffer(GL_READ_FRAMEBUFFER, d.ms_fbo);
         gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.fbo);
         gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (blur) {
+            glReadBuffer(GL_COLOR_ATTACHMENT1);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.blur_mask_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
     }
+    if (blur) d.draw_blur(f);
+    if (flare) d.draw_flare(f);
+    else d.blur_have_prev = false;
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
         if (d.cube_face == 5) {
