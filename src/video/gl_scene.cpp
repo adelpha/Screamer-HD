@@ -893,8 +893,8 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards) 
         float r = u_lamp_p[i].w, dd = dot(d, d);
         if (dd >= r * r) continue;
         float x = dd / (r * r);
-        float fall = (1.0 - x) * (1.0 - x) / (1.0 + 12.0 * x);
-        float nl = 0.2 + 0.8 * max(dot(n, d) * inversesqrt(max(dd, 1.0)), 0.0);
+        float fall = (1.0 - x) * (1.0 - x) / (1.0 + 5.0 * x);
+        float nl = 0.35 + 0.65 * max(dot(n, d) * inversesqrt(max(dd, 1.0)), 0.0);
         l += u_lamp_c[i].rgb * fall * nl * (1.0 - 0.75 * open);  // (in the open the day outshines them)
     }
     vec3 k = max(l - 0.9, 0.0);
@@ -1569,7 +1569,7 @@ struct GlScene::Impl {
                 }
             if (r.w <= 0 || n == 0) continue;
             for (int c = 0; c < 3; ++c) {
-                r.p[c] = r.p[c] / r.w - v[16 + c] * 8.0;  // (a little off the face, towards its outside)
+                r.p[c] = r.p[c] / r.w - v[16 + c] * 60.0;  // (a little off the face, towards its outside: the face round it lit too)
                 r.e[c] *= area / n;
             }
             r.w = 0.3 * r.e[0] + 0.59 * r.e[1] + 0.11 * r.e[2];
@@ -1600,12 +1600,12 @@ struct GlScene::Impl {
         }
         for (const Raw& q : merged) {
             Lamp l{};
-            const double k = std::clamp(std::sqrt(q.w) / 400.0, 0.15, 0.8) / q.w;  // (its colour, how bright)
+            const double k = std::clamp(std::sqrt(q.w) / 160.0, 0.6, 2.4) / q.w;  // (its colour, how bright)
             for (int c = 0; c < 3; ++c) {
                 l.p[c] = q.p[c];
                 l.c[c] = float(q.e[c] * k);
             }
-            l.r = float(std::clamp(std::sqrt(q.w) * 6.0, 700.0, 2200.0));
+            l.r = float(std::clamp(std::sqrt(q.w) * 10.0, 1400.0, 4000.0));
             lamps.push_back(l);
         }
         if (!lamps.empty()) {
