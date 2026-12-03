@@ -111,7 +111,7 @@ struct VideoSettings {
     bool specular = true;        // the sun's highlights on them
     bool pure_depth = false;     // depth alone decides what covers what on the tracks
     bool shadows = true;         // soft shadows from the sun (hardware renderer); off: the original's
-    bool lighting = false;       // lit by the sun, the sky and lamps, with the track's own shadows (hardware renderer)
+    int lighting = 0;            // lit by the sun, the sky and lamps, with the track's own shadows (hardware renderer); 2: only the lamps' light, on grey
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's

@@ -81,6 +81,7 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float lighting = 0.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
+    bool lamps_only = false;        // --lighting lamps: only the lamps' light, on grey (to look at)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
@@ -250,8 +251,9 @@ void print_usage() {
         "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
         "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
-        "  --lighting on|off|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
-        "                       textures have _emit maps; for textures without painted shadows (default off)\n"
+        "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
+        "                       textures have _emit maps; for textures without painted shadows (default off);\n"
+        "                       lamps: only the lamps' light, on grey (to see what they light)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
         "  --scaling sharp|pixel|smooth  a picture smaller than the window: whole multiples then\n"
@@ -430,7 +432,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--glass") o.glass = std::string(next("--glass")) != "off";
         else if (a == "--lighting") {
             const std::string v = next("--lighting");
-            o.lighting = v == "off" ? 0.0f : v == "on" ? 1.0f : std::clamp(float(std::atof(v.c_str())), 0.0f, 1.0f);
+            o.lamps_only = v == "lamps";
+            o.lighting = v == "off" ? 0.0f : v == "on" || v == "lamps" ? 1.0f : std::clamp(float(std::atof(v.c_str())), 0.0f, 1.0f);
         } else if (a == "--sun") {
             const std::string v = next("--sun");
             o.sun_disc = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -613,7 +616,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.reflections = o.reflections;
     v.specular = o.quality.specular;
     v.shadows = o.quality.shadows;
-    v.lighting = o.lighting > 0.0f;
+    v.lighting = o.lighting <= 0.0f ? 0 : o.lamps_only ? 2 : 1;
     v.pure_depth = o.pure_depth;
     return v;
 }
@@ -648,7 +651,10 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
     if (take("--specular")) o.quality.specular = v.specular;
     if (take("--shadows")) o.quality.shadows = v.shadows;
-    if (take("--lighting")) o.lighting = v.lighting ? 1.0f : 0.0f;
+    if (take("--lighting")) {
+        o.lighting = v.lighting > 0 ? 1.0f : 0.0f;
+        o.lamps_only = v.lighting == 2;
+    }
     if (take("--depth")) o.pure_depth = v.pure_depth;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
@@ -2654,7 +2660,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // (the picture's time: headless by the frame, so that it stays the same run to run)
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
-                    hw_sink->set_lighting(opt.lighting);
+                    hw_sink->set_lighting(opt.lighting, opt.lamps_only);
                     hw_sink->set_motion_blur(opt.motion_blur, interactive && !opt.tween_test ? double(SDL_GetTicksNS()) / 1e9 : double(frame) * 0.02);
                 }
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)

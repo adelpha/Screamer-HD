@@ -705,6 +705,7 @@ uniform int u_a2c;            // multisampled: transparent texels by alpha to co
 uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
 flat in float v_emit;         // (ours) the emission map's layer (-1: none)
 uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
+uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
 uniform vec3 u_light_sun;     // the sun's light: its colour times how strong
 uniform vec3 u_light_sky, u_light_ground;  // the light from the sky above and the ground below
 uniform int u_lamps;
@@ -886,7 +887,7 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards) 
     float open = sheltered ? 0.0 : sky_open(p, n);
     vec3 amb = mix(u_light_ground, u_light_sky, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(0.5, 1.0, open);
     // (what moves keeps some of the sky's light off what is under it too)
-    vec3 l = amb * mix(1.0, obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj;
+    vec3 l = (amb * mix(1.0, obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
     for (int i = 0; i < u_lamps; ++i) {
         vec3 d = u_lamp_p[i].xyz - p;
         float r = u_lamp_p[i].w, dd = dot(d, d);
@@ -1113,7 +1114,7 @@ void main() {
     if (u_dist != 0) far_alpha = dist_alpha(length(vec3((u_proj.x - gl_FragCoord.x) / iz / u_proj.z, (u_proj.y - gl_FragCoord.y) / iz / u_proj.w, 128.0 - 1.0 / iz)));
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        vec3 flat_surface = car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_light, rc, iz, -1.0);
+        vec3 flat_surface = car_surface(mix(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, -1.0);
         if (u_sheen > 0.0 && (flags & 256) != 0) flat_surface = road_sheen(flat_surface, iz, (flags & 512) != 0);
         o_add = vec4(mix(flat_surface, fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
@@ -1141,7 +1142,7 @@ void main() {
         }
     }
     float gloss = (flags & 128) != 0 ? sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r : -1.0;  // (its layer, where a flat polygon has its colour)
-    vec3 surface = car_surface(c.rgb * g_light, rc, iz, gloss);
+    vec3 surface = car_surface(mix(c.rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, gloss);
     if (u_lighting > 0.0 && v_emit >= 0.0) {
         // (its emission map: those texels glow in their own colour, whatever the light)
         vec3 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy).rgb;
@@ -1332,12 +1333,13 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
-        GLint u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_lamps = -1, u_lamp_p = -1, u_lamp_c = -1;
+        GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_lamps = -1, u_lamp_p = -1, u_lamp_c = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
             u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
             u_lighting = gl::GetUniformLocation(p, "u_lighting");
+            u_lamps_only = gl::GetUniformLocation(p, "u_lamps_only");
             u_light_sun = gl::GetUniformLocation(p, "u_light_sun");
             u_light_sky = gl::GetUniformLocation(p, "u_light_sky");
             u_light_ground = gl::GetUniformLocation(p, "u_light_ground");
@@ -1499,6 +1501,7 @@ struct GlScene::Impl {
     // (ours) The lighting (set_lighting): the sun's shadow cascades of the track, and the lamps the
     // emission maps make.
     float lighting = 0;
+    bool lamps_only = false;  // (to look at) only the lamps' light, on grey
     GLuint csm_prog = 0, csm_fbo = 0, csm_tex = 0;
     GLint csm_mat_loc = -1, csm_cam_loc = -1, csm_anim_loc = -1;
     bool csm_ready = false;
@@ -1616,6 +1619,7 @@ struct GlScene::Impl {
     void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm) {
         if (l.u_lighting < 0) return;
         gl::Uniform1f(l.u_lighting, lighting);
+        gl::Uniform1f(l.u_lamps_only, lighting > 0 && lamps_only ? 1.0f : 0.0f);
         if (lighting <= 0) return;
         const float strength = std::clamp(sun_strength, 0.0f, 1.0f);
         // (a weak sun: more of the light from all round)
@@ -3564,7 +3568,10 @@ void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, streng
 
 void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
 
-void GlScene::set_lighting(float strength) { d_->lighting = std::clamp(strength, 0.0f, 1.0f); }
+void GlScene::set_lighting(float strength, bool lamps_only) {
+    d_->lighting = std::clamp(strength, 0.0f, 1.0f);
+    d_->lamps_only = lamps_only;
+}
 
 void GlScene::set_motion_blur(float strength, double time) {
     Impl& d = *d_;

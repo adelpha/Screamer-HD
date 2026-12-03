@@ -236,7 +236,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     c.volume = {3, 0, 7, 10};
     c.music_midi = 1;
     c.set(0x14, 2);
-    c.video.lighting = true;
+    c.video.lighting = 2;
     REQUIRE(c.save(path.string()));
     CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (27 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting
     scr::ChoiceFile d;
@@ -244,7 +244,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     CHECK((d.volume == std::array<int32_t, 4>{3, 0, 7, 10}));
     CHECK(d.music_midi == 1);
     CHECK(d.get(0x14) == 2);
-    CHECK(d.video.lighting);
+    CHECK(d.video.lighting == 2);
     // only the four volumes (as the first version wrote them): CD music
     {
         std::FILE* f = std::fopen(path.string().c_str(), "r+b");

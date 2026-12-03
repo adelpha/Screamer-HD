@@ -41,7 +41,7 @@ public:
     void set_motion_blur(float strength, double time) override;
     void set_road_sheen(float strength) override;
     void set_sun_disc(float strength) override;
-    void set_lighting(float strength) override;
+    void set_lighting(float strength, bool lamps_only) override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;
     // FILTER, ANISO, AA and FADE (Quality), from the next scene on.
     void set_quality(const Quality& q);
