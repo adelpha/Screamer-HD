@@ -47,7 +47,7 @@ constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the v
 constexpr int kCsmUnit = 26;   // (ours) the sun's shadow cascades
 constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
 constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
-constexpr float kAboveReach = 3000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
+constexpr float kAboveReach = 16000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kMaxLamps = 96;  // (as in the shader)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
@@ -711,6 +711,7 @@ uniform vec3 u_light_sky, u_light_ground;  // the light from the sky above and t
 uniform int u_lamps;
 uniform vec4 u_lamp_p[96];    // the lamps (the emission maps' light): where (from the camera, world axes), how far they reach
 uniform vec4 u_lamp_c[96];    // their colours
+uniform vec3 u_lamp_n[96];    // which way they shine
 layout(location = 0, index = 0) out vec4 o_add;
 layout(location = 0, index = 1) out vec4 o_mul;
 
@@ -839,7 +840,7 @@ float sky_open(vec3 p, vec3 n) {
     float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     float sum = 0.0;
     for (int k = 0; k < 8; ++k) {
-        float r = sqrt((float(k) + 0.5) / 8.0) * 24.0;
+        float r = sqrt((float(k) + 0.5) / 8.0) * 8.0;
         float b = a + float(k) * 2.3999632;
         sum += texture(u_csm, vec4(t.xy + r * texel * vec2(cos(b), sin(b)), 4.0, t.z));
     }
@@ -893,9 +894,13 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards) 
         float r = u_lamp_p[i].w, dd = dot(d, d);
         if (dd >= r * r) continue;
         float x = dd / (r * r);
-        float fall = (1.0 - x) * (1.0 - x) / (1.0 + 5.0 * x);
-        float nl = 0.35 + 0.65 * max(dot(n, d) * inversesqrt(max(dd, 1.0)), 0.0);
-        l += u_lamp_c[i].rgb * fall * nl * (1.0 - 0.75 * open);  // (in the open the day outshines them)
+        // (falling off as one over the distance squared, to nothing at its reach; mostly out of
+        // its face's front, onto what faces it)
+        float fall = (1.0 - x) * (1.0 - x) / (1.0 + 24.0 * x);
+        vec3 dir = d * inversesqrt(max(dd, 1.0));
+        float nl = max(dot(n, dir), 0.0);
+        float out_of = 0.3 + 0.7 * max(-dot(u_lamp_n[i], dir), 0.0);
+        l += u_lamp_c[i].rgb * fall * nl * out_of * (1.0 - 0.75 * open);  // (in the open the day outshines them)
     }
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
@@ -1333,7 +1338,7 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
-        GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_lamps = -1, u_lamp_p = -1, u_lamp_c = -1;
+        GLint u_lamp_n = -1, u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_lamps = -1, u_lamp_p = -1, u_lamp_c = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
@@ -1346,6 +1351,7 @@ struct GlScene::Impl {
             u_lamps = gl::GetUniformLocation(p, "u_lamps");
             u_lamp_p = gl::GetUniformLocation(p, "u_lamp_p");
             u_lamp_c = gl::GetUniformLocation(p, "u_lamp_c");
+            u_lamp_n = gl::GetUniformLocation(p, "u_lamp_n");
             u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
             u_csm_end = gl::GetUniformLocation(p, "u_csm_end");
             u_csm_on = gl::GetUniformLocation(p, "u_csm_on");
@@ -1510,6 +1516,7 @@ struct GlScene::Impl {
     struct Lamp {
         double p[3];
         float c[3], r;
+        float n[3];  // which way it shines (its faces' outside)
     };
     std::vector<Lamp> lamps;
     bool lamps_stale = true;
@@ -1525,7 +1532,7 @@ struct GlScene::Impl {
         lamps.clear();
         if (!lib) return;
         struct Raw {
-            double p[3], e[3], w;
+            double p[3], e[3], w, n[3];
         };
         std::vector<Raw> raw;
         const size_t step = size_t(TrackMesh::kTriTexels) * 4;
@@ -1571,6 +1578,7 @@ struct GlScene::Impl {
             for (int c = 0; c < 3; ++c) {
                 r.p[c] = r.p[c] / r.w - v[16 + c] * 60.0;  // (a little off the face, towards its outside: the face round it lit too)
                 r.e[c] *= area / n;
+                r.n[c] = -v[16 + c];
             }
             r.w = 0.3 * r.e[0] + 0.59 * r.e[1] + 0.11 * r.e[2];
             raw.push_back(r);
@@ -1595,17 +1603,20 @@ struct GlScene::Impl {
             for (int c = 0; c < 3; ++c) {
                 into->p[c] = (into->p[c] * into->w + r.p[c] * r.w) / wsum;
                 into->e[c] += r.e[c];
+                into->n[c] += r.n[c] * r.w / into->w;
             }
             into->w = wsum;
         }
         for (const Raw& q : merged) {
             Lamp l{};
-            const double k = std::clamp(std::sqrt(q.w) / 160.0, 0.6, 2.4) / q.w;  // (its colour, how bright)
+            const double k = std::clamp(std::sqrt(q.w) / 70.0, 2.0, 7.0) / q.w;  // (its colour, how bright)
+            const double nl = std::sqrt(q.n[0] * q.n[0] + q.n[1] * q.n[1] + q.n[2] * q.n[2]);
             for (int c = 0; c < 3; ++c) {
                 l.p[c] = q.p[c];
                 l.c[c] = float(q.e[c] * k);
+                l.n[c] = nl > 1e-6 ? float(q.n[c] / nl) : 0.0f;
             }
-            l.r = float(std::clamp(std::sqrt(q.w) * 10.0, 1400.0, 4000.0));
+            l.r = float(std::clamp(std::sqrt(q.w) * 8.0, 1600.0, 3200.0));
             lamps.push_back(l);
         }
         // rows of lamps (tunnels): each as much dimmer as the others light where it is, so that
@@ -1618,7 +1629,7 @@ struct GlScene::Impl {
                     if (i == j) continue;
                     const double dx = lamps[i].p[0] - lamps[j].p[0], dy = lamps[i].p[1] - lamps[j].p[1], dz = lamps[i].p[2] - lamps[j].p[2];
                     const double x = (dx * dx + dy * dy + dz * dz) / (double(lamps[j].r) * lamps[j].r);
-                    if (x < 1.0) crowd[i] += lum(lamps[j]) * (1.0 - x) * (1.0 - x) / (1.0 + 5.0 * x);
+                    if (x < 1.0) crowd[i] += lum(lamps[j]) * (1.0 - x) * (1.0 - x) / (1.0 + 24.0 * x);
                 }
             for (size_t i = 0; i < lamps.size(); ++i) {
                 const double s = 1.0 / (1.0 + 0.5 * crowd[i] / std::max(lum(lamps[i]), 1e-6));
@@ -1660,7 +1671,7 @@ struct GlScene::Impl {
         }
         const size_t n = std::min<size_t>(nearby.size(), kMaxLamps);
         std::partial_sort(nearby.begin(), nearby.begin() + ptrdiff_t(n), nearby.end());
-        float p[kMaxLamps * 4]{}, c[kMaxLamps * 4]{};
+        float p[kMaxLamps * 4]{}, c[kMaxLamps * 4]{}, nv[kMaxLamps * 3]{};
         for (size_t k = 0; k < n; ++k) {
             const Lamp& q = lamps[nearby[k].second];
             p[k * 4 + 0] = float(q.p[0] - cam.x);
@@ -1668,11 +1679,13 @@ struct GlScene::Impl {
             p[k * 4 + 2] = float(q.p[2] - cam.z);
             p[k * 4 + 3] = q.r;
             for (int j = 0; j < 3; ++j) c[k * 4 + size_t(j)] = q.c[j];
+            for (int j = 0; j < 3; ++j) nv[k * 3 + size_t(j)] = q.n[j];
         }
         gl::Uniform1i(l.u_lamps, int(n));
         if (n) {
             gl::Uniform4fv(l.u_lamp_p, GLsizei(n), p);
             gl::Uniform4fv(l.u_lamp_c, GLsizei(n), c);
+            gl::Uniform3fv(l.u_lamp_n, GLsizei(n), nv);
         }
         if (l.u_csm_end < 0) return;
         const bool on = csm && csm_ready;
