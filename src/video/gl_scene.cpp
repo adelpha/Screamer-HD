@@ -1193,7 +1193,9 @@ void main() {
         ln = dot(ln, ln) > 1e-12 ? c2w * ln : dn;
         ln = dot(ln, ln) > 1e-12 ? normalize(ln) : vec3(0.0, 1.0, 0.0);
         if (dot(ln, c2w * vec3(0.0, 0.0, 128.0) - lp) < 0.0) ln = -ln;  // (the side towards the eye)
-        float sun = sun_shadow(lp, ln, ld - 128.0);
+        // (see-through cards, lit from either side: their shadows looked up off the side towards
+        // the sun, else a card turned away from it shadows itself in bands)
+        float sun = sun_shadow(lp, mode == 1 && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);
         vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, mode == 1, baked_at(lp, ln));
         g_light = mix(g_light, lit, u_lighting);
         g_lit *= mix(1.0, sun, u_lighting);  // (the highlights: none in a shadow)
