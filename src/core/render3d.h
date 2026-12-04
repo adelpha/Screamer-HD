@@ -264,6 +264,9 @@ public:
     // and lamps where the emission maps glow; the original's painted shadow faces go. 0 off.
     // lamps_only (to look at): only the lamps' light, on grey.
     virtual void set_lighting(float /* strength */, bool /* lamps_only */) {}
+    // (ours) The lighting's baked light (core/light_bake.h): kept in dir ("": not kept); wait: made
+    // at once, before the frame that needs it (else on a thread, the live lamps until it is done).
+    virtual void set_bake(const std::string& /* dir */, bool /* wait */) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };

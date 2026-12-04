@@ -42,6 +42,7 @@ add_library(screamer_core STATIC
   core/track.cpp
   core/track_edit.cpp
   core/track_mesh.cpp
+  core/light_bake.cpp
 )
 # The AVX2 build of the pixel filler: this file only, used when the CPU has AVX2.
 if(MSVC)

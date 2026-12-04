@@ -3,6 +3,7 @@
 #include "video/gl_prof.h"
 
 #include "core/image.h"
+#include "core/light_bake.h"
 #include "core/pcx.h"
 #include "core/profiler.h"
 #include "core/texture_pack.h"
@@ -18,6 +19,7 @@
 #include <thread>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 
 #include <memory>
 #include <set>
@@ -49,6 +51,7 @@ constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
 constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
 constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
+constexpr int kBakeUnit = 30;  // (ours) the baked light: the lightmap, the triangles' patches (two)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
 // (interpolated linearly across the screen, as the filler does), the weights of the triangle's
@@ -96,10 +99,12 @@ flat out vec3 v_izs;
 flat out int v_shadow;     // its own shadow (-1: none)
 flat out int v_plain;
 flat out int v_face;
+flat out int v_tri;
 flat out float v_emit;
 out vec2 v_uv;
 void main() {
     v_face = 0;
+    v_tri = -1;
     v_plain = 0;
     v_emit = -1.0;
     v_uv = vec2(0.0);
@@ -127,6 +132,7 @@ uniform samplerBuffer u_tris, u_parts, u_mats;
 uniform mat3 u_view6[6];   // world -> camera (per face of the cube, else the first)
 #define u_view u_view6[FACE]
 flat out int v_face;
+flat out int v_tri;        // (ours) its triangle: its lightmap patch
 uniform vec3 u_cam;
 uniform vec4 u_lens;       // cx, cy, fx, fy
 uniform float u_slack;     // pixels the road's edges are moved out
@@ -169,6 +175,7 @@ int list_of(vec3 e) {
 
 void main() {
     v_face = FACE;
+    v_tri = gl_VertexID / 3;
 #ifdef LAYERED
     gl_Layer = FACE;
 #endif
@@ -326,6 +333,7 @@ uniform isamplerBuffer u_list;
 uniform mat3 u_view6[6];
 #define u_view u_view6[FACE]
 flat out int v_face;
+flat out int v_tri;        // (ours) the track mesh's triangle (none: -1)
 uniform vec3 u_shift;      // the camera from the one the parts' origins are from
 uniform vec4 u_lens;
 uniform int u_anim;
@@ -372,6 +380,7 @@ vec2 env_uv(vec3 p, vec3 n, vec2 scroll, vec2 size) {
 
 void main() {
     v_face = FACE;
+    v_tri = -1;
 #ifdef LAYERED
     gl_Layer = FACE;
 #endif
@@ -948,17 +957,41 @@ vec3 lamps_at(vec3 p, vec3 n, bool cards) {
 #else
 vec3 lamps_at(vec3 p, vec3 n, bool cards) { return vec3(0.0); }
 #endif
+// (ours) The track's baked light (core/light_bake.h): each triangle of the track mesh its patch of
+// the lightmap, holding the lamps' light (with their shadows and a bounce) and the sky it sees.
+#ifdef BAKED
+uniform sampler2D u_bake;     // the lightmap: the lamps' light, the sky seen
+uniform sampler2D u_charts;   // 3 texels a triangle: its patch's corner (world) and x; first way and y; second way and size
+uniform int u_baked;
+flat in int v_tri;
+// (n: the side seen; the back of a face has none)
+vec4 baked_at(vec3 p, vec3 n) {
+    if (u_baked == 0 || v_tri < 0) return vec4(-1.0);
+    int i = v_tri * 3;
+    vec4 r2 = texelFetch(u_charts, ivec2((i + 2) & 1023, (i + 2) >> 10), 0);
+    if (r2.w <= 0.0) return vec4(-1.0);
+    vec4 r0 = texelFetch(u_charts, ivec2(i & 1023, i >> 10), 0), r1 = texelFetch(u_charts, ivec2((i + 1) & 1023, (i + 1) >> 10), 0);
+    if (dot(cross(r1.xyz, r2.xyz), n) <= 0.0) return vec4(-1.0);
+    vec3 d = p + u_cam_world - r0.xyz;
+    vec2 size = vec2(mod(r2.w, 4096.0), floor(r2.w / 4096.0));
+    vec2 uv = clamp(vec2(dot(d, r1.xyz), dot(d, r2.xyz)), vec2(0.5), size - 0.5) + vec2(r0.w, r1.w);
+    return texture(u_bake, uv / vec2(textureSize(u_bake, 0)));
+}
+#else
+vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
+#endif
 // The light on a surface: the sky's and the ground's from all round, the sun's where it is not in a
 // shadow (sun: how much of it gets here) and the lamps', with a gentle knee for the brightest.
 // cards: transparent texels (leaves, fences): lit from either side.
-vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards) {
+// (baked: the lamps' light and the sky seen from the lightmap; a < 0: none)
+vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, vec4 baked) {
     float ndl = dot(n, u_sun);
     if (cards) ndl = 0.3 + 0.7 * abs(ndl);
-    float open = sheltered ? 0.0 : sky_open(p, n);
+    float open = baked.a >= 0.0 ? baked.a : sheltered ? 0.0 : sky_open(p, n);
     vec3 amb = mix(u_light_ground, u_light_sky, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(0.5, 1.0, open);
     // (what moves keeps some of the sky's light off what is under it too)
     vec3 l = (amb * mix(1.0, obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
-    l += lamps_at(p, n, cards) * (1.0 - 0.75 * open);  // (in the open the day outshines them)
+    l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - 0.75 * open);  // (in the open the day outshines them)
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
 }
@@ -1161,7 +1194,7 @@ void main() {
         ln = dot(ln, ln) > 1e-12 ? normalize(ln) : vec3(0.0, 1.0, 0.0);
         if (dot(ln, c2w * vec3(0.0, 0.0, 128.0) - lp) < 0.0) ln = -ln;  // (the side towards the eye)
         float sun = sun_shadow(lp, ln, ld - 128.0);
-        vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, mode == 1);
+        vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, mode == 1, baked_at(lp, ln));
         g_light = mix(g_light, lit, u_lighting);
         g_lit *= mix(1.0, sun, u_lighting);  // (the highlights: none in a shadow)
     }
@@ -1395,7 +1428,7 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
-        GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1;
+        GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
@@ -1411,6 +1444,9 @@ struct GlScene::Impl {
             gl::Uniform1i(gl::GetUniformLocation(p, "u_ldata"), kLampUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_lcell"), kLampUnit + 1);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_llist"), kLampUnit + 2);
+            u_baked = gl::GetUniformLocation(p, "u_baked");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_bake"), kBakeUnit);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_charts"), kBakeUnit + 1);
             u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
             u_csm_end = gl::GetUniformLocation(p, "u_csm_end");
             u_csm_on = gl::GetUniformLocation(p, "u_csm_on");
@@ -1589,18 +1625,127 @@ struct GlScene::Impl {
     int lamp_grid[2]{};       // cells across, down (0: no lamps)
     float lamp_grid_at[3]{};  // its corner (x, z), 1 / a cell's side
     void bind_lamps() {
-        if (!lamp_tex[0]) return;
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 3 && lamp_tex[0]; ++k) {
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kLampUnit + k));
             glBindTexture(GL_TEXTURE_2D, lamp_tex[k]);
         }
+        for (int k = 0; k < 2 && bake_tex[0]; ++k) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kBakeUnit + k));
+            glBindTexture(GL_TEXTURE_2D, bake_tex[k]);
+        }
         gl::ActiveTexture(GL_TEXTURE0);
+    }
+    // (ours) The baked light (core/light_bake.h): the lamps' light on the track (their shadows, a
+    // bounce) and the sky each face sees, made on a thread of its own (the live lamps and the
+    // picture from above until it is done) and kept on disk; made again when the track changes.
+    bool baked_ok = false;    // (the shader has it)
+    std::string bake_dir;     // where the bakes are kept ("": not kept)
+    bool bake_wait = false;   // made at once (headless: the same picture every time)
+    std::thread bake_thread;
+    std::atomic<bool> bake_cancel{false}, bake_finished{false};
+    std::unique_ptr<LightBake> bake_result;
+    uint64_t bake_key = 0;    // of the bake under way or shown
+    bool baked = false;       // the lightmap is up
+    GLuint bake_tex[2]{};
+    void stop_bake() {
+        if (bake_thread.joinable()) {
+            bake_cancel = true;
+            bake_thread.join();
+        }
+        bake_cancel = false;
+        bake_finished = false;
+        bake_result.reset();
+    }
+    void upload_bake(const LightBake& b) {
+        if (!bake_tex[0]) glGenTextures(2, bake_tex);
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kBakeUnit));
+        glBindTexture(GL_TEXTURE_2D, bake_tex[0]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x881A /* GL_RGBA16F */, b.width, b.height, 0, GL_RGBA, 0x140B /* GL_HALF_FLOAT */, b.texels.data());
+        constexpr int kRow = 1024;  // (as in the shader)
+        const size_t n = b.charts.size() / 4;
+        std::vector<float> charts(((n + kRow - 1) / kRow) * kRow * 4 + (n ? 0 : kRow * 4), 0.0f);
+        std::copy(b.charts.begin(), b.charts.end(), charts.begin());
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kBakeUnit + 1));
+        glBindTexture(GL_TEXTURE_2D, bake_tex[1]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kRow, GLsizei(charts.size() / 4 / kRow), 0, GL_RGBA, GL_FLOAT, charts.data());
+        gl::ActiveTexture(GL_TEXTURE0);
+        baked = true;
+    }
+    void start_bake(const TrackMesh& mesh) {
+        std::vector<BakeLamp> bl;
+        for (const Lamp& l : lamps) {
+            BakeLamp b{};
+            for (int c = 0; c < 3; ++c) b.c[c] = l.c[c], b.a1[c] = l.a1[c], b.a2[c] = l.a2[c], b.rgb[c] = l.rgb[c];
+            b.reach = l.reach;
+            bl.push_back(b);
+        }
+        const uint64_t key = light_bake_key(mesh, bl);
+        if (key == bake_key && (baked || bake_thread.joinable())) return;
+        stop_bake();
+        baked = false;
+        bake_key = key;
+        char name[32];
+        SDL_snprintf(name, sizeof name, "%016llx.bin", static_cast<unsigned long long>(key));
+        const std::string path = bake_dir.empty() ? std::string() : bake_dir + name;
+        auto result = std::make_unique<LightBake>();
+        if (!path.empty() && load_light_bake(*result, path, key)) {
+            upload_bake(*result);
+            SDL_Log("hardware renderer: baked light from %s", path.c_str());
+            return;
+        }
+        if (bake_wait) {
+            const uint64_t t0 = SDL_GetTicks();
+            if (bake_lights(mesh, bl, *result)) {
+                upload_bake(*result);
+                SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f; %.1f s %.1f s %.1f s)", static_cast<unsigned long long>(SDL_GetTicks() - t0), result->width,
+                        result->height, double(result->texel), double(result->seconds[0]), double(result->seconds[1]), double(result->seconds[2]));
+            }
+            return;
+        }
+        bake_result = std::move(result);
+        bake_thread = std::thread([this, m = mesh, bl, path, key, res = bake_result.get()]() {
+            const uint64_t t0 = SDL_GetTicks();
+            if (!bake_lights(m, bl, *res, 0, &bake_cancel)) return;
+            res->key = key;
+            SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f)", static_cast<unsigned long long>(SDL_GetTicks() - t0), res->width,
+                    res->height, double(res->texel));
+            if (!path.empty()) {
+                // (kept: the newest few)
+                std::error_code ec;
+                const std::filesystem::path dir = std::filesystem::path(path).parent_path();
+                std::filesystem::create_directories(dir, ec);
+                if (!save_light_bake(*res, path)) SDL_Log("hardware renderer: cannot keep the baked light in %s", path.c_str());
+                std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> kept;
+                for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+                    if (e.path().extension() == ".bin") kept.push_back({e.last_write_time(ec), e.path()});
+                std::sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                for (size_t i = 12; i < kept.size(); ++i) std::filesystem::remove(kept[i].second, ec);
+            }
+            bake_finished = true;
+        });
+    }
+    // (each frame) the bake, if it is done
+    void poll_bake() {
+        if (!bake_finished) return;
+        bake_thread.join();
+        bake_finished = false;
+        if (bake_result) upload_bake(*bake_result);
+        bake_result.reset();
     }
     // The lamps: where the emission maps' texels glow on the track mesh's faces (sampled across each
     // face), how much light they give; those of one face and those beside them in its plane one
     // rectangle, as wide and long as the glow is (from how its light spreads).
     void find_lamps(const TrackMesh& mesh) {
         if (!lamps_ok) return;
+        poll_bake();
         if (!lamps_stale && lamps_mesh == &mesh && lamps_serial == mesh.serial) return;
         lamps_stale = false;
         lamps_mesh = &mesh;
@@ -1746,6 +1891,7 @@ struct GlScene::Impl {
             l.reach = std::clamp(dim, 500.0, 6000.0) + h1 + h2;
             lamps.push_back(l);
         }
+        if (baked_ok) start_bake(mesh);
         if (lamps.empty()) return;
         // the grid
         double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
@@ -1828,6 +1974,7 @@ struct GlScene::Impl {
         gl::Uniform3f(l.u_cam_world, float(cam.x), float(cam.y), float(cam.z));
         gl::Uniform4f(l.u_lgrid, lamp_grid_at[0], lamp_grid_at[1], lamp_grid_at[2], 0.0f);
         gl::Uniform2i(l.u_lgrid_n, lamp_grid[0], lamp_grid[1]);
+        gl::Uniform1i(l.u_baked, baked ? 1 : 0);
         if (l.u_csm_end < 0) return;
         const bool on = csm && csm_ready;
         gl::Uniform4f(l.u_csm_end, kCsmEnd[0], kCsmEnd[1], kCsmEnd[2], kCsmEnd[3]);
@@ -2270,6 +2417,8 @@ struct GlScene::Impl {
     std::vector<Vertex> verts;
 
     ~Impl() {
+        stop_bake();
+        if (bake_tex[0]) glDeleteTextures(2, bake_tex);
         free_textures();
         if (pano_tex) glDeleteTextures(1, &pano_tex);
         if (pano_rgb_tex) glDeleteTextures(1, &pano_rgb_tex);
@@ -3592,8 +3741,9 @@ bool GlScene::init() {
     glGetIntegerv(0x8B4D /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS */, &all_units);
     const bool csm = fs_units >= 20 && all_units > kCsmUnit;
     d.lamps_ok = csm && fs_units >= 23 && all_units > kLampUnit + 2;
+    d.baked_ok = d.lamps_ok && fs_units >= 25 && all_units > kBakeUnit + 1;
     const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
-                                (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "");
+                                (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "");
     d.glass_ok = fs_units >= 19;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     d.sky_prog = gl::make_program("sky", Impl::vertex_source(kSkyVs, false).c_str(), (version + kSkyFunc + kSkyFs).c_str());
@@ -3747,6 +3897,11 @@ void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, stren
 void GlScene::set_lighting(float strength, bool lamps_only) {
     d_->lighting = std::clamp(strength, 0.0f, 1.0f);
     d_->lamps_only = lamps_only;
+}
+
+void GlScene::set_bake(const std::string& dir, bool wait) {
+    d_->bake_dir = dir;
+    d_->bake_wait = wait;
 }
 
 void GlScene::set_motion_blur(float strength, double time) {

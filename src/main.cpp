@@ -2661,6 +2661,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
                     hw_sink->set_lighting(opt.lighting, opt.lamps_only);
+                    static const std::string bake_dir = [&] {
+                        // (headless runs: made each time, not kept)
+                        if (opt.headless || opt.hidden) return std::string();
+                        char* pref = SDL_GetPrefPath("", "ScreamerHD");
+                        const std::string dir = pref ? std::string(pref) + "LIGHTMAPS/" : std::string();
+                        SDL_free(pref);
+                        return dir;
+                    }();
+                    hw_sink->set_bake(bake_dir, opt.headless || opt.hidden);
                     hw_sink->set_motion_blur(opt.motion_blur, interactive && !opt.tween_test ? double(SDL_GetTicksNS()) / 1e9 : double(frame) * 0.02);
                 }
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
