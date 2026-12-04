@@ -1713,7 +1713,9 @@ struct GlScene::Impl {
         bake_result = std::move(result);
         bake_thread = std::thread([this, m = mesh, bl, path, key, res = bake_result.get()]() {
             const uint64_t t0 = SDL_GetTicks();
-            if (!bake_lights(m, bl, *res, 0, &bake_cancel)) return;
+            // (two hardware threads left to the game: its input, sound and drawing keep up)
+            const int threads = std::max(1, int(std::thread::hardware_concurrency()) - 2);
+            if (!bake_lights(m, bl, *res, threads, &bake_cancel)) return;
             res->key = key;
             SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f)", static_cast<unsigned long long>(SDL_GetTicks() - t0), res->width,
                     res->height, double(res->texel));
