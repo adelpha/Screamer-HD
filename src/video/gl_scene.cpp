@@ -3419,6 +3419,20 @@ struct GlScene::Impl {
                     if (car && !pack->has_frame(h, g)) {
                         const int first = frames == 8 && f >= 4 ? 4 : 0;
                         if (pack->has_frame(h, first)) g = first;
+                        // (the wheels: the second scheme's frames take the first's wheel layers. The
+                        // menus' copy of the wheels has 8 frames where the tracks' has 2)
+                        else if (first == 4) {
+                            const auto lg = pack->layer_groups(h);
+                            for (const int q : {f - 4, 0}) {
+                                bool wheels = false, other = false;
+                                for (const auto& [lf, grp] : lg)
+                                    if (lf == q || lf < 0) (grp == kTintWheels ? wheels : other) = true;
+                                if (wheels && !other && pack->has_frame(h, q)) {
+                                    g = q;
+                                    break;
+                                }
+                            }
+                        }
                     }
                     if (car && pack->has_layers(h, g)) {
                         // tint layers: the stock picture for the others, the layers for the player
