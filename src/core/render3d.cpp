@@ -640,7 +640,7 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
         ob.shadow_only = pose.shadow_only;
         ob.sheltered = pose.reflection != 0;
         ob.at = {pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z};
-        ob.radius = animated_only ? -1.0f : model.radius;  // (the scenery casts no shadow)
+        ob.radius = model.radius;  // (the scenery's moving parts too: the static ones are in the sun's shadow map)
         ob.in_view = drawn;
         if (model.radius >= 0) {
             float cx, cy, cz;
