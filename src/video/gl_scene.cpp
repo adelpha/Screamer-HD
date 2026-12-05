@@ -316,6 +316,7 @@ void main() {
     if (seal_behind) flags |= 2;
     if ((bits & 8192) != 0 && (bits & 16384) == 0) flags |= (bits & 1024) != 0 ? 256 | 512 : 256;  // the road (a painted line) under the sky
     if ((bits & 16384) != 0) flags |= 1024;  // sheltered (a tunnel): little light from the sky
+    if ((bits & 32768) != 0) flags |= 2048;  // lit as its upper side (a flat of the track editor's)
     v_fill = ivec4(max(group, 0), layer, mode, flags);
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
     // (the way out, for the glass, the road's sheen and the lighting)
@@ -1179,6 +1180,7 @@ void main() {
         vec3 sn = cross(dFdx(sp), dFdy(sp));
         sn = dot(sn, sn) > 1e-12 ? normalize(sn) : vec3(0.0, 1.0, 0.0);
         if (dot(sn, sp) > 0.0) sn = -sn;
+        if ((flags & 2048) != 0 && sn.y < 0.0) sn = -sn;
         if (mode < 3 && v_shadow != -2) g_lit = sun_light(sp, sn, sd);
     }
 #endif
@@ -1193,6 +1195,7 @@ void main() {
         ln = dot(ln, ln) > 1e-12 ? c2w * ln : dn;
         ln = dot(ln, ln) > 1e-12 ? normalize(ln) : vec3(0.0, 1.0, 0.0);
         if (dot(ln, c2w * vec3(0.0, 0.0, 128.0) - lp) < 0.0) ln = -ln;  // (the side towards the eye)
+        if ((flags & 2048) != 0 && ln.y < 0.0) ln = -ln;  // (or the upper one: ground seen from under it)
         // (see-through cards, lit from either side: their shadows looked up off the side towards
         // the sun, else a card turned away from it shadows itself in bands)
         float sun = sun_shadow(lp, mode == 1 && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);

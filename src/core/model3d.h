@@ -60,6 +60,9 @@ struct Face {
     // One side of a card: another face of the part has the same corners, facing the other
     // way (thin fins and supports, a face per side). compute_bounds works it out.
     bool card = false;
+    // (ours) A flat made in the track editor that stands for the ground: both its sides lit as
+    // its upper one (seen from low down, the sheet's underside showed, unlit, past its crests).
+    bool up_lit = false;
     // (ours) Each corner's smooth normal, pointing out (Face::normal points in): the faces at
     // that corner's position within 45 degrees of this one averaged (compute_bounds). For the
     // hardware renderer's reflections and highlights.

@@ -838,6 +838,7 @@ bool make_flat(const Track& t, const MeshOp& op, Placement& placement, Model& mo
             f.material = uint16_t(op.material * 16);
             f.color = mat ? mat->color : 0;
             f.count = uint8_t(poly.size());
+            f.up_lit = n[1] > 0.5;  // (ground, not a wall)
             // (the corners turn about the front, u then v; the normal points in)
             D3 c{};
             {

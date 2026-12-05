@@ -135,6 +135,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                     if (o.pure_depth) bits |= TrackMesh::kPureDepth;
                     if (road && std::fabs(nw[1]) > 0.7f) bits |= TrackMesh::kRoad;
                     if (p.reflection != 0) bits |= TrackMesh::kSheltered;
+                    if (f.up_lit) bits |= TrackMesh::kUpLit;
                     // (a fourth corner: the one this triangle leaves out)
                     const auto& d = n == 4 ? pos[f.vtx[k == 1 ? 3 : 1]] : a;
                     mesh.tris.insert(mesh.tris.end(),
