@@ -2976,7 +2976,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         float x, y, z, yaw, pitch, zoom;
                     };
                     static constexpr LiveScreen kScreens[] = {
-                        {"MAP1", 0xe0d87cd4d81bull, 1027.0f, 1305.0f, -2186.0f, 2030.0f, 1897.0f, 1.3f},  // Megaco's, at the start
+                        {"MAP1", 0xe0d87cd4d81bull, 4419.0f, 1178.0f, -14380.0f, 1979.0f, 1939.0f, 1.3f},  // Megaco's, at the start
                     };
                     static const scr::MaterialLibrary* screen_of = nullptr;
                     static std::string screen_track;
