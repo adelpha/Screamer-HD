@@ -210,6 +210,15 @@ void main() {
         if (dot(a, cross(b - a, c - a)) > 0.0) { hide(); return; }
     } else if (dot(a, t4.xyz) < 0.0) { hide(); return; }
     vec3 world_a = a, world_b = b, world_c = c;
+    // (the way out of the side seen, for the lighting: a folded face's own normal is the face's
+    // from before its corners moved, so the triangle's; worked out again for each pixel, far
+    // along a face seen almost edge on it came out the other side, in a hard line that moved
+    // with the eye)
+    vec3 out_n = -t4.xyz;
+    if ((bits & 2048) != 0) {
+        vec3 cr = cross(world_b - world_a, world_c - world_a);
+        if (dot(cr, cr) > 0.0) out_n = normalize(cr);
+    }
     a = u_view * a;
     b = u_view * b;
     c = u_view * c;
@@ -317,10 +326,11 @@ void main() {
     if ((bits & 8192) != 0 && (bits & 16384) == 0) flags |= (bits & 1024) != 0 ? 256 | 512 : 256;  // the road (a painted line) under the sky
     if ((bits & 16384) != 0) flags |= 1024;  // sheltered (a tunnel): little light from the sky
     if ((bits & 32768) != 0) flags |= 2048;  // lit as its upper side (a flat of the track editor's)
+    flags |= 4096;                           // the side seen: v_nz's
     v_fill = ivec4(max(group, 0), layer, mode, flags);
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
     // (the way out, for the glass, the road's sheen and the lighting)
-    v_nz = u_view * -t4.xyz * ((flags & (128 | 256)) == 0 && u_lighting <= 0.0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);
+    v_nz = u_view * out_n * ((flags & (128 | 256)) == 0 && u_lighting <= 0.0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);
     v_layer = group >= 0 ? m1.xy : vec2(1.0);
 }
 )";
@@ -1194,7 +1204,7 @@ void main() {
         vec3 ln = v_plain != 0 ? v_nz : v_nz / iz;
         ln = dot(ln, ln) > 1e-12 ? c2w * ln : dn;
         ln = dot(ln, ln) > 1e-12 ? normalize(ln) : vec3(0.0, 1.0, 0.0);
-        if (dot(ln, c2w * vec3(0.0, 0.0, 128.0) - lp) < 0.0) ln = -ln;  // (the side towards the eye)
+        if ((flags & 4096) == 0 && dot(ln, c2w * vec3(0.0, 0.0, 128.0) - lp) < 0.0) ln = -ln;  // (the side towards the eye)
         if ((flags & 2048) != 0 && ln.y < 0.0) ln = -ln;  // (or the upper one: ground seen from under it)
         // (see-through cards, lit from either side: their shadows looked up off the side towards
         // the sun, else a card turned away from it shadows itself in bands)
