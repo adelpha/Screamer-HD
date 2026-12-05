@@ -1033,6 +1033,17 @@ vec3 road_sheen(vec3 col, float iz, bool line) {
     return col + vec3(1.0, 0.96, 0.88) * glow * grazing * (line ? 0.5 : 0.45) * u_sheen * smoothstep(0.5, 1.0, g_lit);
 }
 
+// The sun seen in a mirror-like surface along r (world): its disc, small and far brighter than
+// white, a glow round it and, the rougher the surface (0 glass .. 1 paint), a wider sheen.
+vec3 sun_glint(vec3 r, float rough) {
+    float c = dot(r, u_sun);
+    if (c <= 0.0) return vec3(0.0);
+    float disc = smoothstep(0.9997, 0.99992, c);                       // (about 1.4 degrees)
+    float glow = pow(c, 2000.0) * 1.5 + pow(c, 300.0) * 0.5;
+    float sheen = pow(c, 64.0);
+    return vec3(1.0, 0.97, 0.9) * (mix(disc * 6.0 + glow, disc * 2.0 + glow, rough) + sheen * mix(0.15, 1.0, rough));
+}
+
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
 // cube) and the sun's highlight, by the angle it is seen at (Fresnel).
 // gloss: how much of it the texture's gloss map lets through (white the most there is, black
@@ -1074,8 +1085,8 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : 0.55) * shine;
     vec3 outc = mix(col, env, clamp(fresnel, 0.0, 1.0));
     if (u_spec > 0.0) {
-        float s = pow(max(dot(r, u_sun), 0.0), rc == 2 ? 256.0 : 64.0) * u_spec * shine * (rc == 3 ? 0.2 : 1.0);
-        outc += vec3(1.0, 0.97, 0.9) * s * smoothstep(0.6, 1.0, g_lit);
+        vec3 s = sun_glint(r, rc == 2 ? 0.0 : 1.0) * u_spec * shine * (rc == 3 ? 0.2 : 1.0);
+        outc += s * smoothstep(0.6, 1.0, g_lit);
     }
     return outc;
 }
@@ -1127,7 +1138,7 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
     // (its texture is mostly a painted reflection: what is left of that under the real one)
     float amount = 0.6 + 0.4 * pow(1.0 - facing, 5.0);
     vec3 o = mix(col, mix(col * 0.45, env, amount), gloss);
-    if (u_spec > 0.0) o += vec3(1.0, 0.97, 0.9) * pow(max(dot(r, u_sun), 0.0), 400.0) * u_spec * gloss;
+    if (u_spec > 0.0) o += sun_glint(r, 0.0) * u_spec * gloss * smoothstep(0.6, 1.0, g_lit);
     return o;
 }
 #endif
