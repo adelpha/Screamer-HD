@@ -1332,6 +1332,47 @@ void main() {
 }
 )";
 
+// (ours) The brake lights' glow: a soft red halo and a short streak across about each lit brake
+// light, as a camera's lens makes of a bright lamp, depth-tested a little in front of the lamp.
+constexpr const char* kGlowVs = R"(#version 330 core
+uniform vec4 u_gl[64];   // x, y (pixels), 1 / depth, radius (pixels)
+uniform vec4 u_gc[64];   // colour times strength
+uniform vec2 u_size;
+flat out int v_id;
+out vec2 v_q;            // from the middle, in radii
+void main() {
+    int id = gl_VertexID / 6, k = gl_VertexID % 6;
+    vec2 c = vec2((k == 1 || k == 2 || k == 4) ? 1.0 : -1.0, (k == 2 || k == 4 || k == 5) ? 1.0 : -1.0);
+    vec2 ext = vec2(5.0, 2.0);
+    v_q = c * ext;
+    v_id = id;
+    vec2 p = u_gl[id].xy + v_q * u_gl[id].w;
+    gl_Position = vec4(p / u_size * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+constexpr const char* kGlowFs = R"(#version 330 core
+uniform vec4 u_gl[64];
+uniform vec4 u_gc[64];
+flat in int v_id;
+in vec2 v_q;
+out vec4 o_color;
+float depth_value(float tz) {
+    float steps = floor(log2(max(tz, exp2(-40.0))) * 1386.64);
+    return (steps + 60000.0) / 131072.0;
+}
+void main() {
+    float r = length(v_q);
+    float glow = exp(-r * 1.5) * 1.6 + exp(-r * 0.6) * 0.5;
+    float streak = exp(-abs(v_q.y) * 4.0) * exp(-abs(v_q.x) * 0.55) * 0.8;
+    float edge = 1.0 - smoothstep(0.75, 1.0, max(abs(v_q.x) / 5.0, abs(v_q.y) / 2.0));
+    // (a hot middle, nearly white)
+    vec3 core = vec3(1.0, 0.6, 0.4) * exp(-r * 3.0) * 1.4 * u_gc[v_id].r;
+    vec3 c = (u_gc[v_id].rgb * (glow + streak) + core) * edge;
+    gl_FragDepth = depth_value(u_gl[v_id].z);
+    o_color = vec4(c, 1.0);
+}
+)";
+
 // (ours) The sun's flare: where its disc shows (an occlusion query of a square of it at the sky's
 // depth), and over the picture a glow round it, a streak across and ghosts along the line from it
 // through the middle of the screen, as a camera's lens would make them.
@@ -2582,6 +2623,179 @@ struct GlScene::Impl {
     float sheen = 0;  // the road's sheen (set_road_sheen)
     float sun_disc = 0;  // the sun in the sky (set_sun_disc)
     // its flare: the last picture's query of how much of it shows
+    // (ours) The brake lights' glow (set_brake_glow): where each car's are (found in its textures:
+    // the texels that light up red when it brakes), and the program that draws their halos.
+    float brake_glow = 1.0f;
+    struct BrakeLight {
+        int part;
+        float p[3], n[3];  // the part's own axes; n: the face's normal (into the car)
+        float w;           // how many texels lit
+    };
+    std::map<const ObjectMesh*, std::pair<uint64_t, std::vector<BrakeLight>>> brake_lights;
+    std::map<int, std::vector<uint8_t>> brake_masks;  // by material: its texels that light up (empty: none)
+    const MaterialLibrary* brake_masks_of = nullptr;
+    GLuint glow_prog = 0;
+    GLint glow_loc[3]{};
+    bool glow_tried = false;
+    const std::vector<uint8_t>& brake_mask(int mi) {
+        auto it = brake_masks.find(mi);
+        if (it != brake_masks.end()) return it->second;
+        std::vector<uint8_t> mask;
+        if (lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
+            const Material& m = lib->materials()[size_t(mi)];
+            const int frames = texture_frames(m);
+            // (the frames of a car's materials: 4 a paint scheme, braking in the first two, 1 and 3 slow)
+            if (frames >= 4 && frames % 4 == 0 && m.width > 0 && m.height > 0) {
+                for (int f0 = 0; f0 < frames; f0 += 4) {
+                    const RgbaImage lit = material_rgba(*lib, m, f0, palette), off = material_rgba(*lib, m, f0 + 2, palette);
+                    if (lit.pixels.size() != off.pixels.size() || lit.pixels.empty()) continue;
+                    if (mask.empty()) mask.assign(size_t(m.width) * size_t(m.height), 0);
+                    for (size_t i = 0; i < mask.size() && i * 4 + 2 < lit.pixels.size(); ++i) {
+                        const int r = lit.pixels[i * 4], g = lit.pixels[i * 4 + 1], b = lit.pixels[i * 4 + 2];
+                        const int ro = off.pixels[i * 4], go = off.pixels[i * 4 + 1], bo = off.pixels[i * 4 + 2];
+                        if (r - ro > 35 && r >= g + 20 && r >= b + 20 && r + g + b > ro + go + bo + 30) mask[i] = 1;
+                    }
+                }
+                if (std::find(mask.begin(), mask.end(), uint8_t(1)) == mask.end()) mask.clear();
+            }
+        }
+        return brake_masks.emplace(mi, std::move(mask)).first->second;
+    }
+    const std::vector<BrakeLight>& lights_of(const ObjectMesh& mesh) {
+        auto& slot = brake_lights[&mesh];
+        if (slot.first == mesh.serial && mesh.serial) return slot.second;
+        slot.first = mesh.serial;
+        std::vector<BrakeLight> out;
+        const size_t n = mesh.tris.size() / (size_t(ObjectMesh::kTriTexels) * 4);
+        for (size_t t = 0; t < n; ++t) {
+            const float* q = mesh.tris.data() + t * size_t(ObjectMesh::kTriTexels) * 4;
+            const int mi = int(q[20]);
+            if (mi < 0) continue;
+            const std::vector<uint8_t>& mask = brake_mask(mi);
+            if (mask.empty()) continue;
+            const Material& m = lib->materials()[size_t(mi)];
+            const float P[3][3] = {{q[0], q[1], q[2]}, {q[4], q[5], q[6]}, {q[8], q[9], q[10]}};
+            const float U[3][2] = {{q[3], q[7]}, {q[11], q[12]}, {q[13], q[14]}};
+            const float den = (U[1][1] - U[2][1]) * (U[0][0] - U[2][0]) + (U[2][0] - U[1][0]) * (U[0][1] - U[2][1]);
+            if (std::fabs(den) < 1e-6f) continue;
+            const float u0 = std::min({U[0][0], U[1][0], U[2][0]}), u1 = std::max({U[0][0], U[1][0], U[2][0]});
+            const float v0 = std::min({U[0][1], U[1][1], U[2][1]}), v1 = std::max({U[0][1], U[1][1], U[2][1]});
+            if ((u1 - u0) * (v1 - v0) > 1e6f) continue;
+            double acc[3] = {0, 0, 0}, lit = 0;
+            for (int y = int(std::floor(v0)); y < int(std::ceil(v1)); ++y)
+                for (int x = int(std::floor(u0)); x < int(std::ceil(u1)); ++x) {
+                    const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+                    const float a = ((U[1][1] - U[2][1]) * (px - U[2][0]) + (U[2][0] - U[1][0]) * (py - U[2][1])) / den;
+                    const float b = ((U[2][1] - U[0][1]) * (px - U[2][0]) + (U[0][0] - U[2][0]) * (py - U[2][1])) / den;
+                    const float c = 1.0f - a - b;
+                    if (a < 0 || b < 0 || c < 0) continue;
+                    const int tx = ((x % m.width) + m.width) % m.width, ty = ((y % m.height) + m.height) % m.height;
+                    if (!mask[size_t(ty) * size_t(m.width) + size_t(tx)]) continue;
+                    for (int k = 0; k < 3; ++k) acc[k] += a * P[0][k] + b * P[1][k] + c * P[2][k];
+                    lit += 1;
+                }
+            if (lit <= 0) continue;
+            BrakeLight l{int(q[27]), {float(acc[0] / lit), float(acc[1] / lit), float(acc[2] / lit)}, {q[16], q[17], q[18]}, float(lit)};
+            // (one light of the pieces of a lamp near each other)
+            bool merged = false;
+            for (BrakeLight& o : out) {
+                const float dx = o.p[0] - l.p[0], dy = o.p[1] - l.p[1], dz = o.p[2] - l.p[2];
+                if (o.part != l.part || dx * dx + dy * dy + dz * dz > 30.0f * 30.0f) continue;
+                const float sum = o.w + l.w;
+                for (int k = 0; k < 3; ++k) {
+                    o.p[k] = (o.p[k] * o.w + l.p[k] * l.w) / sum;
+                    o.n[k] = o.n[k] * o.w + l.n[k] * l.w;
+                }
+                o.w = sum;
+                merged = true;
+                break;
+            }
+            if (!merged) out.push_back(l);
+        }
+        for (BrakeLight& l : out) {
+            const float len = std::sqrt(l.n[0] * l.n[0] + l.n[1] * l.n[1] + l.n[2] * l.n[2]);
+            if (len > 1e-6f) for (float& c : l.n) c /= len;
+        }
+        slot.second = std::move(out);
+        return slot.second;
+    }
+    // (in the picture's framebuffer, after the cars, before the samples are averaged)
+    void draw_brake_glows(const SceneFrame& f) {
+        if (brake_glow <= 0 || !f.objects || !f.object_parts || !lib || f.backdrop) return;
+        if (!glow_tried) {
+            glow_tried = true;
+            glow_prog = gl::make_program("brake glow", kGlowVs, kGlowFs);
+            if (glow_prog) {
+                glow_loc[0] = gl::GetUniformLocation(glow_prog, "u_gl");
+                glow_loc[1] = gl::GetUniformLocation(glow_prog, "u_gc");
+                glow_loc[2] = gl::GetUniformLocation(glow_prog, "u_size");
+            }
+        }
+        if (!glow_prog) return;
+        if (brake_masks_of != lib) {  // (another track's materials)
+            brake_masks.clear();
+            brake_lights.clear();
+            brake_masks_of = lib;
+        }
+        const Camera& cam = *f.cam;
+        const Mat3 v = view_matrix(cam);
+        const float scale = float(f.height) / 200.0f;
+        const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
+        // the eye (world axes, from the camera): the projection's, at 128 in front of the camera's middle
+        const float eye[3] = {v.m[2][0] * 128.0f, v.m[2][1] * 128.0f, v.m[2][2] * 128.0f};
+        std::vector<float> pos, col;
+        const std::vector<float>& parts = *f.object_parts;
+        for (const SceneObject& o : *f.objects) {
+            if (!o.car || !o.mesh || o.shadow_only) continue;
+            for (const BrakeLight& l : lights_of(*o.mesh)) {
+                if (pos.size() >= 64 * 4) break;
+                const size_t base = (size_t(o.first_part) + size_t(l.part)) * size_t(SceneFrame::kObjectTexels) * 4;
+                if (base + 16 > parts.size()) continue;
+                const float* t = parts.data() + base;
+                if ((int(t[13]) & 0x4000) != 0) continue;  // (not braking)
+                float p[3], n[3];
+                for (int k = 0; k < 3; ++k) {
+                    p[k] = t[k] * l.p[0] + t[4 + k] * l.p[1] + t[8 + k] * l.p[2] + t[4 * k + 3];
+                    n[k] = -(t[k] * l.n[0] + t[4 + k] * l.n[1] + t[8 + k] * l.n[2]);
+                }
+                float to[3] = {eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]};
+                const float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+                if (dist < 1.0f) continue;
+                const float facing = (to[0] * n[0] + to[1] * n[1] + to[2] * n[2]) / dist;
+                const float face = std::clamp((facing - 0.05f) / 0.45f, 0.0f, 1.0f);
+                if (face <= 0) continue;
+                float s[3];
+                for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * p[0] + v.m[r][1] * p[1] + v.m[r][2] * p[2];
+                const float d = 128.0f - s[2];
+                if (d < 200.0f) continue;
+                const float x = float(f.width) * 0.5f - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
+                const float radius = std::max(2.0f, fy * 50.0f / d);
+                if (x < -radius * 5 || y < -radius * 5 || x > float(f.width) + radius * 5 || y > float(f.height) + radius * 5) continue;
+                const float amount = brake_glow * face * std::clamp(std::sqrt(l.w / 40.0f), 0.4f, 1.0f);
+                pos.insert(pos.end(), {x, y, 1.0f / std::max(1.0f, d - 40.0f), radius});
+                col.insert(col.end(), {1.0f * amount, 0.12f * amount, 0.04f * amount, 0.0f});
+            }
+        }
+        if (pos.empty()) return;
+        const gl::GpuZone z("brake glow");
+        gl::UseProgram(glow_prog);
+        gl::Uniform4fv(glow_loc[0], GLsizei(pos.size() / 4), pos.data());
+        gl::Uniform4fv(glow_loc[1], GLsizei(col.size() / 4), col.data());
+        gl::Uniform2f(glow_loc[2], float(f.width), float(f.height));
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        gl::BindVertexArray(sky_vao);
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(pos.size() / 4 * 6));
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+    }
     GLuint flare_prog = 0, sun_test_prog = 0, flare_query = 0;
     GLint flare_loc[3]{}, sun_test_rect = -1;
     bool flare_pending = false, flare_tried = false;
@@ -3970,6 +4184,7 @@ void GlScene::set_live_screen(int material, bool into) {
 void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
 
 void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
+void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
 
 void GlScene::set_lighting(float strength, bool lamps_only) {
     d_->lighting = std::clamp(strength, 0.0f, 1.0f);
@@ -4801,6 +5016,11 @@ void GlScene::draw_picture(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
+    if (!cube) {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        glViewport(0, 0, f.width, f.height);
+        d.draw_brake_glows(f);
+    }
     const bool blur = !cube && !d.screen_pass && mesh && d.blur_strength > 0 && d.ensure_blur();
     if (blur) {
         // the road where it is what shows, again, into the mask beside the picture

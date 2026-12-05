@@ -81,6 +81,7 @@ struct Options {
     float motion_blur = 1.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
+    float brake_glow = 1.0f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
     float lighting = 0.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
     bool lamps_only = false;        // --lighting lamps: only the lamps' light, on grey (to look at)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
@@ -440,6 +441,9 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--sun") {
             const std::string v = next("--sun");
             o.sun_disc = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--brake-glow") {
+            const std::string v = next("--brake-glow");
+            o.brake_glow = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
         } else if (a == "--road-sheen") {
             const std::string v = next("--road-sheen");
             o.road_sheen = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -2708,6 +2712,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // (the picture's time: headless by the frame, so that it stays the same run to run)
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
+                    hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_lighting(opt.lighting, opt.lamps_only);
                     static const std::string bake_dir = [&] {
                         // (headless runs: made each time, not kept)

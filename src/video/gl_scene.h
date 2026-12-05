@@ -43,6 +43,7 @@ public:
     void set_motion_blur(float strength, double time) override;
     void set_road_sheen(float strength) override;
     void set_sun_disc(float strength) override;
+    void set_brake_glow(float strength) override;
     void set_lighting(float strength, bool lamps_only) override;
     void set_bake(const std::string& dir, bool wait) override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;

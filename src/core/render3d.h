@@ -266,6 +266,8 @@ public:
     virtual void set_road_sheen(float /* strength */) {}
     // (ours) The sun drawn in the sky where set_sun puts it: a disc and a soft halo; 0 off.
     virtual void set_sun_disc(float /* strength */) {}
+    // (ours) A glow about the cars' brake lights while they brake: 0 off.
+    virtual void set_brake_glow(float /* strength */) {}
     // (ours) Lighting: the sun (by each face's angle to it, with the track's own shadows), the sky,
     // and lamps where the emission maps glow; the original's painted shadow faces go. 0 off.
     // lamps_only (to look at): only the lamps' light, on grey.
