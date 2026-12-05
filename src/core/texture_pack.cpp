@@ -141,6 +141,7 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
             if (w == "notint") *layer = 0;
             else if (w == "gloss") *layer = kGlossLayer;
             else if (w == "emit") *layer = kEmitLayer;
+            else if (w == "tintwheel") *layer = kTintWheels;
             else if (w.size() == 5 && w.compare(0, 4, "tint") == 0 && w[4] >= '1' && w[4] < char('1' + kTintGroups)) *layer = w[4] - '0';
         }
         return true;
@@ -346,11 +347,16 @@ TintTable parse_tints(const std::string& text) {
         const int ci = car[5] - '0';
         for (size_t w = 1; w < words.size(); ++w) {
             const std::string& s = words[w];
-            if (s.size() != 9 || s[1] != '=' || s[2] != '#' || s[0] < '1' || s[0] >= char('1' + kTintGroups)) continue;
+            // (W=: the wheels, group 4, for both schemes)
+            const bool wheel = !s.empty() && (s[0] == 'W' || s[0] == 'w');
+            if (s.size() != 9 || s[1] != '=' || s[2] != '#' || (!wheel && (s[0] < '1' || s[0] >= char('1' + kTintGroups)))) continue;
             char* end = nullptr;
             const unsigned long v = std::strtoul(s.c_str() + 3, &end, 16);
             if (end != s.c_str() + 9) continue;
-            t.set(ci, scheme, s[0] - '0', Rgb8{uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)});
+            const Rgb8 c{uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
+            const int g = wheel ? kTintWheels : s[0] - '0';
+            t.set(ci, scheme, g, c);
+            if (g == kTintWheels) t.set(ci, 1 - scheme, g, c);
         }
     }
     return t;

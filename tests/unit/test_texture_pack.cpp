@@ -151,6 +151,9 @@ TEST_CASE("textures: tint layers in replacement names") {
     CHECK(layer == 0);
     CHECK(scr::parse_texture_name("x_42bd6ae8d27d_f0_tint9.png", h, f, &layer));  // (no group 9)
     CHECK(layer == -1);
+    CHECK(scr::parse_texture_name("brx_00_6e4d9112dcfb_f1_tintwheel.png", h, f, &layer));
+    CHECK(layer == scr::kTintWheels);
+    CHECK(f == 1);
     CHECK(scr::parse_texture_name("MV_mauto_00_paint1_42bd6ae8d27d_f0_gloss.png", h, f, &layer));
     CHECK(layer == scr::kGlossLayer);
     CHECK(f == 0);
@@ -159,12 +162,14 @@ TEST_CASE("textures: tint layers in replacement names") {
 }
 
 TEST_CASE("textures: tints.txt and the tint of a grey") {
-    const scr::TintTable t = scr::parse_tints("# the player's paint\nAUTO00 1=#1040e0 2=#FFD000\nauto03/2 3=#00ff00  # green\nAUTO09 1=#ffffff\nAUTO01 4=#ffffff 1=#12345\n");
+    const scr::TintTable t = scr::parse_tints("# the player's paint\nAUTO00 1=#1040e0 2=#FFD000\nauto03/2 3=#00ff00  # green\nAUTO09 1=#ffffff\nAUTO01 5=#ffffff 1=#12345\nAUTO04/2 W=#102030\n");
     CHECK((t.get(0, 0, 1) == scr::Rgb8{0x10, 0x40, 0xe0}));
     CHECK((t.get(0, 0, 2) == scr::Rgb8{0xff, 0xd0, 0x00}));
     CHECK(!t.get(0, 1, 1).has_value());
     CHECK((t.get(3, 1, 3) == scr::Rgb8{0, 0xff, 0}));
-    CHECK(!t.get(1, 0, 1).has_value());  // (a short colour, and no group 4)
+    CHECK(!t.get(1, 0, 1).has_value());  // (a short colour, and no group 5)
+    CHECK((t.get(4, 0, scr::kTintWheels) == scr::Rgb8{0x10, 0x20, 0x30}));  // (the wheels: both schemes)
+    CHECK((t.get(4, 1, scr::kTintWheels) == scr::Rgb8{0x10, 0x20, 0x30}));
     // the group's average grey is the colour; darker darker; white white
     const scr::Rgb8 c{200, 100, 50};
     CHECK(scr::tint_texel(80, 80.0, c) == c);

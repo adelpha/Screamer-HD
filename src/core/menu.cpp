@@ -278,6 +278,13 @@ namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
 constexpr size_t kExtValues = 22 + kPaintValues + 5;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting
+// (the paint of tint groups 1-3 (kPaintOld) first, after it the five settings that came next, then
+// the wheels' (group 4), so the files from before the wheels still read the same)
+constexpr size_t kPaintOld = size_t(kTintCars * kTintSchemes * 3);
+size_t paint_slot(size_t p) {
+    const size_t cs = p / size_t(kTintGroups), g = p % size_t(kTintGroups);
+    return g < 3 ? 22 + cs * 3 + g : 22 + kPaintOld + 5 + cs;
+}
 }
 
 std::vector<std::pair<int, int>> video_resolutions(bool widescreen) {
@@ -377,12 +384,13 @@ bool ChoiceFile::load(const std::string& path) {
             case 20: video.scaling = std::clamp(v, 0, 2); break;
             case 21: video.textures = v != 0; break;
             default:
-                if (i >= 22 && i < 22 + kPaintValues) paint[i - 22] = std::clamp(v, 0, 255);
-                if (i == 22 + kPaintValues) video.reflections = std::clamp(v, 0, 2);
-                if (i == 23 + kPaintValues) video.specular = v != 0;
-                if (i == 24 + kPaintValues) video.pure_depth = v != 0;
-                if (i == 25 + kPaintValues) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
-                if (i == 26 + kPaintValues) video.lighting = std::clamp(v, 0, 2);
+                for (size_t p = 0; p < kPaintValues; ++p)
+                    if (paint_slot(p) == i) paint[p] = std::clamp(v, 0, 255);
+                if (i == 22 + kPaintOld) video.reflections = std::clamp(v, 0, 2);
+                if (i == 23 + kPaintOld) video.specular = v != 0;
+                if (i == 24 + kPaintOld) video.pure_depth = v != 0;
+                if (i == 25 + kPaintOld) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
+                if (i == 26 + kPaintOld) video.lighting = std::clamp(v, 0, 2);
                 break;
             }
         }
@@ -416,12 +424,12 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[19] = video.fog;
     ext[20] = video.scaling;
     ext[21] = video.textures;
-    std::copy(paint.begin(), paint.end(), ext.begin() + 22);
-    ext[22 + kPaintValues] = video.reflections;
-    ext[23 + kPaintValues] = video.specular;
-    ext[24 + kPaintValues] = video.pure_depth;
-    ext[25 + kPaintValues] = video.shadows ? 1 : 2;
-    ext[26 + kPaintValues] = video.lighting;
+    for (size_t p = 0; p < kPaintValues; ++p) ext[paint_slot(p)] = paint[p];
+    ext[22 + kPaintOld] = video.reflections;
+    ext[23 + kPaintOld] = video.specular;
+    ext[24 + kPaintOld] = video.pure_depth;
+    ext[25 + kPaintOld] = video.shadows ? 1 : 2;
+    ext[26 + kPaintOld] = video.lighting;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -1661,8 +1669,10 @@ void Menu::handle_keys(const MenuKeys& k) {
             if (to != paint_line_) sounds.push_back(1);
             paint_line_ = to;
         } else if (key == 4 || key == 8) {
-            int32_t& v = paint[base + size_t(lines[size_t(paint_line_)] - 1)];
+            const int g = lines[size_t(paint_line_)];
+            int32_t& v = paint[base + size_t(g - 1)];
             v = ((v + (key == 4 ? -1 : 1)) % n + n) % n;
+            if (g == kTintWheels) paint[TintTable::at(car / 2 % kTintCars, 1 - (car & 1), g)] = v;  // (both cars of the model)
             sounds.push_back(6);
         }
         return;
@@ -1933,7 +1943,7 @@ void Menu::draw_car_select(MenuUi& s) {
         for (size_t li = 0; li < lines.size(); ++li) {
             const int g = lines[li];
             const int v = std::clamp(int(paint[base + size_t(g - 1)]), 0, int(presets.size()) - 1);
-            std::string line = "TINT " + std::to_string(g) + " " + presets[size_t(v)].name;  // (the group, as the files name it)
+            std::string line = (g == kTintWheels ? std::string("WHEELS") : "TINT " + std::to_string(g)) + " " + presets[size_t(v)].name;  // (the group, as the files name it)
             if (int(li) == paint_line_) line = "< " + line + " >";
             centre(line, y, 1, 2);
             y += h1;

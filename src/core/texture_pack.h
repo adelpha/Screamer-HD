@@ -58,14 +58,16 @@ std::string hash_name(uint64_t hash);  // 12 hex digits
 // hash): greyscale tint layers, coloured by their group's colour, and a layer used as it is,
 // each covering its own texels (alpha), put together into the texture. A car's colours are
 // per model (AUTO00 .. AUTO06) and paint scheme (frames 0-3, 4-7: the two cars of the model).
-constexpr int kTintCars = 7, kTintSchemes = 2, kTintGroups = 3;
+// Group 4 (kTintWheels, files named _tintwheel) is the wheels': one colour per car model (both
+// schemes hold it; the wheels' textures are the same for both cars).
+constexpr int kTintCars = 7, kTintSchemes = 2, kTintGroups = 4, kTintWheels = 4;
 struct Rgb8 {
     uint8_t r = 0, g = 0, b = 0;
     bool operator==(const Rgb8&) const = default;
 };
 struct TintTable {
     std::array<std::optional<Rgb8>, size_t(kTintCars * kTintSchemes * kTintGroups)> colour{};
-    // car 0..6, scheme 0..1, group 1..3
+    // car 0..6, scheme 0..1, group 1..4
     static size_t at(int car, int scheme, int group) { return size_t((car * kTintSchemes + scheme) * kTintGroups + group - 1); }
     std::optional<Rgb8> get(int car, int scheme, int group) const;
     void set(int car, int scheme, int group, std::optional<Rgb8> c);

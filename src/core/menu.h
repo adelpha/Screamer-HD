@@ -277,7 +277,7 @@ public:
     void refresh() { if (flipping_ == 0) flipping_ = 1; }
     int page = 0;                    // DAT_0011fb5c
     // (ours) Paint, on the car select (hardware renderer, with tint layers: core/texture_pack.h):
-    // Up opens the selected car's three tint groups, Up / Down picks one, Left / Right its colour
+    // Up opens the selected car's tint groups (and wheels), Up / Down picks one, Left / Right its colour
     // (tint_presets(); 0: stock), Esc or Enter closes. Main shows the car in it (Pose::paint).
     bool paint_enabled = false;
     std::array<int32_t, kPaintValues> paint{};

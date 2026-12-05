@@ -237,7 +237,22 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     c.music_midi = 1;
     c.set(0x14, 2);
     c.video.lighting = 2;
+    c.paint[scr::TintTable::at(3, 1, 2)] = 5;
+    c.paint[scr::TintTable::at(3, 1, scr::kTintWheels)] = 7;
     REQUIRE(c.save(path.string()));
+    {
+        // (the paint of groups 1-3 where it was before the wheels, then the five settings after it)
+        std::FILE* f = std::fopen(path.string().c_str(), "rb");
+        REQUIRE(f != nullptr);
+        int32_t v[2]{};
+        std::fseek(f, long(0x468 + (22 + (3 * 2 + 1) * 3 + 1) * 4), SEEK_SET);
+        CHECK(std::fread(&v[0], 4, 1, f) == 1);
+        std::fseek(f, long(0x468 + (22 + 42 + 4) * 4), SEEK_SET);
+        CHECK(std::fread(&v[1], 4, 1, f) == 1);
+        std::fclose(f);
+        CHECK(v[0] == 5);
+        CHECK(v[1] == 2);  // (lighting)
+    }
     CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (27 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting
     scr::ChoiceFile d;
     REQUIRE(d.load(path.string()));
@@ -245,6 +260,8 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     CHECK(d.music_midi == 1);
     CHECK(d.get(0x14) == 2);
     CHECK(d.video.lighting == 2);
+    CHECK(d.paint[scr::TintTable::at(3, 1, 2)] == 5);
+    CHECK(d.paint[scr::TintTable::at(3, 1, scr::kTintWheels)] == 7);
     // only the four volumes (as the first version wrote them): CD music
     {
         std::FILE* f = std::fopen(path.string().c_str(), "r+b");

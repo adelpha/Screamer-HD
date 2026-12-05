@@ -1396,8 +1396,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     const size_t car = size_t(o[5] - '0');
                     for (const auto& [frame, group] : texture_pack->layer_groups(ot.key)) {
                         const uint8_t bit = uint8_t(1u << (group - 1));
-                        if (frame < 4) groups[car * scr::kTintSchemes] |= bit;  // (frame -1: every frame)
-                        if (frame < 0 || frame >= 4) groups[car * scr::kTintSchemes + 1] |= bit;
+                        if (frame < 4 || group == scr::kTintWheels) groups[car * scr::kTintSchemes] |= bit;  // (frame -1: every frame; the wheels: both cars)
+                        if (frame < 0 || frame >= 4 || group == scr::kTintWheels) groups[car * scr::kTintSchemes + 1] |= bit;
                     }
                 }
         }
