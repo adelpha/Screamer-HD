@@ -243,9 +243,10 @@ void main() {
         if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
         if ((bits & 32) != 0) flags |= 4;         // texels
         vec4 m2 = texelFetch(u_mats, mi * 3 + 2);  // (its gloss map: glass)
-        if ((flags & 4) != 0 && mode < 2 && m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0) {
+        bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
+        if ((flags & 4) != 0 && mode < 2 && (glossed || m2.w > 0.0)) {
             flags |= 128;
-            flat_color = m2.y + float(f);
+            flat_color = glossed ? m2.y + float(f) : -1.0;  // (-1: matte, no gloss map: a car with them elsewhere)
             // (the nearest that looks the same way, the same for the whole triangle)
             float best = 1.6e9;  // (none within 40000: as painted)
             // (of the whole face: the two triangles of a pane take the same one)
@@ -452,9 +453,10 @@ void main() {
         layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
         if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
         if ((bits & 32) != 0) flags |= 4;
-        if (rc != 0 && (flags & 4) != 0 && mode != 2 && m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0) {
+        bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
+        if (rc != 0 && (flags & 4) != 0 && mode != 2 && (glossed || m2.w > 0.0)) {
             flags |= 128;
-            flat_color = m2.y + float(f);
+            flat_color = glossed ? m2.y + float(f) : -1.0;  // (-1: matte, no gloss map: a car with them elsewhere)
         }
     } else if (mode < 2) {
         mode = 2;
@@ -1274,7 +1276,7 @@ void main() {
             discard;
         }
     }
-    float gloss = (flags & 128) != 0 ? sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r : -1.0;  // (its layer, where a flat polygon has its colour)
+    float gloss = (flags & 128) == 0 ? -1.0 : v_fill2.w < 0.0 ? 0.0 : sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r;  // (its layer, where a flat polygon has its colour)
     vec3 surface = car_surface(mix(c.rgb, vec3(0.75), u_lamps_only) * (screen ? vec3(1.0) : g_light), rc, iz, gloss);
     if (u_lighting > 0.0 && v_emit >= 0.0 && !screen) {
         // (its emission map: those texels glow in their own colour, whatever the light)
@@ -2505,6 +2507,7 @@ struct GlScene::Impl {
         int scale = 1;
         std::vector<char> stock;
         std::vector<char> gloss;  // which of its frames have a gloss map
+        bool matte = false;       // (a car's) its frames without one have no shine: the car has gloss maps elsewhere
     };
     std::vector<Made> mades;
     bool tints_stale = false;  // the tinted frames' originals have changed (retint)
@@ -2583,7 +2586,7 @@ struct GlScene::Impl {
             if (i < mades.size())
                 for (size_t k = 0; k < mades[i].gloss.size() && k < 24; ++k) gloss |= mades[i].gloss[k] ? 1 << k : 0;
             m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), float(e.emit_layer + 1), e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
-                               float(e.gloss_layer), float(gloss), 0.0f});
+                               float(e.gloss_layer), float(gloss), i < mades.size() && mades[i].matte ? 1.0f : 0.0f});
         }
         fill_buffer_texture(2, m.data(), m.size() * sizeof(float));
     }
@@ -3616,6 +3619,15 @@ struct GlScene::Impl {
                 tile(pixels[size_t(e.group)].data() + size_t(e.gloss_layer + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
             }
         });
+        // a car with gloss maps: its frames without one are matte (a skin whose maps are not
+        // all made yet looks flat there, not in the default shine)
+        {
+            std::array<bool, kTintCars> glossy{};
+            for (size_t mi = 0; mi < mats.size(); ++mi)
+                if (const int c = car_of(mi); c >= 0 && !gloss[mi].empty()) glossy[size_t(c)] = true;
+            for (size_t mi = 0; mi < mats.size(); ++mi)
+                if (const int c = car_of(mi); c >= 0) mades[mi].matte = glossy[size_t(c)];
+        }
         // the emission maps (frames without one: nothing)
         parallel(mats.size(), [&](size_t mi) {
             if (emit[mi].empty()) return;
