@@ -44,7 +44,7 @@ constexpr int kProbeDistUnit = 24;
 constexpr int kProbeDataUnit = 25;  // where they are and the ways they look
 constexpr int kMaxProbes = SceneSink::kGlassProbes;   // (as in the shader)
 constexpr int kShadowUnit = 22;  // the shadow picture
-constexpr int kMaxShadows = 16, kShadowGrid = 4, kShadowTile = 512;  // (as in the shaders)
+constexpr int kMaxShadows = 64, kShadowGrid = 8, kShadowTile = 512;  // (as in the shaders)
 constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the vertex shader's)
 constexpr int kCsmUnit = 26;   // (ours) the sun's shadow cascades
 constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
@@ -505,11 +505,11 @@ constexpr const char* kShadowVs = R"(#version 330 core
 uniform samplerBuffer u_tris, u_parts, u_mats;
 uniform isamplerBuffer u_list;
 uniform int u_first, u_anim;
-uniform vec4 u_shadow_c[16];
-uniform vec4 u_shadow_x[16], u_shadow_y[16], u_shadow_l[16];
+uniform vec4 u_shadow_c[64];
+uniform vec4 u_shadow_x[64], u_shadow_y[64], u_shadow_l[64];
 flat out ivec3 v_tex;   // group, layer, its texels have holes
 out vec2 v_at;          // in the texture layer
-const int kGrid = 4;
+const int kGrid = 8;
 void main() {
     ivec2 what = texelFetch(u_list, u_first + gl_VertexID / 3).xy;
     int t = what.x * 12, k = gl_VertexID % 3, inst = what.y * 6;
@@ -770,10 +770,10 @@ float g_lit = 1.0;
 #ifdef SHADOWS
 uniform sampler2D u_shadow_map;
 uniform int u_shadows;            // how many
-uniform vec4 u_shadow_c[16];      // the middle (world, from the camera), the radius
-uniform vec4 u_shadow_x[16], u_shadow_y[16], u_shadow_l[16];  // across, up, towards the light; w: how far it reaches, softness, how dark
+uniform vec4 u_shadow_c[64];      // the middle (world, from the camera), the radius
+uniform vec4 u_shadow_x[64], u_shadow_y[64], u_shadow_l[64];  // across, up, towards the light; w: how far it reaches, softness, how dark
 uniform float u_shadow_pixel;     // a pixel's size at distance 1
-const int kGrid = 4;
+const int kGrid = 8;
 const float kTile = 512.0;
 float shadow_depth(int i, vec2 uv) {
     if (max(abs(uv.x), abs(uv.y)) >= 1.0) return 1.0;
@@ -2159,8 +2159,10 @@ struct GlScene::Impl {
             const SceneObject& o = (*f.objects)[i];
             if (o.radius <= 0) continue;
             const float dist = std::sqrt(o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2]);
-            if (dist > (o.car || o.radius < 400.0f ? 20000.0f : 45000.0f)) continue;
-            order.push_back({o.shadow_only || o.own ? 0.0f : o.car ? dist * 0.5f : dist, i});
+            const float limit = o.car || o.radius < 400.0f ? 20000.0f : 45000.0f;
+            if (dist > limit) continue;
+            // (big things first: their shadows are the ones that would be missed)
+            order.push_back({o.shadow_only || o.own ? 0.0f : o.car ? dist * 0.5f : o.radius >= 400.0f ? dist * 0.3f : dist, i});
         }
         std::sort(order.begin(), order.end());
         for (const auto& [dist, i] : order) {
@@ -2183,7 +2185,12 @@ struct GlScene::Impl {
             const float reach = low ? r + 500.0f / std::max(l[1], 0.2f) : 40000.0f;
             const float strength = std::clamp(sun_strength, 0.0f, 1.0f);
             // (lit: how much of the sun gets past it, the lighting does the rest)
-            const float dark = lighting > 0 && !o.sheltered ? 1.0f : o.sheltered ? 0.45f : 0.3f + 0.25f * strength;
+            float dark = lighting > 0 && !o.sheltered ? 1.0f : o.sheltered ? 0.45f : 0.3f + 0.25f * strength;
+            {  // (faded out towards how far they are drawn, not gone at once)
+                const float od = std::sqrt(o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2]);
+                const float lim = o.car || o.radius < 400.0f ? 20000.0f : 45000.0f;
+                if (!o.own && !o.shadow_only) dark *= std::clamp((lim - od) / (lim * 0.2f), 0.0f, 1.0f);
+            }
             const float soft = o.sheltered ? 0.2f : 0.16f - 0.11f * strength;  // (a weak sun: a hazy one)
             const float values[4][4] = {{o.at[0], o.at[1], o.at[2], r}, {x[0], x[1], x[2], reach}, {y[0], y[1], y[2], soft}, {l[0], l[1], l[2], dark}};
             std::memcpy(shadow_c + k * 4, values[0], sizeof values[0]);
