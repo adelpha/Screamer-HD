@@ -1933,13 +1933,15 @@ void Menu::draw_car_select(MenuUi& s) {
     if (size_t(car) >= a_.car_info.size()) return;
     const MenuCar& c = a_.car_info[size_t(car)];
     centre(c.name, h0 * 3, 0, 2);
-    centre(text(kAutomatic + c.transmission), h0 * -5 + 200, 0, 2);
     const std::vector<int> lines = paint_enabled ? paint_lines() : std::vector<int>{};
+    // (more than three paint lines take the transmission's line too, to fit above the bottom)
+    const bool tall = paint_open_ && lines.size() > 3;
+    if (!tall) centre(text(kAutomatic + c.transmission), h0 * -5 + 200, 0, 2);
     if (paint_open_ && !lines.empty()) {
         // ours: the car's paint, in place of its figures (its tint groups only)
         const size_t base = TintTable::at(car / 2 % kTintCars, car & 1, 1);
         const auto& presets = tint_presets();
-        int y = h1 * -5 + 0xd2;
+        int y = tall ? 198 - int(lines.size()) * h1 : h1 * -5 + 0xd2;
         for (size_t li = 0; li < lines.size(); ++li) {
             const int g = lines[li];
             const int v = std::clamp(int(paint[base + size_t(g - 1)]), 0, int(presets.size()) - 1);
