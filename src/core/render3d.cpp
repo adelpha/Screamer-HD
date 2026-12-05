@@ -290,6 +290,18 @@ void Renderer::draw_model(const Model& model, const Pose& pose, const std::vecto
     model_jobs_.push_back({&model, pose, part_mask});
 }
 
+void Renderer::copy_draws(Renderer& to) const {
+    for (size_t k = 0; k <= model_jobs_.size(); ++k) {
+        if (placements_pending_ && k == placements_at_) to.draw_placements();
+        if (k == model_jobs_.size()) break;
+        const ModelJob& m = model_jobs_[k];
+        Pose pose = m.pose;
+        pose.env = nullptr;
+        pose.shadow_only = false;
+        to.draw_model(*m.model, pose, m.part_mask);
+    }
+}
+
 // The mesh of the track as it is drawn now (made again when that changes).
 void Renderer::find_mesh() {
     use_mesh_ = static_mesh_ && sink_ && sink_->takes_mesh() && !lod_ && !trace_ && track_;

@@ -38,6 +38,8 @@ public:
     void store_probe(int i, const std::array<float, 6>& at) override;
     void end_probes() override;
     void set_glass(bool on) override;
+    void set_live_screen(int material, bool into) override;
+    bool read_live_screen(std::vector<uint8_t>& rgba, int& w, int& h) override;
     void set_motion_blur(float strength, double time) override;
     void set_road_sheen(float strength) override;
     void set_sun_disc(float strength) override;
@@ -61,6 +63,7 @@ public:
     int height() const;
 
 private:
+    void draw_picture(const SceneFrame& frame);
     struct Impl;
     std::unique_ptr<Impl> d_;
 };

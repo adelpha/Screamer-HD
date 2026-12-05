@@ -77,6 +77,7 @@ struct Options {
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
     bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
+    bool live_screen = true;        // --live-screen off: the trackside screens show their animation, not the race (hardware renderer)
     float motion_blur = 1.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
@@ -124,6 +125,7 @@ struct Options {
     int reflections = 2;            // --reflections off|low|high: the cars' reflections cube (hardware renderer)
     bool pure_depth = false;        // --depth pure: depth alone decides what covers what on the track
     std::string dump_cube;          // --dump-cube PREFIX: the reflections cube's faces at the last frame (PNG)
+    std::string dump_screen;        // --dump-screen FILE: the live screen's picture at the last frame (PNG)
     std::string textures_dir;       // --textures DIR; empty: "textures" beside the program
     std::string aspect = "4:3";     // 4:3 | stretch | square | wide
     bool fb_set = false;            // --render-size was given
@@ -430,6 +432,7 @@ bool parse_args(int argc, char** argv, Options& o) {
             }
         }
         else if (a == "--glass") o.glass = std::string(next("--glass")) != "off";
+        else if (a == "--live-screen") o.live_screen = std::string(next("--live-screen")) != "off";
         else if (a == "--lighting") {
             const std::string v = next("--lighting");
             o.lamps_only = v == "lamps";
@@ -468,6 +471,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
         else if (a == "--shadows") o.quality.shadows = std::string(next("--shadows")) != "original";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
+        else if (a == "--dump-screen") o.dump_screen = next("--dump-screen");
         else if (a == "--textures") {
             const std::string v = next("--textures");
             o.textures = v != "off";
@@ -2962,6 +2966,68 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     scr::Pose pose = c.pose;
                     if (!c.parts.empty()) pose.parts = &c.parts;
                     renderer3d.draw_model(c.model, pose);
+                }
+                if (hw_sink) {
+                    // (ours) the trackside screens: the race as a camera beside the track sees it, live, in
+                    // place of their animation (drawn first, from what the view draws, into a picture of its own)
+                    struct LiveScreen {
+                        const char* track;
+                        uint64_t texture;  // texture_hash of the screen's material
+                        float x, y, z, yaw, pitch, zoom;
+                    };
+                    static constexpr LiveScreen kScreens[] = {
+                        {"MAP1", 0xe0d87cd4d81bull, 1027.0f, 1305.0f, -2186.0f, 2030.0f, 1897.0f, 1.3f},  // Megaco's, at the start
+                    };
+                    static const scr::MaterialLibrary* screen_of = nullptr;
+                    static std::string screen_track;
+                    static int screen_mat = -1;
+                    static const LiveScreen* screen = nullptr;
+                    const scr::MaterialLibrary* lib_now = track->materials ? &*track->materials : nullptr;
+                    if (screen_of != lib_now || screen_track != opt.track) {
+                        screen_of = lib_now;
+                        screen_track = opt.track;
+                        screen_mat = -1;
+                        screen = nullptr;
+                        for (const LiveScreen& ls : kScreens) {
+                            if (opt.track != ls.track || !track->materials) continue;
+                            const auto& mats = track->materials->materials();
+                            for (size_t mi = 0; mi < mats.size() && screen_mat < 0; ++mi)
+                                if (scr::texture_hash(*track->materials, mats[mi], track->palette) == ls.texture) screen_mat = int(mi), screen = &ls;
+                        }
+                    }
+                    if (screen && opt.live_screen && !skip_draw) {
+                        static scr::Renderer screen_renderer;
+                        static scr::Framebuffer screen_fb(512, 304);
+                        static const bool threads_set = (screen_renderer.set_threads(std::max(2, int(std::thread::hardware_concurrency()) / 2)), true);
+                        (void)threads_set;
+                        screen_fb.wide = true;
+                        scr::Camera sc = view_cam;
+                        sc.x = screen->x;
+                        sc.y = screen->y;
+                        sc.z = screen->z;
+                        sc.yaw = screen->yaw;
+                        sc.pitch = screen->pitch;
+                        sc.roll = 0;
+                        sc.focal = 128.0f * screen->zoom;
+                        sc.center_y = 100.0f;
+                        screen_renderer.copy_settings(renderer3d);
+                        screen_renderer.set_sink(hw_sink);
+                        hw_sink->set_live_screen(screen_mat, true);
+                        screen_renderer.begin(*track, sc, screen_fb, 0, true);
+                        renderer3d.copy_draws(screen_renderer);
+                        screen_renderer.finish();
+                        screen_renderer.set_sink(nullptr);
+                    }
+                    hw_sink->set_live_screen(screen && opt.live_screen ? screen_mat : -1, false);
+                    if (!opt.dump_screen.empty() && frame + 1 >= opt.frames) {
+                        std::vector<uint8_t> px;
+                        int w = 0, h = 0;
+                        if (hw_sink->read_live_screen(px, w, h)) {
+                            scr::SurfacePtr sf(SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32));
+                            for (int y = 0; y < h; ++y) std::memcpy(static_cast<uint8_t*>(sf->pixels) + y * sf->pitch, px.data() + size_t(y) * size_t(w) * 4, size_t(w) * 4);
+                            scr::save_image(sf.get(), opt.dump_screen);
+                        }
+                    }
                 }
                 renderer3d.flush_geometry();
                 mark(scr::prof::Geometry);

@@ -51,6 +51,7 @@ constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
 constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
 constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
+constexpr int kScreenUnit = 32;  // (ours) the live screen's picture
 constexpr int kBakeUnit = 30;  // (ours) the baked light: the lightmap, the triangles' patches (two)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
@@ -713,6 +714,8 @@ uniform mat3 u_face[6];          // world -> each face's camera
 uniform vec3 u_sun;              // towards the sun, world space
 uniform float u_spec;            // the highlights' strength (0: none)
 uniform float u_sheen;           // (the track mesh) the sun's sheen on the road (0: none)
+uniform ivec3 u_screen;          // (ours) the live screen's material: group, first layer, frames (0: none)
+uniform sampler2D u_screen_pic;  // and the picture it shows (top row first)
 uniform vec3 u_darken_mul, u_darken_add;
 uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10;
 uniform vec4 u_fade;          // on, 1/z where it starts, start depth, range
@@ -1255,6 +1258,12 @@ void main() {
         return;
     }
     vec4 c = sample_group(group, vec3(uv / v_layer, float(layer)), gx, gy);
+    // (ours) the live screen: the picture of the race across the material, lit by itself
+    bool screen = u_screen.z > 0 && group == u_screen.x && layer >= u_screen.y && layer < u_screen.y + u_screen.z;
+    if (screen) {
+        vec2 k = v_layer / size;
+        c = vec4(textureGrad(u_screen_pic, uv / size, gx * k, gy * k).rgb, 1.0);
+    }
     float alpha = 1.0;
     if (mode == 1) {  // transparent texels
         if (u_a2c != 0) {
@@ -1266,14 +1275,14 @@ void main() {
         }
     }
     float gloss = (flags & 128) != 0 ? sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r : -1.0;  // (its layer, where a flat polygon has its colour)
-    vec3 surface = car_surface(mix(c.rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, gloss);
-    if (u_lighting > 0.0 && v_emit >= 0.0) {
+    vec3 surface = car_surface(mix(c.rgb, vec3(0.75), u_lamps_only) * (screen ? vec3(1.0) : g_light), rc, iz, gloss);
+    if (u_lighting > 0.0 && v_emit >= 0.0 && !screen) {
         // (its emission map: those texels glow in their own colour, whatever the light)
         vec3 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy).rgb;
         surface = mix(surface, max(surface, e) + e * 0.25, u_lighting);
     }
 #ifdef GLASS
-    if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10) surface = glass(surface, gloss, iz, -10 - v_shadow);
+    if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10 && !screen) surface = glass(surface, gloss, iz, -10 - v_shadow);
 #endif
     if (u_sheen > 0.0 && (flags & 256) != 0) surface = road_sheen(surface, iz, (flags & 512) != 0);
     o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
@@ -1454,7 +1463,7 @@ struct GlScene::Impl {
     struct SceneLoc {
         GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
-        GLint u_dist = -1, u_probe_n = -1;
+        GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
         GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
@@ -1495,6 +1504,8 @@ struct GlScene::Impl {
             u_refl = gl::GetUniformLocation(p, "u_refl");
             u_dist = gl::GetUniformLocation(p, "u_dist");
             u_probe_n = gl::GetUniformLocation(p, "u_probe_n");
+            u_screen = gl::GetUniformLocation(p, "u_screen");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_screen_pic"), kScreenUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probe_data"), kProbeDataUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probe_dist"), kProbeDistUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probes"), kProbeUnit);
@@ -2392,6 +2403,27 @@ struct GlScene::Impl {
     GLuint ms_fbo = 0, ms_color = 0, ms_depth = 0;
     int w = 0, h = 0, samples = 0;
     bool drawn = false;
+    // (ours) the live screen (set_live_screen): its material, and its picture, kept here while the
+    // picture above is the view's (swapped with it while it is drawn)
+    int screen_mat = -1;
+    bool screen_into = false, screen_pass = false;
+    struct ScreenTarget {
+        GLuint fbo = 0, color = 0, depth = 0, ms_fbo = 0, ms_color = 0, ms_depth = 0;
+        int w = 0, h = 0, samples = 0;
+        bool drawn = false;
+    } screen;
+    void swap_screen() {
+        std::swap(fbo, screen.fbo);
+        std::swap(color, screen.color);
+        std::swap(depth, screen.depth);
+        std::swap(ms_fbo, screen.ms_fbo);
+        std::swap(ms_color, screen.ms_color);
+        std::swap(ms_depth, screen.ms_depth);
+        std::swap(w, screen.w);
+        std::swap(h, screen.h);
+        std::swap(samples, screen.samples);
+        std::swap(drawn, screen.drawn);
+    }
     Quality quality;
     float max_aniso = 1.0f;
     int max_samples = 1;
@@ -2463,6 +2495,9 @@ struct GlScene::Impl {
         if (backdrop_tex) glDeleteTextures(1, &backdrop_tex);
         if (backdrop_prog) gl::DeleteProgram(backdrop_prog);
         free_target();
+        swap_screen();
+        free_target();
+        swap_screen();
         free_cube();
         if (vbo) gl::DeleteBuffers(1, &vbo);
         if (vao) gl::DeleteVertexArrays(1, &vao);
@@ -3927,6 +3962,10 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 }
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
+void GlScene::set_live_screen(int material, bool into) {
+    d_->screen_mat = material;
+    d_->screen_into = into && material >= 0;
+}
 
 void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
 
@@ -4082,6 +4121,19 @@ bool GlScene::read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& 
     return true;
 }
 
+bool GlScene::read_live_screen(std::vector<uint8_t>& rgba, int& w, int& h) {
+    Impl& d = *d_;
+    if (!d.screen.drawn || !d.screen.color) return false;
+    w = d.screen.w;
+    h = d.screen.h;
+    rgba.resize(size_t(w) * size_t(h) * 4);
+    glBindTexture(GL_TEXTURE_2D, d.screen.color);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return true;
+}
+
 void GlScene::set_textures(std::shared_ptr<const TexturePack> pack) {
     if (pack == d_->pack) return;
     d_->pack = std::move(pack);
@@ -4230,9 +4282,31 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
 
 void GlScene::draw_scene(const SceneFrame& f) {
     Impl& d = *d_;
+    if (!d.screen_into || d.cube_face >= 0) {
+        draw_picture(f);
+        return;
+    }
+    // (ours) the live screen's picture: drawn as the view is, into its own (no samples, blur or flare)
+    d.swap_screen();
+    d.screen_pass = true;
+    draw_picture(f);
+    d.screen_pass = false;
+    d.swap_screen();
+    if (d.screen.drawn && d.screen.color) {
+        glBindTexture(GL_TEXTURE_2D, d.screen.color);
+        gl::GenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, std::max(1.0f, d.max_aniso));
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+}
+
+void GlScene::draw_picture(const SceneFrame& f) {
+    Impl& d = *d_;
     const prof::Zone zone(d.cube_face >= 0 ? "cube: GL" : "scene: GL");
     const gl::GpuZone gpu_zone(d.cube_face >= 0 ? "cube face" : "scene");
-    const int ns = d.quality.msaa > 0 ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
+    const int ns = d.quality.msaa > 0 && !d.screen_pass ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
     const bool cube = d.cube_face >= 0;  // (a face of the reflections' cube: set_cube_face)
     if (!f.track || !f.cam || f.width <= 0 || f.height <= 0) return;
     if (cube ? !d.ensure_cube(f.width, f.height) : !d.ensure_target(f.width, f.height, ns)) return;
@@ -4345,6 +4419,18 @@ void GlScene::draw_scene(const SceneFrame& f) {
         gl::Uniform1f(l.u_grad_scale, linear ? 1.0f : std::exp2(std::log2(std::max(0.01f, f.mip_sharpness)) - 0.5f));
         gl::Uniform1i(l.u_linear, linear ? 1 : 0);
         gl::Uniform1i(l.u_fog, d.quality.fog ? 1 : 0);
+        {
+            // (ours) the live screen (not in its own picture, nor in the cube's faces)
+            const bool show = !cube && !d.screen_pass && d.screen_mat >= 0 && d.screen.drawn && size_t(d.screen_mat) < d.entries.size() &&
+                              d.entries[size_t(d.screen_mat)].group >= 0;
+            const Impl::Entry* e = show ? &d.entries[size_t(d.screen_mat)] : nullptr;
+            gl::Uniform3i(l.u_screen, e ? e->group : -1, e ? e->layer : 0, e ? e->frames : 0);
+            if (e) {
+                gl::ActiveTexture(GLenum(GL_TEXTURE0 + kScreenUnit));
+                glBindTexture(GL_TEXTURE_2D, d.screen.color);
+                gl::ActiveTexture(GL_TEXTURE0);
+            }
+        }
         gl::Uniform1i(l.u_a2c, samples ? 1 : 0);
         {
             // the cars' reflections (not in the cube's own faces) and highlights
@@ -4715,7 +4801,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
-    const bool blur = !cube && mesh && d.blur_strength > 0 && d.ensure_blur();
+    const bool blur = !cube && !d.screen_pass && mesh && d.blur_strength > 0 && d.ensure_blur();
     if (blur) {
         // the road where it is what shows, again, into the mask beside the picture
         const gl::GpuZone z("motion blur mask");
@@ -4743,11 +4829,11 @@ void GlScene::draw_scene(const SceneFrame& f) {
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
         gl::DrawBuffers(1, &picture_buffer);
     }
-    const bool flare = !cube && !f.backdrop && d.sun_disc > 0;
+    const bool flare = !cube && !d.screen_pass && !f.backdrop && d.sun_disc > 0;
     if (flare) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
         d.test_sun(f, samples);
-    } else {
+    } else if (!d.screen_pass) {
         d.flare_pending = false;
     }
     glDisable(GL_BLEND);
@@ -4769,7 +4855,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (blur) d.draw_blur(f);
-    else d.blur_have_prev = false;
+    else if (!d.screen_pass) d.blur_have_prev = false;
     if (flare) d.draw_flare(f);
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
