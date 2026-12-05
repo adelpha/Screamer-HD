@@ -493,3 +493,21 @@ TEST_CASE("track edits: a flat over picked corners, its texture and tiles, kept 
     l.points = {{0, 0, 0}, {1000, 0, 0}, {2000, 0, 0}};
     CHECK(!scr::make_flat(t, l, lp, lm));
 }
+
+TEST_CASE("track edits: corners lined up between the first and the last picked") {
+    scr::Track t = two_pieces();
+    t.welds.assign(2, {});
+    scr::TrackEditor e(t, t.welds, {});
+    const int a = corner(e, 0, 0, 0), m = corner(e, 0, 1000, 0), b = corner(e, 0, 1000, 1000);
+    REQUIRE(m >= 0);
+    e.select({a}, false);
+    e.select({m}, true);
+    CHECK(!e.line_up());  // two: no line to put anything on
+    e.select({b}, true);
+    REQUIRE(e.line_up());
+    // (1000, 0) onto the line from (0, 0) to (1000, 1000): its nearest point, half way
+    const auto p = e.position(m);
+    CHECK(std::fabs(p[0] - 500.0f) < 1.0f);
+    CHECK(std::fabs(p[2] - 500.0f) < 1.0f);
+    CHECK(e.position(a) == e.corners()[size_t(a)].file);  // the ends stay
+}

@@ -239,6 +239,9 @@ public:
     bool meet_in(const std::array<float, 3>& middle, float radius);
     void draw_ball(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& middle, float radius, const Colors& colors) const;
     bool nudge(float dx, float dy, float dz);  // every selected corner, world axes
+    // The picked corners between the first and the last picked onto the straight line through
+    // those two (each to its nearest point of it). False with fewer than three, or nothing moved.
+    bool line_up();
     // What is picked turned about its middle: axis (world, any length but nought) and degrees.
     bool rotate(const std::array<float, 3>& axis, float degrees);
     // And made larger or smaller about its middle: along an axis (unit length), or (null) every way.

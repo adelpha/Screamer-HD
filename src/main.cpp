@@ -1962,6 +1962,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_ball = false;
                     } else if (k == SDLK_ESCAPE && !editor->selection().empty()) {
                         editor->clear_selection();
+                    } else if (k == SDLK_L && ctrl && !ev.key.repeat) {
+                        if (editor->line_up()) edit_changed("LINED UP BETWEEN THE FIRST AND THE LAST PICKED");
+                        else edit_note = "PICK THREE CORNERS OR MORE: THE FIRST AND THE LAST SAY WHERE THE LINE GOES";
                     } else if (k == SDLK_L && !ev.key.repeat) {
                         edit_ball = !edit_ball;
                         edit_note = edit_ball ? "BALL: WHEEL SIZES IT, ENTER JOINS" : "";
@@ -3256,7 +3259,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
-                        "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
+                        "M MEET HALF WAY   J JOIN ONTO THE FIRST   CTRL+L LINE UP BETWEEN THE FIRST AND LAST PICKED   DEL PUT BACK",
                         "CTRL+F FLAT OVER THE PICKED CORNERS   , . ITS TEXTURE (I: THE ONE UNDER THE MOUSE)   ; ' TILES ACROSS (SHIFT: ALONG)   / TURN",
                         edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",

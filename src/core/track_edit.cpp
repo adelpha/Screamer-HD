@@ -1827,6 +1827,29 @@ bool TrackEditor::nudge(float dx, float dy, float dz) {
     return true;
 }
 
+bool TrackEditor::line_up() {
+    std::vector<int> picked;
+    for (const auto& item : selection_)
+        for (const int c : item)
+            if (std::find(picked.begin(), picked.end(), c) == picked.end()) picked.push_back(c);
+    if (picked.size() < 3) return false;
+    const auto a = position(picked.front()), b = position(picked.back());
+    const std::array<float, 3> d{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if (!(dd > 1.0f)) return false;
+    const State before = state();
+    for (size_t i = 1; i + 1 < picked.size(); ++i) {
+        const auto p = position(picked[i]);
+        // (the nearest point of the line: each slides square onto it)
+        const float t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / dd;
+        set_position(picked[i], {a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t});
+    }
+    if (state() == before) return false;
+    remember(before);
+    commit();
+    return true;
+}
+
 bool TrackEditor::rotate(const std::array<float, 3>& axis, float degrees) {
     std::array<float, 3> mid{};
     const float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
