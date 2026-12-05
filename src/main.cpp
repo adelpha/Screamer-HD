@@ -1815,7 +1815,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         if (editing) set_editing(true);
     };
     auto edit_changed = [&](const char* what) {
-        char buf[96];
+        char buf[192];
         std::snprintf(buf, sizeof buf, "%s  %zu GAPS LEFT", what, editor->gaps().size());
         edit_note = buf;
         const std::string& path = editor->pure() ? pure_edits_path : track_edits_path;
@@ -1823,6 +1823,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (editor->edits().save(path)) editor->mark_saved();
             else edit_note = "CANNOT SAVE " + path;
         }
+    };
+    // the first picked flat: its texture and how it lies
+    auto flat_note = [&]() {
+        const auto flats = editor->picked_flats();
+        if (flats.empty()) return std::string("FLAT MADE");
+        const scr::MeshOp& op = *flats.front();
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "FLAT: TEXTURE %d  %s  TURNED %d   %zu PICKED", op.material,
+                      op.tiles == std::array<int, 2>{1, 1} ? "STRETCHED TO FIT" : (std::to_string(op.tiles[0]) + " ACROSS X " + std::to_string(op.tiles[1]) + " ALONG").c_str(),
+                      op.quarters * 90, flats.size());
+        return std::string(buf);
     };
     // what is picked turned about the axis, so many steps ([ and ], the mouse wheel)
     auto edit_turn = [&](float steps, bool shift, bool ctrl) {
@@ -2015,6 +2026,36 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_note = edit_road_lock ? "ROAD LOCKED: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED" : "ROAD UNLOCKED";
                     } else if (k == SDLK_K && !ev.key.repeat) {
                         if (editor->select_piece()) edit_note = "THE WHOLE PIECE";
+                    } else if (k == SDLK_F && ctrl && !ev.key.repeat) {
+                        std::string why;
+                        if (editor->make_flat(&why)) edit_changed(flat_note().c_str());
+                        else edit_note = why;
+                    } else if (!ev.key.repeat && (ev.key.scancode == SDL_SCANCODE_COMMA || ev.key.scancode == SDL_SCANCODE_PERIOD ||
+                                                  ev.key.scancode == SDL_SCANCODE_SEMICOLON || ev.key.scancode == SDL_SCANCODE_APOSTROPHE ||
+                                                  ev.key.scancode == SDL_SCANCODE_SLASH || k == SDLK_I)) {
+                        // the picked flats: their texture (, . the one before or after, I the one under the mouse),
+                        // its repeats (; ' fewer or more across, with Shift along) and its quarter turns (/)
+                        const SDL_Scancode sc = ev.key.scancode;
+                        bool done = false;
+                        if (editor->picked_flats().empty()) {
+                            edit_note = "PICK A FLAT FIRST (CTRL+F MAKES ONE)";
+                        } else {
+                            if (sc == SDL_SCANCODE_COMMA || sc == SDL_SCANCODE_PERIOD) {
+                                done = editor->flat_texture((sc == SDL_SCANCODE_PERIOD ? 1 : -1) * (shift ? 10 : 1));
+                            } else if (k == SDLK_I) {
+                                float wx, wy, mx, my;
+                                SDL_GetMouseState(&wx, &wy);
+                                mouse_to_fb(wx, wy, mx, my);
+                                done = editor->flat_texture_of(editor->pick_face(cam, fb, mx, my));
+                            } else if (sc == SDL_SCANCODE_SEMICOLON || sc == SDL_SCANCODE_APOSTROPHE) {
+                                const int by = sc == SDL_SCANCODE_APOSTROPHE ? 1 : -1;
+                                done = editor->flat_tiles(shift ? 0 : by, shift ? by : 0);
+                            } else {
+                                done = editor->flat_turn();
+                            }
+                            if (done) edit_changed(flat_note().c_str());
+                            else edit_note = flat_note();
+                        }
                     } else if ((k == SDLK_F || k == SDLK_V) && !ev.key.repeat) {
                         float wx, wy, mx, my;
                         SDL_GetMouseState(&wx, &wy);
@@ -2025,7 +2066,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         } else if (k == SDLK_F) {
                             editor->select_face(f, shift);
                             char buf[80];
-                            const scr::Model& m = track->objects[size_t(track->placements[size_t(f.placement)].object)];
+                            const scr::Model& m = scr::base_model(*track, size_t(f.placement));
                             std::snprintf(buf, sizeof buf, "FACE %d OF %s (PIECE %d)  %zu PICKED", f.face,
                                           size_t(f.part) < m.parts.size() ? m.parts[size_t(f.part)].name.c_str() : "?", f.placement,
                                           editor->selected_faces().size());
@@ -3216,6 +3257,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
+                        "CTRL+F FLAT OVER THE PICKED CORNERS   , . ITS TEXTURE (I: THE ONE UNDER THE MOUSE)   ; ' TILES ACROSS (SHIFT: ALONG)   / TURN",
                         edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
                         editor->road_locked() ? "U ROAD LOCKED (ITS FACES, CORNERS AND PIECES CANNOT BE PICKED): UNLOCK" : "U LOCK THE ROAD: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED",

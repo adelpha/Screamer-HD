@@ -439,3 +439,57 @@ TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours foll
     REQUIRE(e.hide_faces());
     CHECK(scr::drawn_model(t, 0).parts[0].faces[2].count == 0);
 }
+TEST_CASE("track edits: a flat over picked corners, its texture and tiles, kept in the file") {
+    scr::Track t = two_pieces(2000);
+    t.welds.assign(2, {});
+    const auto base = t.welds;
+    scr::TrackEdits named;
+    named.track = "TEST";
+    scr::TrackEditor e(t, base, named, true);
+    // three corners of the first piece and one of the second: a flat between them
+    const int c0 = corner(e, 0, 0, 0), c1 = corner(e, 0, 1000, 0), c2 = corner(e, 1, 1000, 1000), c3 = corner(e, 1, 0, 1000);
+    REQUIRE(c0 >= 0);
+    REQUIRE(c3 >= 0);
+    std::string why;
+    e.select({c0}, false);
+    e.select({c1}, true);
+    CHECK(!e.make_flat(&why));  // two are not enough
+    e.select({c3}, true);  // (out of order round it: the outline is the same)
+    e.select({c2}, true);
+    REQUIRE(e.make_flat(&why));
+    REQUIRE(t.placements.size() == 3);
+    const scr::Model& m = scr::drawn_model(t, 2);
+    REQUIRE(m.parts.size() == 1);
+    CHECK(m.parts[0].vertices.size() == 4);
+    CHECK(m.parts[0].faces.size() == 2);  // one face a side
+    CHECK(m.parts[0].faces[0].count == 4);
+    CHECK(m.parts[0].faces[0].normal[1] == -m.parts[0].faces[1].normal[1]);
+    REQUIRE(e.picked_flats().size() == 1);
+    // the texture three times across, twice along: the corners' texture spots that far apart
+    REQUIRE(e.flat_tiles(2, 1));
+    const auto& uvs = scr::drawn_model(t, 2).parts[0].uvs;
+    int top_u = 0, top_v = 0;
+    for (const auto& uv : uvs) top_u = std::max<int>(top_u, uv[0]), top_v = std::max<int>(top_v, uv[1]);
+    CHECK(top_u == 768);
+    CHECK(top_v == 512);
+    CHECK(e.flat_turn());
+    REQUIRE(e.undo());
+    // written and read back
+    scr::TrackEdits back;
+    REQUIRE(back.parse(e.edits().serialize()));
+    REQUIRE(back.ops.size() == 1);
+    CHECK(back.ops[0] == e.edits().ops[0]);
+    CHECK((back.ops[0].tiles == std::array<int, 2>{3, 2}));
+    // an L of six corners: cut into triangles, both sides
+    scr::MeshOp l;
+    l.kind = scr::MeshOp::Flat;
+    l.points = {{0, 0, 0}, {2000, 0, 0}, {2000, 0, 1000}, {1000, 0, 1000}, {1000, 0, 2000}, {0, 0, 2000}};
+    scr::Placement lp;
+    scr::Model lm;
+    REQUIRE(scr::make_flat(t, l, lp, lm));
+    CHECK(lm.parts[0].faces.size() == 8);  // four triangles a side
+    for (const scr::Face& f : lm.parts[0].faces) CHECK(f.count == 3);
+    // in a line: nothing
+    l.points = {{0, 0, 0}, {1000, 0, 0}, {2000, 0, 0}};
+    CHECK(!scr::make_flat(t, l, lp, lm));
+}

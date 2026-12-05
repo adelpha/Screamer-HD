@@ -29,6 +29,11 @@
 //   turn <placement> <x> <y> <z>                 all of it was turned (axis times thousandths of a degree,
 //                                                world axes; the corners' moves say where to): its
 //                                                texture turns with it
+//   flat <material> <across> <along> <quarters> <n> <x y z>...
+//                                                a new piece: a flat over n spots (world axes), seen from
+//                                                both sides, the material's texture over it that many times
+//                                                across and along (1 1: stretched to fit), turned so many
+//                                                quarters; numbered on with the copies, in order
 
 #include "core/framebuffer.h"
 #include "core/render3d.h"
@@ -36,6 +41,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -53,12 +59,25 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide, Copy, Tile, Turn };
+    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
+    // Flat: the material (its number in the track's table), the texture's repeats across and
+    // along, its quarter turns, the corners (world axes)
+    int material = 0;
+    std::array<int, 2> tiles{1, 1};
+    int quarters = 0;
+    std::vector<std::array<int, 3>> points;
     bool operator==(const MeshOp&) const = default;
 };
+
+// The flat a Flat operation makes: its placement (at the middle of its corners) and its model,
+// one part, every face twice (a side each way). False when there is nothing to make (fewer than
+// three corners apart, all in a line, or too far apart for an object).
+bool make_flat(const Track& t, const MeshOp& op, Placement& placement, Model& model);
+// The model a placement is (its object, or the flat made for it) before the pure edits' operations.
+const Model& base_model(const Track& t, size_t placement);
 
 struct TrackEdits {
     std::string track;    // e.g. "MAP1H"
@@ -184,6 +203,17 @@ public:
     // Every picked face cut up (its parts are picked then); a corner added to the face at mx, my
     // (picked then); the picked faces not drawn. Pure edits only: false otherwise.
     bool split_faces();
+    // (pure edits) A flat over the picked corners (three or more spots), with the texture of a face
+    // of the first: picked then. why: what was wrong.
+    bool make_flat(std::string* why);
+    // The flats picked (their operations: the copies' the ones they copy), and what to do to them:
+    // the next texture (step: so many on, textures only), the texture of a face, so many more
+    // repeats across and along (at least one), a quarter turn more.
+    std::vector<const MeshOp*> picked_flats() const;
+    bool flat_texture(int step);
+    bool flat_texture_of(const FaceRef& f);
+    bool flat_tiles(int across, int along);
+    bool flat_turn();
     bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
     bool hide_faces();
     // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.
@@ -257,6 +287,8 @@ private:
     void move_born(const FaceRef& f, const Born& born);
     FaceRef source_face(const FaceRef& drawn) const;
     bool mesh_op(const MeshOp& op, std::vector<FaceRef>* made);
+    std::vector<int> flat_ops() const;  // per placement: its Flat operation (-1: none)
+    bool change_flats(const std::function<bool(MeshOp&)>& change);
     void find_gaps();
 
     Track& track_;
