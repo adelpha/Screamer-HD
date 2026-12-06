@@ -414,12 +414,14 @@ const std::vector<TintPreset>& tint_presets() {
 Rgb8 tint_texel(int grey, double mean, Rgb8 c) {
     mean = std::clamp(mean, 1.0, 254.0);
     const double k = grey / mean;
+    // brighter than the mean: the colour scaled up until its brightest channel is full (keeps
+    // its saturation, as lit paint does), then towards white (white at grey 255)
+    const double top = std::max({c.r, c.g, c.b, uint8_t(1)}) / 255.0;
+    const double first = std::min(k, std::max(1.0, 1.0 / top));
+    const double whiten = k > first ? std::min(1.0, (k - first) / std::max(1e-6, 255.0 / mean - first)) : 0.0;
     const auto ch = [&](uint8_t v) {
-        const double cv = v / 255.0;
-        double o;
-        if (k <= 1.0) o = cv * k;
-        else o = cv + (1.0 - cv) * std::min(1.0, (k - 1.0) / (255.0 / mean - 1.0));
-        return uint8_t(std::clamp(std::lround(o * 255.0), 0l, 255l));
+        const double o = std::min(1.0, v / 255.0 * first);
+        return uint8_t(std::clamp(std::lround((o + (1.0 - o) * whiten) * 255.0), 0l, 255l));
     };
     return {ch(c.r), ch(c.g), ch(c.b)};
 }

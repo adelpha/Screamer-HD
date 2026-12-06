@@ -2525,6 +2525,16 @@ struct GlScene::Impl {
     // per car, scheme and group: the average grey of its tint layers and the original colour there
     struct TintStat {
         double grey = 0, r = 0, g = 0, b = 0, n = 0;
+        // (the paint's own colour: its texels weighted by how coloured they are, so that white
+        // stripes, dark lines and shading do not wash it out)
+        double wr = 0, wg = 0, wb = 0, w = 0;
+        Rgb8 colour() const {
+            if (w <= n * 0.02 || w <= 0)
+                return {uint8_t(std::lround(r / n)), uint8_t(std::lround(g / n)), uint8_t(std::lround(b / n))};
+            const double m = std::max({wr, wg, wb}) / w;
+            const double k = m > 255.0 ? 255.0 / m : 1.0;
+            return {uint8_t(std::lround(wr / w * k)), uint8_t(std::lround(wg / w * k)), uint8_t(std::lround(wb / w * k))};
+        }
     };
     std::map<size_t, TintStat> tint_stats;  // by TintTable::at
     TintTable tints, tints_made;            // the colours wanted, and those the layers hold
@@ -3405,10 +3415,17 @@ struct GlScene::Impl {
             for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < tf.stock.pixels.size(); i += 4) {
                 if (img.pixels[i + 3] < 128) continue;
                 st.grey += (img.pixels[i] + img.pixels[i + 1] + img.pixels[i + 2]) / 3.0;
-                st.r += tf.stock.pixels[i];
-                st.g += tf.stock.pixels[i + 1];
-                st.b += tf.stock.pixels[i + 2];
+                const double r = tf.stock.pixels[i], g = tf.stock.pixels[i + 1], b = tf.stock.pixels[i + 2];
+                st.r += r;
+                st.g += g;
+                st.b += b;
                 st.n += 1;
+                const double hi = std::max({r, g, b}), lo = std::min({r, g, b});
+                const double sat = hi > 8.0 ? (hi - lo) / hi : 0.0, wt = sat * sat;
+                st.wr += r * wt;
+                st.wg += g * wt;
+                st.wb += b * wt;
+                st.w += wt;
             }
         }
     }
@@ -3761,8 +3778,7 @@ struct GlScene::Impl {
                 const auto st = tint_stats.find(TintTable::at(tf.car, tf.scheme, group));
                 if (st != tint_stats.end() && st->second.n > 0) {
                     mean = st->second.grey / st->second.n;
-                    c = {uint8_t(std::lround(st->second.r / st->second.n)), uint8_t(std::lround(st->second.g / st->second.n)),
-                         uint8_t(std::lround(st->second.b / st->second.n))};
+                    c = st->second.colour();
                 }
                 if (auto want = tints.get(tf.car, tf.scheme, group)) c = *want;
             }
