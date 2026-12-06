@@ -141,7 +141,7 @@ private:
     // per hash and frame: the tint layers (group, file)
     std::map<uint64_t, std::map<int, std::vector<std::pair<int, std::string>>>> layers_;
     // per hash and frame: the gloss map
-    std::map<uint64_t, std::map<int, std::string>> gloss_;
+    std::map<uint64_t, std::map<int, std::vector<std::string>>> gloss_;  // (a layer's part each, or one)
     // per hash and frame: the emission map
     std::map<uint64_t, std::map<int, std::string>> emit_;
     // per hash and frame: the brake lights' map

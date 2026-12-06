@@ -144,6 +144,9 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
             else if (w == "glow") *layer = kGlowLayer;
             else if (w == "tintwheel") *layer = kTintWheels;
             else if (w.size() == 5 && w.compare(0, 4, "tint") == 0 && w[4] >= '1' && w[4] < char('1' + kTintGroups)) *layer = w[4] - '0';
+            // (a layer's own part of the gloss map, _tint1_gloss, _notint_gloss: put together
+            // with the frame's other parts into its gloss map)
+            if (*layer >= 0 && *layer <= kTintGroups && next + 1 < words.size() && words[next + 1] == "gloss") *layer = kGlossLayer;
         }
         return true;
     }
@@ -177,7 +180,7 @@ TexturePack TexturePack::scan(const std::string& dir) {
         int frame, layer;
         if (!parse_texture_name(f.filename().string(), hash, frame, &layer)) continue;
         if (layer == kGlossLayer) {
-            p.gloss_[hash].emplace(frame, f.string());
+            p.gloss_[hash][frame].push_back(f.string());
             continue;
         }
         if (layer == kEmitLayer) {
@@ -286,18 +289,33 @@ std::optional<RgbaImage> TexturePack::load_gloss(uint64_t hash, int frame) const
     auto f = it->second.find(frame);
     if (f == it->second.end()) f = it->second.find(-1);
     if (f == it->second.end()) return std::nullopt;
-    SurfacePtr s = load_image_rgba(f->second);
-    if (!s) {
-        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
-        return std::nullopt;
-    }
+    // (several files, a layer's part each: one over the other, each where it covers (alpha),
+    // in name order; the first's size)
+    std::vector<std::string> files = f->second;
+    std::sort(files.begin(), files.end());
     RgbaImage img;
-    img.width = s->w;
-    img.height = s->h;
-    img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
-    for (int y = 0; y < s->h; ++y)
-        std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
-                    size_t(s->w) * 4);
+    for (const std::string& file : files) {
+        SurfacePtr s = load_image_rgba(file);
+        if (!s) {
+            SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
+            continue;
+        }
+        if (img.pixels.empty()) {
+            img.width = s->w;
+            img.height = s->h;
+            img.pixels.assign(size_t(s->w) * size_t(s->h) * 4, 0);
+        }
+        for (int y = 0; y < img.height; ++y)
+            for (int x = 0; x < img.width; ++x) {
+                const int sx = x * s->w / img.width, sy = y * s->h / img.height;
+                const uint8_t* src = static_cast<const uint8_t*>(s->pixels) + size_t(sy) * size_t(s->pitch) + size_t(sx) * 4;
+                uint8_t* dst = img.pixels.data() + (size_t(y) * size_t(img.width) + size_t(x)) * 4;
+                const int a = src[3];
+                for (int c = 0; c < 3; ++c) dst[c] = uint8_t((src[c] * a + dst[c] * (255 - a) + 127) / 255);
+                dst[3] = uint8_t(std::max<int>(dst[3], a));
+            }
+    }
+    if (img.pixels.empty()) return std::nullopt;
     return img;
 }
 
