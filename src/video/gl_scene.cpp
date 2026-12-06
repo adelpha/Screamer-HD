@@ -2637,6 +2637,7 @@ struct GlScene::Impl {
     std::map<const ObjectMesh*, std::pair<uint64_t, std::vector<BrakeLight>>> brake_lights;
     std::map<int, std::vector<uint8_t>> brake_masks;  // by material: its texels that light up (empty: none)
     const MaterialLibrary* brake_masks_of = nullptr;
+    const TexturePack* brake_masks_pack = nullptr;
     GLuint glow_prog = 0;
     GLint glow_loc[3]{};
     bool glow_tried = false;
@@ -2644,6 +2645,25 @@ struct GlScene::Impl {
         auto it = brake_masks.find(mi);
         if (it != brake_masks.end()) return it->second;
         std::vector<uint8_t> mask;
+        // a glow map in the texture pack (_glow): its opaque texels, in place of those found
+        const uint64_t h = pack && mi >= 0 && size_t(mi) < mades.size() ? mades[size_t(mi)].hash : 0;
+        const std::vector<int> glow = h ? pack->glow_frames(h) : std::vector<int>{};
+        if (!glow.empty() && lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
+            const Material& m = lib->materials()[size_t(mi)];
+            if (m.width > 0 && m.height > 0) {
+                mask.assign(size_t(m.width) * size_t(m.height), 0);
+                for (const int gf : glow) {
+                    const auto img = pack->load_glow(h, gf);
+                    if (!img || img->width <= 0 || img->height <= 0) continue;
+                    for (int y = 0; y < img->height; ++y)
+                        for (int x = 0; x < img->width; ++x)
+                            if (img->pixels[(size_t(y) * size_t(img->width) + size_t(x)) * 4 + 3] >= 128)
+                                mask[size_t(y * m.height / img->height) * size_t(m.width) + size_t(x * m.width / img->width)] = 1;
+                }
+                if (std::find(mask.begin(), mask.end(), uint8_t(1)) == mask.end()) mask.clear();
+            }
+            return brake_masks.emplace(mi, std::move(mask)).first->second;
+        }
         if (lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
             const Material& m = lib->materials()[size_t(mi)];
             const int frames = texture_frames(m);
@@ -2735,10 +2755,11 @@ struct GlScene::Impl {
             }
         }
         if (!glow_prog) return;
-        if (brake_masks_of != lib) {  // (another track's materials)
+        if (brake_masks_of != lib || brake_masks_pack != pack.get()) {  // (another track's materials, or other textures)
             brake_masks.clear();
             brake_lights.clear();
             brake_masks_of = lib;
+            brake_masks_pack = pack.get();
         }
         const Camera& cam = *f.cam;
         const Mat3 v = view_matrix(cam);

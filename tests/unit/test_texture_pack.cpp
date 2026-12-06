@@ -154,6 +154,8 @@ TEST_CASE("textures: tint layers in replacement names") {
     CHECK(scr::parse_texture_name("brx_00_6e4d9112dcfb_f1_tintwheel.png", h, f, &layer));
     CHECK(layer == scr::kTintWheels);
     CHECK(f == 1);
+    CHECK(scr::parse_texture_name("rauto_16_paint1_f4a6531cc1f7_f0_glow.png", h, f, &layer));
+    CHECK(layer == scr::kGlowLayer);
     CHECK(scr::parse_texture_name("MV_mauto_00_paint1_42bd6ae8d27d_f0_gloss.png", h, f, &layer));
     CHECK(layer == scr::kGlossLayer);
     CHECK(f == 0);

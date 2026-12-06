@@ -116,6 +116,10 @@ public:
     // colour and light what is near; black or transparent: nothing), or one for them all.
     bool has_emit(uint64_t hash, int frame) const;
     std::optional<RgbaImage> load_emit(uint64_t hash, int frame) const;
+    // (ours) Where a car's brake lights are (_glow: its opaque texels), for the hardware renderer's
+    // brake light glow; the frames whose maps there are (-1: one for them all).
+    std::vector<int> glow_frames(uint64_t hash) const;
+    std::optional<RgbaImage> load_glow(uint64_t hash, int frame) const;
     // group (0: _notint) and picture of each layer
     std::vector<std::pair<int, RgbaImage>> load_layers(uint64_t hash, int frame) const;
     // the tint groups (1..kTintGroups) of each frame's layers (frame -1: every frame)
@@ -140,6 +144,8 @@ private:
     std::map<uint64_t, std::map<int, std::string>> gloss_;
     // per hash and frame: the emission map
     std::map<uint64_t, std::map<int, std::string>> emit_;
+    // per hash and frame: the brake lights' map
+    std::map<uint64_t, std::map<int, std::string>> glow_;
     TintTable tints_;
     std::string studio_;
 };
@@ -152,6 +158,7 @@ RgbaImage resample(const RgbaImage& img, int w, int h);
 // and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer: _gloss, kEmitLayer: _emit).
 constexpr int kGlossLayer = 100;
 constexpr int kEmitLayer = 101;
+constexpr int kGlowLayer = 102;  // _glow
 bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
 
 } // namespace scr
