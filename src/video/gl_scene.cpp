@@ -1364,11 +1364,11 @@ float depth_value(float tz) {
 }
 void main() {
     float r = length(v_q);
-    float glow = exp(-r * 1.5) * 1.6 + exp(-r * 0.6) * 0.5;
-    float streak = exp(-abs(v_q.y) * 4.0) * exp(-abs(v_q.x) * 0.55) * 0.8;
+    float glow = exp(-r * 1.5) * 0.9 + exp(-r * 0.6) * 0.3;
+    float streak = exp(-abs(v_q.y) * 4.0) * exp(-abs(v_q.x) * 0.55) * 0.45;
     float edge = 1.0 - smoothstep(0.75, 1.0, max(abs(v_q.x) / 5.0, abs(v_q.y) / 2.0));
-    // (a hot middle, nearly white)
-    vec3 core = vec3(1.0, 0.6, 0.4) * exp(-r * 3.0) * 1.4 * u_gc[v_id].r;
+    // (a hot middle, orange-red: red rather than white)
+    vec3 core = vec3(1.0, 0.3, 0.12) * exp(-r * 3.0) * 0.6 * u_gc[v_id].r;
     vec3 c = (u_gc[v_id].rgb * (glow + streak) + core) * edge;
     gl_FragDepth = depth_value(u_gl[v_id].z);
     o_color = vec4(c, 1.0);
@@ -2836,7 +2836,7 @@ struct GlScene::Impl {
                 if (x < -radius * 5 || y < -radius * 5 || x > float(f.width) + radius * 5 || y > float(f.height) + radius * 5) continue;
                 const float amount = brake_glow * face * std::clamp(std::sqrt(l.w / 40.0f), 0.4f, 1.0f);
                 pos.insert(pos.end(), {x, y, 1.0f / std::max(1.0f, d - 40.0f), radius});
-                col.insert(col.end(), {1.0f * amount, 0.12f * amount, 0.04f * amount, 0.0f});
+                col.insert(col.end(), {1.0f * amount, 0.06f * amount, 0.02f * amount, 0.0f});
             }
         }
         if (pos.empty()) return;
