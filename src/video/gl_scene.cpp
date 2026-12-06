@@ -810,14 +810,15 @@ float sun_light(vec3 p, vec3 n, float d) {
         float facing = smoothstep(0.02, 0.2, dot(n, u_shadow_l[i].xyz));
         if (facing <= 0.0) continue;
         float z = along / (2.0 * r) + 0.5 - 4.0 / (2.0 * r);
-        float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         // what is between it and the sun: how far off, so how soft
         float soft = u_shadow_y[i].w;
         float wide = clamp(soft * (along + r) / r, 8.0 / kTile, 40.0 / kTile);  // (twice the widest penumbra)
         float sum = 0.0, count = 0.0;
-        for (int k = 0; k < 16; ++k) {
-            float t = (float(k) + 0.5) / 16.0;
-            float b = a + float(k) * 2.3999632;
+        // (the same taps for every pixel: with them turned per pixel, a pixel at the penumbra's
+        // edge whose taps all missed came out lit among shaded ones, and fizzed as it moved)
+        for (int k = 0; k < 32; ++k) {
+            float t = (float(k) + 0.5) / 32.0;
+            float b = float(k) * 2.3999632;
             float m = shadow_depth(i, uv + sqrt(t) * wide * vec2(cos(b), sin(b)));
             if (m < z && m < 0.9999) {
                 sum += m;
@@ -831,9 +832,10 @@ float sun_light(vec3 p, vec3 n, float d) {
         float radius = clamp(soft * gap / r, max(3.0 / kTile, u_shadow_pixel * d / r), 20.0 / kTile);
         int taps = int(clamp(radius * kTile * 4.0, 20.0, 64.0));
         float s = 0.0;
+        // (the same taps for every pixel too: turned per pixel they left a fine grain)
         for (int k = 0; k < taps; ++k) {
             float t = (float(k) + 0.5) / float(taps);
-            float b = a + float(k) * 2.3999632;
+            float b = float(k) * 2.3999632;
             s += shadow_test(i, uv + sqrt(t) * radius * vec2(cos(b), sin(b)), z);
         }
         s = s / float(taps) * facing * (1.0 - smoothstep(0.75, 1.0, along / u_shadow_x[i].w));
