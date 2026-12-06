@@ -1672,7 +1672,6 @@ void Menu::handle_keys(const MenuKeys& k) {
             const int g = lines[size_t(paint_line_)];
             int32_t& v = paint[base + size_t(g - 1)];
             v = ((v + (key == 4 ? -1 : 1)) % n + n) % n;
-            if (g == kTintWheels) paint[TintTable::at(car / 2 % kTintCars, 1 - (car & 1), g)] = v;  // (both cars of the model)
             sounds.push_back(6);
         }
         return;

@@ -3572,7 +3572,9 @@ struct GlScene::Impl {
                 tf.mi = mi;
                 tf.frame = f;
                 tf.car = car_of(mi);
-                tf.scheme = frames == 8 && f >= 4 ? 1 : 0;
+                // (the car's animation word picks the frame: its paint scheme is the top bit, so the
+                // second half of the frames is the second car's, the wheels' 2 frames one each)
+                tf.scheme = frames >= 2 && f >= frames / 2 ? 1 : 0;
                 tf.stock = stock_frame(m, f, s);
                 tf.layers = std::move(lay);
                 add_tint_stats(tf);

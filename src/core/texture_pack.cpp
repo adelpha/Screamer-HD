@@ -390,6 +390,7 @@ TintTable parse_tints(const std::string& text) {
         std::string car = words[0];
         for (char& c : car) c = char(std::toupper(static_cast<unsigned char>(c)));
         int scheme = 0;
+        const bool both = car.size() == 6;  // (no /1 or /2: the wheels' colour is for both cars)
         if (car.size() == 8 && car[6] == '/' && (car[7] == '1' || car[7] == '2')) {
             scheme = car[7] - '1';
             car.resize(6);
@@ -398,7 +399,7 @@ TintTable parse_tints(const std::string& text) {
         const int ci = car[5] - '0';
         for (size_t w = 1; w < words.size(); ++w) {
             const std::string& s = words[w];
-            // (W=: the wheels, group 4, for both schemes)
+            // (W=: the wheels, group 4)
             const bool wheel = !s.empty() && (s[0] == 'W' || s[0] == 'w');
             if (s.size() != 9 || s[1] != '=' || s[2] != '#' || (!wheel && (s[0] < '1' || s[0] >= char('1' + kTintGroups)))) continue;
             char* end = nullptr;
@@ -407,7 +408,7 @@ TintTable parse_tints(const std::string& text) {
             const Rgb8 c{uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
             const int g = wheel ? kTintWheels : s[0] - '0';
             t.set(ci, scheme, g, c);
-            if (g == kTintWheels) t.set(ci, 1 - scheme, g, c);
+            if (g == kTintWheels && both) t.set(ci, 1, g, c);
         }
     }
     return t;
