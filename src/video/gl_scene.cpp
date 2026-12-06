@@ -2633,6 +2633,7 @@ struct GlScene::Impl {
         int part;
         float p[3], n[3];  // the part's own axes; n: the face's normal (into the car)
         float w;           // how many texels lit
+        int lamp;          // its patch of the texture (material * 256 + brake_mask's number)
     };
     std::map<const ObjectMesh*, std::pair<uint64_t, std::vector<BrakeLight>>> brake_lights;
     std::map<int, std::vector<uint8_t>> brake_masks;  // by material: its texels that light up (empty: none)
@@ -2646,14 +2647,14 @@ struct GlScene::Impl {
         if (it != brake_masks.end()) return it->second;
         std::vector<uint8_t> mask;
         // a glow map in the texture pack (_glow): its opaque texels, in place of those found
-        const uint64_t h = pack && mi >= 0 && size_t(mi) < mades.size() ? mades[size_t(mi)].hash : 0;
-        const std::vector<int> glow = h ? pack->glow_frames(h) : std::vector<int>{};
+        const uint64_t gh = pack && mi >= 0 && size_t(mi) < mades.size() ? mades[size_t(mi)].hash : 0;
+        const std::vector<int> glow = gh ? pack->glow_frames(gh) : std::vector<int>{};
         if (!glow.empty() && lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
             const Material& m = lib->materials()[size_t(mi)];
             if (m.width > 0 && m.height > 0) {
                 mask.assign(size_t(m.width) * size_t(m.height), 0);
                 for (const int gf : glow) {
-                    const auto img = pack->load_glow(h, gf);
+                    const auto img = pack->load_glow(gh, gf);
                     if (!img || img->width <= 0 || img->height <= 0) continue;
                     for (int y = 0; y < img->height; ++y)
                         for (int x = 0; x < img->width; ++x)
@@ -2662,6 +2663,7 @@ struct GlScene::Impl {
                 }
                 if (std::find(mask.begin(), mask.end(), uint8_t(1)) == mask.end()) mask.clear();
             }
+            label_lamps(mask, m.width, m.height);
             return brake_masks.emplace(mi, std::move(mask)).first->second;
         }
         if (lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
@@ -2682,7 +2684,37 @@ struct GlScene::Impl {
                 if (std::find(mask.begin(), mask.end(), uint8_t(1)) == mask.end()) mask.clear();
             }
         }
+        if (!mask.empty()) label_lamps(mask, lib->materials()[size_t(mi)].width, lib->materials()[size_t(mi)].height);
         return brake_masks.emplace(mi, std::move(mask)).first->second;
+    }
+    // the mask's lamps: each patch of touching texels numbered (1..255), so that a lamp drawn over
+    // several triangles gets one light in its middle
+    static void label_lamps(std::vector<uint8_t>& mask, int w, int h) {
+        std::vector<uint8_t> out(mask.size(), 0);
+        int next = 0;
+        std::vector<int> stack;
+        for (size_t i = 0; i < mask.size(); ++i) {
+            if (!mask[i] || out[i]) continue;
+            next = std::min(next + 1, 255);
+            out[i] = uint8_t(next);
+            stack.assign(1, int(i));
+            while (!stack.empty()) {
+                const int k = stack.back();
+                stack.pop_back();
+                const int x = k % w, y = k / w;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = x + dx, ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                        const size_t j = size_t(ny) * size_t(w) + size_t(nx);
+                        if (mask[j] && !out[j]) {
+                            out[j] = uint8_t(next);
+                            stack.push_back(int(j));
+                        }
+                    }
+            }
+        }
+        mask = std::move(out);
     }
     const std::vector<BrakeLight>& lights_of(const ObjectMesh& mesh) {
         auto& slot = brake_lights[&mesh];
@@ -2704,7 +2736,7 @@ struct GlScene::Impl {
             const float u0 = std::min({U[0][0], U[1][0], U[2][0]}), u1 = std::max({U[0][0], U[1][0], U[2][0]});
             const float v0 = std::min({U[0][1], U[1][1], U[2][1]}), v1 = std::max({U[0][1], U[1][1], U[2][1]});
             if ((u1 - u0) * (v1 - v0) > 1e6f) continue;
-            double acc[3] = {0, 0, 0}, lit = 0;
+            std::map<int, std::array<double, 4>> accs;  // by lamp: position sum, texels
             for (int y = int(std::floor(v0)); y < int(std::ceil(v1)); ++y)
                 for (int x = int(std::floor(u0)); x < int(std::ceil(u1)); ++x) {
                     const float px = float(x) + 0.5f, py = float(y) + 0.5f;
@@ -2713,17 +2745,23 @@ struct GlScene::Impl {
                     const float c = 1.0f - a - b;
                     if (a < 0 || b < 0 || c < 0) continue;
                     const int tx = ((x % m.width) + m.width) % m.width, ty = ((y % m.height) + m.height) % m.height;
-                    if (!mask[size_t(ty) * size_t(m.width) + size_t(tx)]) continue;
-                    for (int k = 0; k < 3; ++k) acc[k] += a * P[0][k] + b * P[1][k] + c * P[2][k];
-                    lit += 1;
+                    const int lamp = mask[size_t(ty) * size_t(m.width) + size_t(tx)];
+                    if (!lamp) continue;
+                    auto& acc = accs[lamp];
+                    for (int k = 0; k < 3; ++k) acc[size_t(k)] += a * P[0][k] + b * P[1][k] + c * P[2][k];
+                    acc[3] += 1;
                 }
-            if (lit <= 0) continue;
-            BrakeLight l{int(q[27]), {float(acc[0] / lit), float(acc[1] / lit), float(acc[2] / lit)}, {q[16], q[17], q[18]}, float(lit)};
-            // (one light of the pieces of a lamp near each other)
+            for (const auto& [lamp, acc] : accs) {
+            const double lit = acc[3];
+            BrakeLight l{int(q[27]), {float(acc[0] / lit), float(acc[1] / lit), float(acc[2] / lit)}, {q[16], q[17], q[18]}, float(lit), lamp + mi * 256};
+            // (one light of the pieces of a lamp: the same patch of the texture nearby (the
+            // triangles of one lamp; not the other side's, which may show the same texels), or
+            // other patches very near)
             bool merged = false;
             for (BrakeLight& o : out) {
                 const float dx = o.p[0] - l.p[0], dy = o.p[1] - l.p[1], dz = o.p[2] - l.p[2];
-                if (o.part != l.part || dx * dx + dy * dy + dz * dz > 30.0f * 30.0f) continue;
+                const float reach = o.lamp == l.lamp ? 100.0f : 30.0f;
+                if (o.part != l.part || dx * dx + dy * dy + dz * dz > reach * reach) continue;
                 const float sum = o.w + l.w;
                 for (int k = 0; k < 3; ++k) {
                     o.p[k] = (o.p[k] * o.w + l.p[k] * l.w) / sum;
@@ -2734,6 +2772,7 @@ struct GlScene::Impl {
                 break;
             }
             if (!merged) out.push_back(l);
+            }
         }
         for (BrakeLight& l : out) {
             const float len = std::sqrt(l.n[0] * l.n[0] + l.n[1] * l.n[1] + l.n[2] * l.n[2]);
