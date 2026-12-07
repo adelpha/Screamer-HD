@@ -268,6 +268,8 @@ public:
     virtual void set_sun_disc(float /* strength */) {}
     // (ours) A glow about the cars' brake lights while they brake: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
+    // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)
+    virtual void set_self_shadow(float /* offset */) {}
     // (ours) Lighting: the sun (by each face's angle to it, with the track's own shadows), the sky,
     // and lamps where the emission maps glow; the original's painted shadow faces go. 0 off.
     // lamps_only (to look at): only the lamps' light, on grey.

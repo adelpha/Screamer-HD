@@ -778,6 +778,7 @@ uniform int u_shadows;            // how many
 uniform vec4 u_shadow_c[64];      // the middle (world, from the camera), the radius
 uniform vec4 u_shadow_x[64], u_shadow_y[64], u_shadow_l[64];  // across, up, towards the light; w: how far it reaches, softness, how dark
 uniform float u_shadow_pixel;     // a pixel's size at distance 1
+uniform float u_self_shadow;      // (--self-shadow) a car in its own shadow: how far off its surface it is tested from (0: not)
 const int kGrid = 8;
 const float kTile = 512.0;
 float shadow_depth(int i, vec2 uv) {
@@ -800,8 +801,10 @@ float sun_light(vec3 p, vec3 n, float d) {
     float lit = 1.0;
     float turn = 0.0;
     for (int i = 0; i < u_shadows; ++i) {
-        if (i == v_shadow) continue;
-        vec3 q = p - u_shadow_c[i].xyz;
+        bool own = i == v_shadow;
+        if (own && u_self_shadow <= 0.0) continue;
+        // (its own: from a little off the surface, towards the sun, so that it does not shade itself where it is lit)
+        vec3 q = p + (own ? (n + u_shadow_l[i].xyz) * u_self_shadow : vec3(0.0)) - u_shadow_c[i].xyz;
         float r = u_shadow_c[i].w;
         float along = -dot(q, u_shadow_l[i].xyz);
         if (along < -r || along > u_shadow_x[i].w) continue;
@@ -1509,7 +1512,7 @@ struct GlScene::Impl {
         GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
-        GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
+        GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
         GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
@@ -1560,6 +1563,7 @@ struct GlScene::Impl {
             u_shadow_y = gl::GetUniformLocation(p, "u_shadow_y");
             u_shadow_l = gl::GetUniformLocation(p, "u_shadow_l");
             u_shadow_pixel = gl::GetUniformLocation(p, "u_shadow_pixel");
+            u_self_shadow = gl::GetUniformLocation(p, "u_self_shadow");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_map"), kShadowUnit);
             u_refl_amount = gl::GetUniformLocation(p, "u_refl_amount");
             u_proj = gl::GetUniformLocation(p, "u_proj");
@@ -2316,6 +2320,7 @@ struct GlScene::Impl {
         gl::Uniform4fv(l.u_shadow_y, n, shadow_y);
         gl::Uniform4fv(l.u_shadow_l, n, shadow_l);
         gl::Uniform1f(l.u_shadow_pixel, 1.0f / std::max(1e-3f, f.cam->focal * float(f.height) / 200.0f));
+        gl::Uniform1f(l.u_self_shadow, self_shadow);
     }
     Camera object_cam{};  // the camera the parts' origins are from
     bool objects_there = false;
@@ -2641,6 +2646,7 @@ struct GlScene::Impl {
     // (ours) The brake lights' glow (set_brake_glow): where each car's are (found in its textures:
     // the texels that light up red when it brakes), and the program that draws their halos.
     float brake_glow = 1.0f;
+    float self_shadow = 0.0f;  // (set_self_shadow) the offset its own shadow is tested from; 0: none
     struct BrakeLight {
         int part;
         float p[3], n[3];  // the part's own axes; n: the face's normal (into the car)
@@ -4291,6 +4297,7 @@ void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, streng
 
 void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
+void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
 
 void GlScene::set_lighting(float strength, bool lamps_only) {
     d_->lighting = std::clamp(strength, 0.0f, 1.0f);
