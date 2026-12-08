@@ -3360,6 +3360,8 @@ struct GlScene::Impl {
         bool any = false;
         for (TintedFrame& tf : tinted) {
             if (!hit[tf.mi]) continue;
+            // (a frame with its own replacement under its layers keeps it)
+            if (size_t(tf.frame) < mades[tf.mi].stock.size() && !mades[tf.mi].stock[size_t(tf.frame)]) continue;
             tf.stock = stock_frame(mats[tf.mi], tf.frame, mades[tf.mi].scale);
             any = true;
         }
@@ -3593,7 +3595,9 @@ struct GlScene::Impl {
                 // (the car's animation word picks the frame: its paint scheme is the top bit, so the
                 // second half of the frames is the second car's, the wheels' 2 frames one each)
                 tf.scheme = frames >= 2 && f >= frames / 2 ? 1 : 0;
-                tf.stock = stock_frame(m, f, s);
+                // (under the layers: the frame's own replacement where it has one and no layers of
+                // its own, else the original)
+                tf.stock = lay.empty() && size_t(f) < repl[mi].size() && !repl[mi][size_t(f)].pixels.empty() ? repl[mi][size_t(f)] : stock_frame(m, f, s);
                 tf.layers = std::move(lay);
                 add_tint_stats(tf);
                 tinted.push_back(std::move(tf));
