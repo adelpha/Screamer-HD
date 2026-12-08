@@ -1008,13 +1008,16 @@ vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
 // shadow (sun: how much of it gets here) and the lamps', with a gentle knee for the brightest.
 // cards: transparent texels (leaves, fences): lit from either side.
 // (baked: the lamps' light and the sky seen from the lightmap; a < 0: none)
-vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, vec4 baked) {
+vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, vec4 baked, bool car) {
     float ndl = dot(n, u_sun);
+    // (a car's side turned away from the sun is in its own body's shadow: as dark as its shadow on the
+    // ground, which keeps half the sky's light off too)
+    float amb_obj = car ? min(obj, smoothstep(-0.15, 0.1, ndl)) : obj;
     if (cards) ndl = 0.3 + 0.7 * abs(ndl);
     float open = baked.a >= 0.0 ? baked.a : sheltered ? 0.0 : sky_open(p, n);
     vec3 amb = mix(u_light_ground, u_light_sky, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(0.5, 1.0, open);
     // (what moves keeps some of the sky's light off what is under it too)
-    vec3 l = (amb * mix(1.0, obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
+    vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
     l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - 0.75 * open);  // (in the open the day outshines them)
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
@@ -1239,7 +1242,7 @@ void main() {
         // (a car's faces with see-through texels, the wheel arches' and the like, are its body, not cards)
         bool cards = mode == 1 && ((flags >> 5) & 3) == 0;
         float sun = sun_shadow(lp, cards && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);
-        vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, cards, baked_at(lp, ln));
+        vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, cards, baked_at(lp, ln), ((flags >> 5) & 3) != 0);
         g_light = mix(g_light, lit, u_lighting);
         g_lit *= mix(1.0, sun, u_lighting);  // (the highlights: none in a shadow)
     }
