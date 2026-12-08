@@ -1093,7 +1093,11 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     // that a car seen from behind keeps its colour)
     float graze = pow(1.0 - facing, 5.0);
     float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : 0.55) * shine;
-    vec3 outc = mix(col, env, clamp(fresnel, 0.0, 1.0));
+    fresnel = clamp(fresnel, 0.0, 1.0);
+    vec3 outc = mix(col, env, fresnel);
+    // (paint and wheels: a clear coat over the colour; what the coat reflects lightens the paint
+    // under it (screen) more than it replaces it, so dark surroundings leave the colour as it is)
+    if (rc != 2) outc = mix(outc, 1.0 - (1.0 - col) * (1.0 - env * fresnel), 0.7);
     if (u_spec > 0.0) {
         vec3 s = sun_glint(r, rc == 2 ? 0.0 : 1.0) * u_spec * shine * (rc == 3 ? 0.2 : 1.0);
         outc += s * smoothstep(0.6, 1.0, g_lit);
