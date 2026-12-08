@@ -1236,8 +1236,10 @@ void main() {
         if ((flags & 2048) != 0 && ln.y < 0.0) ln = -ln;  // (or the upper one: ground seen from under it)
         // (see-through cards, lit from either side: their shadows looked up off the side towards
         // the sun, else a card turned away from it shadows itself in bands)
-        float sun = sun_shadow(lp, mode == 1 && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);
-        vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, mode == 1, baked_at(lp, ln));
+        // (a car's faces with see-through texels, the wheel arches' and the like, are its body, not cards)
+        bool cards = mode == 1 && ((flags >> 5) & 3) == 0;
+        float sun = sun_shadow(lp, cards && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);
+        vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, cards, baked_at(lp, ln));
         g_light = mix(g_light, lit, u_lighting);
         g_lit *= mix(1.0, sun, u_lighting);  // (the highlights: none in a shadow)
     }
