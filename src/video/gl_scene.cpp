@@ -2533,12 +2533,15 @@ struct GlScene::Impl {
         // (the paint's own colour: its texels weighted by how coloured they are, so that white
         // stripes, dark lines and shading do not wash it out)
         double wr = 0, wg = 0, wb = 0, w = 0;
+        // (a mostly grey area, a few coloured texels at its edges: grey, its plain mean; the more
+        // of it coloured, the more the coloured texels' colour)
         Rgb8 colour() const {
-            if (w <= n * 0.02 || w <= 0)
-                return {uint8_t(std::lround(r / n)), uint8_t(std::lround(g / n)), uint8_t(std::lround(b / n))};
-            const double m = std::max({wr, wg, wb}) / w;
-            const double k = m > 255.0 ? 255.0 / m : 1.0;
-            return {uint8_t(std::lround(wr / w * k)), uint8_t(std::lround(wg / w * k)), uint8_t(std::lround(wb / w * k))};
+            const double t = w > 0 && n > 0 ? std::clamp((w / n - 0.05) / 0.2, 0.0, 1.0) : 0.0;
+            const auto ch = [&](double sum, double wsum) {
+                const double v = sum / n * (1.0 - t) + (t > 0 ? wsum / w * t : 0.0);
+                return uint8_t(std::clamp(std::lround(v), 0l, 255l));
+            };
+            return {ch(r, wr), ch(g, wg), ch(b, wb)};
         }
     };
     std::map<size_t, TintStat> tint_stats;  // by TintTable::at
