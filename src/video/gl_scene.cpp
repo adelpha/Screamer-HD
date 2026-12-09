@@ -2543,11 +2543,22 @@ struct GlScene::Impl {
         // stripes, dark lines and shading do not wash it out)
         double wr = 0, wg = 0, wb = 0, w = 0;
         // (a mostly grey area, a few coloured texels at its edges: grey, its plain mean; the more
-        // of it coloured, the more the coloured texels' colour)
+        // of it coloured, the more the coloured texels' colour. How much of it is coloured: the
+        // weights' mean against the weight of the coloured texels' own colour, so that a muted
+        // colour over all of it counts as much as a vivid one)
         Rgb8 colour() const {
-            const double t = w > 0 && n > 0 ? std::clamp((w / n - 0.05) / 0.2, 0.0, 1.0) : 0.0;
-            const auto ch = [&](double sum, double wsum) {
-                const double v = sum / n * (1.0 - t) + (t > 0 ? wsum / w * t : 0.0);
+            double t = 0.0;
+            if (w > 0 && n > 0) {
+                const double cr = wr / w, cg = wg / w, cb = wb / w;
+                const double hi = std::max({cr, cg, cb}), lo = std::min({cr, cg, cb});
+                const double sat = hi > 8.0 ? (hi - lo) / hi : 0.0;
+                const double share = sat > 0.02 ? w / n / (sat * sat) : 0.0;
+                t = std::clamp((share - 0.35) / 0.2, 0.0, 1.0);
+            }
+            // (the grey end: the plain mean's grey, not its hint of the few coloured texels' colour)
+            const double grey_mean = n > 0 ? (r + g + b) / (3.0 * n) : 0.0;
+            const auto ch = [&](double, double wsum) {
+                const double v = grey_mean * (1.0 - t) + (t > 0 ? wsum / w * t : 0.0);
                 return uint8_t(std::clamp(std::lround(v), 0l, 255l));
             };
             return {ch(r, wr), ch(g, wg), ch(b, wb)};
