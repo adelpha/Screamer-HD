@@ -3613,7 +3613,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     save_menu();
                 }
                 fb.set_layered(menu_sink != nullptr);
-                if (menu_sink) fb.clear_layer();
+                if (menu_sink) {
+                    fb.clear_layer();
+                    menu_sink->set_lighting(0.0f, false);  // (the menus as drawn: not lit by the sun of the race or demo before them)
+                }
                 fb.scene_flip_x = fb.scene_flip_y = false;
                 renderer3d.set_sink(menu_sink);
                 car_depth_for(menu_sink);
