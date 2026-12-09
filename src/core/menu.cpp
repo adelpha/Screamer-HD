@@ -176,7 +176,7 @@ bool MenuAssets::load(const std::string& menu_dat, const std::string& graf_dat, 
         char n[16];
         std::snprintf(n, sizeof n, "AAUTO%02d.3DX", i);
         if (auto c = model(n)) {
-            if (car_smoothing() != 45.0f) smooth_normals(*c, car_smoothing());
+            smooth_normals(*c, car_smoothing(), true);
             cars.push_back(std::move(*c));
         }
     }

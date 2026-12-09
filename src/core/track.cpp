@@ -190,8 +190,8 @@ std::optional<Model> load_object(const std::string& dat_path, const std::string&
     // (a car: its own smoothing angle)
     std::string head = file_name.substr(0, 4);
     for (char& c : head) c = char(std::toupper(static_cast<unsigned char>(c)));
-    if (m && head == "AUTO" && car_smoothing() != 45.0f)
-        smooth_normals(*m, car_smoothing());
+    if (m && head == "AUTO")
+        smooth_normals(*m, car_smoothing(), true);
     return m;
 }
 

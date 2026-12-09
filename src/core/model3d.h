@@ -187,7 +187,7 @@ CarParts find_car_parts(const Model& car);
 void compute_bounds(Model& model);
 // (ours) Face::smooth again: each corner's normal the average of the faces at that corner's
 // position within `degrees` of the face's own (0: flat faces).
-void smooth_normals(Model& model, float degrees);
+void smooth_normals(Model& model, float degrees, bool across_parts);
 // (ours, --car-smoothing) the cars' angle for smooth_normals (60 unless set; the other models 45);
 // load_object and the menu apply it to the cars' models (AUTO*, AAUTO*)
 void set_car_smoothing(float degrees);
