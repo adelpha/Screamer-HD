@@ -182,8 +182,16 @@ struct CarParts {
 };
 CarParts find_car_parts(const Model& car);
 
-// Fills in Part::center/radius and Model::radius (parse_model does this).
+// Fills in Part::center/radius and Model::radius (parse_model does this), and the smooth
+// normals within 45 degrees.
 void compute_bounds(Model& model);
+// (ours) Face::smooth again: each corner's normal the average of the faces at that corner's
+// position within `degrees` of the face's own (0: flat faces).
+void smooth_normals(Model& model, float degrees);
+// (ours, --car-smoothing) the cars' angle for smooth_normals (60 unless set; the other models 45);
+// load_object and the menu apply it to the cars' models (AUTO*, AAUTO*)
+void set_car_smoothing(float degrees);
+float car_smoothing();
 
 // Parses one object starting at `data` (size bytes available).
 std::optional<Model> parse_model(const uint8_t* data, size_t size);

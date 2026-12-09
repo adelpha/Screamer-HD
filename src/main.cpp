@@ -456,6 +456,11 @@ bool parse_args(int argc, char** argv, Options& o) {
                 o.fresnel[0] = float(std::atof(v.c_str()));
                 if (const size_t c = v.find(','); c != std::string::npos) o.fresnel[1] = float(std::atof(v.c_str() + c + 1));
             }
+        } else if (a == "--car-smoothing") {
+            // degrees: the cars' faces' normals averaged across edges up to this angle (45: as
+            // every other model; 0: flat faces)
+            const std::string v = next("--car-smoothing");
+            scr::set_car_smoothing(v == "off" ? 0.0f : float(std::atof(v.c_str())));
         } else if (a == "--brake-glow") {
             const std::string v = next("--brake-glow");
             o.brake_glow = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));

@@ -175,7 +175,10 @@ bool MenuAssets::load(const std::string& menu_dat, const std::string& graf_dat, 
     for (int i = 0; i < 7; ++i) {
         char n[16];
         std::snprintf(n, sizeof n, "AAUTO%02d.3DX", i);
-        if (auto c = model(n)) cars.push_back(std::move(*c));
+        if (auto c = model(n)) {
+            if (car_smoothing() != 45.0f) smooth_normals(*c, car_smoothing());
+            cars.push_back(std::move(*c));
+        }
     }
     for (int i = 1; i <= 6; ++i)
         if (auto c = model("AMAP" + std::to_string(i) + ".3DX")) maps.push_back(std::move(*c));

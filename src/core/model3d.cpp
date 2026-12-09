@@ -209,8 +209,16 @@ CarParts find_car_parts(const Model& car) {
 // are 665 and more wide).
 constexpr double kStripWidth = 200.0;
 
-void compute_bounds(Model& model) {
-    // (ours) the faces' corners' smooth normals (Face::smooth)
+namespace {
+float g_car_smoothing = 60.0f;
+}
+void set_car_smoothing(float degrees) { g_car_smoothing = std::clamp(degrees, 0.0f, 180.0f); }
+float car_smoothing() { return g_car_smoothing; }
+
+// (ours) the faces' corners' smooth normals (Face::smooth): those of the faces at that corner's
+// position within degrees of the face's own averaged
+void smooth_normals(Model& model, float degrees) {
+    const float crease = std::cos(std::clamp(degrees, 0.0f, 180.0f) * 3.14159265f / 180.0f);
     for (Part& part : model.parts) {
         const size_t nf = part.faces.size();
         std::vector<std::array<float, 3>> out(nf);
@@ -228,7 +236,6 @@ void compute_bounds(Model& model) {
                 const Vec3i16& v = part.vertices[vi];
                 at[{v.x, v.y, v.z}].push_back(fi);
             }
-        constexpr float kCrease = 0.7071f;  // cos 45 degrees
         for (size_t fi = 0; fi < nf; ++fi) {
             Face& f = part.faces[fi];
             for (int c = 0; c < f.count && c < 6; ++c) {
@@ -239,7 +246,7 @@ void compute_bounds(Model& model) {
                     s = {0, 0, 0};
                     for (size_t o : at[{v.x, v.y, v.z}]) {
                         const auto& n = out[o];
-                        if (n[0] * out[fi][0] + n[1] * out[fi][1] + n[2] * out[fi][2] < kCrease) continue;
+                        if (n[0] * out[fi][0] + n[1] * out[fi][1] + n[2] * out[fi][2] < crease - 1e-6f) continue;
                         for (int k = 0; k < 3; ++k) s[size_t(k)] += n[size_t(k)];
                     }
                     const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
@@ -249,6 +256,10 @@ void compute_bounds(Model& model) {
             }
         }
     }
+}
+
+void compute_bounds(Model& model) {
+    smooth_normals(model, 45.0f);
     model.radius = 0;
     model.has_strips = false;
     model.flat = false;
