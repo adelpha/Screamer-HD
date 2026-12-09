@@ -423,8 +423,17 @@ void main() {
     mat3 to_cam = u_view * rot;
     vec3 o = u_view * origin;
     vec3 a = to_cam * t0.xyz + o, b = to_cam * t1.xyz + o, c = to_cam * t2.xyz + o;
+    // (ours) a car's faces: each triangle by its own side, and its back drawn too, a little further off
+    // than it is: the models fold through themselves here and there (a ledge over the rear bumper
+    // that comes out through the bumper's side, seen from low and close), and where nothing of
+    // the body's front is there the back is what is seen, not the road through it
+    bool back = false;
     if ((bits & 2048) != 0) {
-        if (dot(a, cross(b - a, c - a)) > 0.0) { hide(); return; }
+        if (dot(a, cross(b - a, c - a)) > 0.0) {
+            if ((bits2 & 3) == 0 || (bits2 & 32) != 0) { hide(); return; }
+            bits2 |= 32;
+            back = true;
+        }
     } else {
         float facing = dot(a, to_cam * t4.xyz);
         if ((bits2 & 32) != 0 ? facing >= 0.0 : facing < 0.0) { hide(); return; }
@@ -434,6 +443,7 @@ void main() {
     int flags = (bits & 8) != 0 ? 1 : 0;
     int rc = bits2 & 3;
     flags |= rc << 5;
+    if (back) flags = (flags & ~96) | 8192;  // (and no reflection: seen edge on its back caught the sky, as bright as a hole)
     int mi = int(t5.x);
     vec4 m0 = vec4(-1.0, 0.0, 1.0, 0.0), m1 = vec4(1.0), m2 = vec4(-1.0, -1.0, 0.0, 0.0);
     if (mi >= 0) {
@@ -461,7 +471,7 @@ void main() {
     } else if (mode < 2) {
         mode = 2;
     }
-    float bias = p3.x + ((bits2 & 4) != 0 ? p5.y : 0.0);
+    float bias = p3.x + ((bits2 & 4) != 0 || back ? p5.y : 0.0);  // (a face seen from behind: as far again as the linings, too)
 
     vec2 ta = vec2(t0.w, t1.w), tb = vec2(t2.w, t3.x), tc = t3.yz;
     if ((bits2 & 16) != 0) {
@@ -734,6 +744,7 @@ uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u
 uniform vec4 u_fade;          // on, 1/z where it starts, start depth, range
 uniform int u_true_depth;     // the second pass of a BiasTest batch: the real depth
 uniform float u_bias_add;     // added to every polygon's depth bias (a car's parts over its earlier ones)
+uniform float u_back_off;     // (ours) a car's faces seen from behind: this much further off than they are
 uniform float u_grad_scale;   // texel gradients times this pick the mipmap level
 uniform int u_linear;         // the textures are filtered (bilinear, trilinear)
 uniform int u_fog;            // the fade as fog towards the sky (else the dither)
@@ -1220,7 +1231,9 @@ void main() {
     // (no further than it takes: seen at a low angle the ground is a long way nearer, and what is between
     // must still hide the car)
     if (v_ground > tz) tz = 1.0 / max(mix(1.0 / v_ground, 1.0 / tz, 0.02), max(1.0 / tz - 200.0, 1.0));
-    gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
+    float dz = u_true_depth != 0 ? iz : tz;
+    if ((flags & 8192) != 0) dz /= 1.0 + u_back_off * dz;  // (a car's face seen from behind: further off than it is)
+    gl_FragDepth = depth_value(dz);
     if (u_mask != 0) {  // (drawn again: where it is what shows, half a step of depth to spare)
         gl_FragDepth += 0.5 / 131072.0;
         o_add = vec4(iz, 1.0, 0.0, 0.0);
@@ -1533,7 +1546,7 @@ struct GlScene::Impl {
     const PcxImage* backdrop_of = nullptr;
     // the uniforms both scene programs have (the triangles' and the track mesh's)
     struct SceneLoc {
-        GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
+        GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1, u_back_off = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
@@ -1569,6 +1582,7 @@ struct GlScene::Impl {
             u_fade = gl::GetUniformLocation(p, "u_fade");
             u_true_depth = gl::GetUniformLocation(p, "u_true_depth");
             u_bias_add = gl::GetUniformLocation(p, "u_bias_add");
+            u_back_off = gl::GetUniformLocation(p, "u_back_off");
             u_grad_scale = gl::GetUniformLocation(p, "u_grad_scale");
             u_linear = gl::GetUniformLocation(p, "u_linear");
             u_fog = gl::GetUniformLocation(p, "u_fog");
@@ -4623,6 +4637,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::Uniform4f(ol.u_fade, f.fade ? 1.0f : 0.0f, f.fade_iz, f.fade_start, f.fade_range);
         gl::Uniform1i(ol.u_true_depth, 0);
         gl::Uniform1f(ol.u_bias_add, 0.0f);
+        gl::Uniform1f(ol.u_back_off, f.car_cover + 32.0f);
         gl::Uniform1f(ol.u_grad_scale, linear ? 1.0f : std::exp2(std::log2(std::max(0.01f, f.mip_sharpness)) - 0.5f));
         gl::Uniform1i(ol.u_linear, linear ? 1 : 0);
         gl::Uniform1i(ol.u_fog, d.quality.fog ? 1 : 0);
@@ -4922,6 +4937,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
         gl::Uniform1i(oo.anim, f.anim_counter);
         gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
+        gl::Uniform1f(d.object_loc.u_back_off, f.car_cover + 32.0f);  // (over the wheels and the underside it covers, too)
         d.bind_objects();
     }
     if (!d.verts.empty()) {

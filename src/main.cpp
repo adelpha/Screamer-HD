@@ -2491,6 +2491,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         editor->set_road_locked(true);
                     }
                 }
+                if (step && !freecam && player && frame == 150 && opt.hold.find("photocam") != std::string::npos) {
+                    // --hold photocam --camera X,Y,Z,YAW,PITCH: photo mode at frame 150 with the camera there (headless checks)
+                    set_freecam(true);
+                    if (!opt.camera.empty()) std::sscanf(opt.camera.c_str(), "%f,%f,%f,%f,%f", &fc_x, &fc_y, &fc_z, &fc_yaw, &fc_pitch);
+                    if (fc_pitch > 1024) fc_pitch -= 2048;
+                }
                 if (step && frame == 150 && opt.hold.find("wire") != std::string::npos) {
                     // --hold wire: photo mode with the faces drawn as lines (headless checks)
                     set_freecam(true);
