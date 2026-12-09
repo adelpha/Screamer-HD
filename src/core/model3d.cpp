@@ -215,11 +215,47 @@ float g_car_smoothing = 60.0f;
 void set_car_smoothing(float degrees) { g_car_smoothing = std::clamp(degrees, 0.0f, 180.0f); }
 float car_smoothing() { return g_car_smoothing; }
 
+// (ours) A few of the cars' faces have stored normals a few degrees off their corners' plane
+// (Rising Sun: a face at each rear corner, 3 and 12 degrees), so the facing test hid them while
+// still turned towards the eye: a hole at the rear corners seen from just behind. Their normal
+// from the corners instead (Newell's, the same way round and length), where it is off by more
+// than 2 degrees and less than 30 (more: a face whose corners don't make a plane at all).
+void fit_car_normals(Model& model) {
+    for (Part& part : model.parts) {
+        if (part.wheel || !part.frames.empty()) continue;
+        for (Face& f : part.faces) {
+            const int n = std::min<int>(f.count, 6);
+            if (n < 3) continue;
+            double nx = 0, ny = 0, nz = 0;
+            bool ok = true;
+            for (int c = 0; c < n; ++c) {
+                const size_t a = f.vtx[size_t(c)], b = f.vtx[size_t((c + 1) % n)];
+                if (a >= part.vertices.size() || b >= part.vertices.size()) { ok = false; break; }
+                const Vec3i16& p = part.vertices[a];
+                const Vec3i16& q = part.vertices[b];
+                nx += double(p.y - q.y) * double(p.z + q.z);
+                ny += double(p.z - q.z) * double(p.x + q.x);
+                nz += double(p.x - q.x) * double(p.y + q.y);
+            }
+            const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+            const double sx = f.normal[0], sy = f.normal[1], sz = f.normal[2];
+            const double slen = std::sqrt(sx * sx + sy * sy + sz * sz);
+            if (!ok || len <= 0 || slen <= 0) continue;
+            double c = (nx * sx + ny * sy + nz * sz) / len / slen;
+            if (c < 0) { nx = -nx; ny = -ny; nz = -nz; c = -c; }
+            if (c > std::cos(2.0 * 3.14159265 / 180.0) || c < std::cos(30.0 * 3.14159265 / 180.0)) continue;
+            const double k = slen / len;
+            f.normal = {int32_t(std::lround(nx * k)), int32_t(std::lround(ny * k)), int32_t(std::lround(nz * k))};
+        }
+    }
+}
+
 // (ours) the faces' corners' smooth normals (Face::smooth): those of the faces at that corner's
 // position within degrees of the face's own averaged. across_parts: the parts placed without
 // a turn and not moving (a car's body, in pieces: front, middle, rear), as one surface
 void smooth_normals(Model& model, float degrees, bool across_parts) {
     const float crease = std::cos(std::clamp(degrees, 0.0f, 180.0f) * 3.14159265f / 180.0f);
+    if (across_parts) fit_car_normals(model);
     struct Ref { size_t part, face; };
     std::vector<std::vector<size_t>> groups;  // parts smoothed together
     std::vector<size_t> joined;
