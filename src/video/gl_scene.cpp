@@ -474,6 +474,14 @@ void main() {
         if ((bits & 8) != 0 && all(greaterThanEqual(lo, vec2(0.0))) && all(lessThanEqual(hi, m1.zw))) flags |= 1;
     }
     vec3 n = to_cam * texelFetch(u_tris, t + 6 + k).xyz;
+    // (the corners' smooth ways out: a face seen at a narrow angle may have them leaning away from
+    // the eye, which is no reason to turn them round, as the side towards the eye would be (the
+    // lighting, dark grey patches that moved with the camera). The side seen is known here: the
+    // front, or the back of a face drawn from behind)
+    if ((bits & 2048) == 0) {
+        if ((bits2 & 32) != 0) n = -n;
+        flags |= 4096;
+    }
     if (-a.z >= kNear && -b.z >= kNear && -c.z >= kNear) {
         vec3 iz = 1.0 / (128.0 - vec3(a.z, b.z, c.z));
         vec2 sa = u_lens.xy - a.xy * u_lens.zw * iz.x, sb = u_lens.xy - b.xy * u_lens.zw * iz.y, sc = u_lens.xy - c.xy * u_lens.zw * iz.z;
@@ -1071,7 +1079,9 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     vec3 n = v_nz / iz;
     if (dot(n, n) < 1e-8) return col;
     n = normalize(n);
-    if (dot(n, v) > 0.0) n = -n;  // (seen from behind: the side towards the eye)
+    // (seen from behind: the side towards the eye; or, the side seen known (4096), a smooth way
+    // out leaning away from the eye at a narrow angle: leant back to no further than edge on)
+    if (dot(n, v) > 0.0) n = (v_fill.w & 4096) != 0 ? normalize(n - v * (dot(n, v) + 0.01)) : -n;
     vec3 r = u_cam_to_world * reflect(v, n);
     int face = 0;
     float best = 1e9;
