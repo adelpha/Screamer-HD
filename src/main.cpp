@@ -83,6 +83,7 @@ struct Options {
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 1.0f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
     float self_shadow = 0.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
+    float fresnel[2] = {0.4f, 0.7f};  // --fresnel <head-on>[,<glancing>]|off: the paint's reflection head on (times its amount) and at a glancing angle
     float lighting = 0.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
     bool lamps_only = false;        // --lighting lamps: only the lamps' light, on grey (to look at)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
@@ -445,6 +446,16 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--self-shadow") {
             const std::string v = next("--self-shadow");
             o.self_shadow = v == "off" ? 0.0f : v == "on" ? 6.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--fresnel") {
+            // head-on[,glancing]; off: as before it (the paint's full amount head on, 0.55 glancing)
+            const std::string v = next("--fresnel");
+            if (v == "off") {
+                o.fresnel[0] = 1.0f;
+                o.fresnel[1] = 0.55f;
+            } else {
+                o.fresnel[0] = float(std::atof(v.c_str()));
+                if (const size_t c = v.find(','); c != std::string::npos) o.fresnel[1] = float(std::atof(v.c_str() + c + 1));
+            }
         } else if (a == "--brake-glow") {
             const std::string v = next("--brake-glow");
             o.brake_glow = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -2718,6 +2729,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_sun_disc(opt.sun_disc);
                     hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_self_shadow(opt.self_shadow);
+                    hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
                     hw_sink->set_lighting(opt.lighting, opt.lamps_only);
                     static const std::string bake_dir = [&] {
                         // (headless runs: made each time, not kept)

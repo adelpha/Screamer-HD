@@ -45,6 +45,7 @@ public:
     void set_sun_disc(float strength) override;
     void set_brake_glow(float strength) override;
     void set_self_shadow(float offset) override;
+    void set_fresnel(float head_on, float glancing) override;
     void set_lighting(float strength, bool lamps_only) override;
     void set_bake(const std::string& dir, bool wait) override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;

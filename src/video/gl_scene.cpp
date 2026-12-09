@@ -710,6 +710,8 @@ uniform int u_probe_n;                // 0: no glass
 uniform sampler2D u_probe_data;       // where they are, from the camera (world axes): texel 2 i
 #endif
 uniform vec3 u_refl_amount;      // paint, glass, wheels
+uniform vec2 u_fresnel;          // (--fresnel) paint and wheels: their reflection head on (times the amount), at the most glancing angle
+
 uniform vec4 u_proj;             // the camera's projection: cx, cy, fx, fy
 uniform mat3 u_cam_to_world;
 uniform mat3 u_face[6];          // world -> each face's camera
@@ -1092,10 +1094,12 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     if (gloss >= 0.0) amount = u_refl_amount.y * gloss * gloss;
     float shine = gloss >= 0.0 ? clamp(gloss * 2.0, 0.0, 1.0) : 1.0;  // (the glancing angle's and the sun's share)
     float facing = clamp(dot(-v, n), 0.0, 1.0);
-    // (Schlick: amount head on, more at a glancing angle; paint and wheels held back there, so
-    // that a car seen from behind keeps its colour)
+    // (Schlick: amount head on, more at a glancing angle. Paint and wheels (--fresnel): a clear
+    // coat reflects little head on, so the colour shows, and the more the more glancing, up to
+    // u_fresnel.y of it there)
+    if (rc != 2) amount *= u_fresnel.x;
     float graze = pow(1.0 - facing, 5.0);
-    float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : 0.55) * shine;
+    float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : u_fresnel.y) * shine;
     fresnel = clamp(fresnel, 0.0, 1.0);
     vec3 outc = mix(col, env, fresnel);
     // (paint and wheels: a clear coat over the colour; what the coat reflects lightens the paint
@@ -1522,7 +1526,7 @@ struct GlScene::Impl {
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
-        GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
+        GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
         GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
@@ -1575,6 +1579,7 @@ struct GlScene::Impl {
             u_self_shadow = gl::GetUniformLocation(p, "u_self_shadow");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_map"), kShadowUnit);
             u_refl_amount = gl::GetUniformLocation(p, "u_refl_amount");
+            u_fresnel = gl::GetUniformLocation(p, "u_fresnel");
             u_proj = gl::GetUniformLocation(p, "u_proj");
             u_cam_to_world = gl::GetUniformLocation(p, "u_cam_to_world");
             u_face = gl::GetUniformLocation(p, "u_face");
@@ -2670,6 +2675,7 @@ struct GlScene::Impl {
     // the texels that light up red when it brakes), and the program that draws their halos.
     float brake_glow = 1.0f;
     float self_shadow = 0.0f;  // (set_self_shadow) the offset its own shadow is tested from; 0: none
+    float fresnel[2] = {0.4f, 0.7f};  // (set_fresnel) the paint's reflection head on (times its amount), at a glancing angle
     struct BrakeLight {
         int part;
         float p[3], n[3];  // the part's own axes; n: the face's normal (into the car)
@@ -4325,6 +4331,10 @@ void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, streng
 void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
 void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
+void GlScene::set_fresnel(float head_on, float glancing) {
+    d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
+    d_->fresnel[1] = std::clamp(glancing, 0.0f, 1.0f);
+}
 
 void GlScene::set_lighting(float strength, bool lamps_only) {
     d_->lighting = std::clamp(strength, 0.0f, 1.0f);
@@ -4817,6 +4827,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
                 }
                 gl::UniformMatrix3fv(l.u_face, 6, GL_TRUE, faces);
                 gl::Uniform3f(l.u_refl_amount, 0.09f, 0.4f, 0.03f);
+                gl::Uniform2f(l.u_fresnel, d.fresnel[0], d.fresnel[1]);
                 gl::Uniform3f(l.u_sun, d.sun[0], d.sun[1], d.sun[2]);
             }
         }
