@@ -478,7 +478,8 @@ void main() {
     // the eye, which is no reason to turn them round, as the side towards the eye would be (the
     // lighting, dark grey patches that moved with the camera). The side seen is known here: the
     // front, or the back of a face drawn from behind)
-    if ((bits & 2048) == 0) {
+    // (a car's faces tested by their triangles' own side, too: the front)
+    if ((bits & 2048) == 0 || (bits2 & 3) != 0) {
         if ((bits2 & 32) != 0) n = -n;
         flags |= 4096;
     }
