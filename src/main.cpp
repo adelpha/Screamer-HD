@@ -81,10 +81,10 @@ struct Options {
     float motion_blur = 1.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
-    float brake_glow = 1.0f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
-    float self_shadow = 0.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
+    float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
     float fresnel[2] = {0.4f, 0.7f};  // --fresnel <head-on>[,<glancing>]|off: the paint's reflection head on (times its amount) and at a glancing angle
-    float lighting = 0.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
+    float lighting = 1.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
     bool lamps_only = false;        // --lighting lamps: only the lamps' light, on grey (to look at)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
@@ -257,7 +257,7 @@ void print_usage() {
         "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
-        "                       textures have _emit maps; for textures without painted shadows (default off);\n"
+        "                       textures have _emit maps; for textures without painted shadows (default on);\n"
         "                       lamps: only the lamps' light, on grey (to see what they light)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
