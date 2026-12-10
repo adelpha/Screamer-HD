@@ -3833,7 +3833,8 @@ struct GlScene::Impl {
     }
 
     // A tinted frame in the colours wanted: the original, with each layer's texels over it
-    // (tint layers in their group's colour, or the original's colour there if none is set).
+    // (tint layers in their group's colour; where none is set, the picture under them as it is: the
+    // stock paint untouched, not made again in a colour measured off it)
     RgbaImage compose(const TintedFrame& tf) const {
         RgbaImage out = tf.stock;
         const bool holes = texture_has_holes(lib->materials()[tf.mi]);
@@ -3841,12 +3842,11 @@ struct GlScene::Impl {
             Rgb8 c{};
             double mean = 128;
             if (group >= 1) {
+                const auto want = tints.get(tf.car, tf.scheme, group);
+                if (!want) continue;
+                c = *want;
                 const auto st = tint_stats.find(TintTable::at(tf.car, tf.scheme, group));
-                if (st != tint_stats.end() && st->second.n > 0) {
-                    mean = st->second.grey / st->second.n;
-                    c = st->second.colour();
-                }
-                if (auto want = tints.get(tf.car, tf.scheme, group)) c = *want;
+                if (st != tint_stats.end() && st->second.n > 0) mean = st->second.grey / st->second.n;
             }
             for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < out.pixels.size(); i += 4) {
                 const uint8_t a = img.pixels[i + 3];
