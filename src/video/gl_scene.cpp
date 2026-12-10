@@ -2595,6 +2595,7 @@ struct GlScene::Impl {
         }
     };
     std::map<size_t, TintStat> tint_stats;  // by TintTable::at
+    std::map<size_t, HueStat> hue_stats;    // (the hue layers' own colours) by TintTable::at
     TintTable tints, tints_made;            // the colours wanted, and those the layers hold
     bool mip_filter = false;     // what the arrays' filters are set to
     float darken_mul[3]{0.6f, 0.6f, 0.6f}, darken_add[3]{};
@@ -2671,6 +2672,7 @@ struct GlScene::Impl {
         mades.clear();
         tinted.clear();
         tint_stats.clear();
+        hue_stats.clear();
         if (palette_tex) glDeleteTextures(1, &palette_tex);
         if (shade_tex) glDeleteTextures(1, &shade_tex);
         palette_tex = shade_tex = 0;
@@ -3409,6 +3411,7 @@ struct GlScene::Impl {
         }
         if (any) {
             tint_stats.clear();
+            hue_stats.clear();
             for (const TintedFrame& tf : tinted) add_tint_stats(tf);
             tints_stale = true;
         }
@@ -3472,7 +3475,13 @@ struct GlScene::Impl {
     // A tinted frame's layers into its groups' average grey and original colour.
     void add_tint_stats(const TintedFrame& tf) {
         for (const auto& [group, img] : tf.layers) {
-            if (group < 1) continue;
+            if (group > kHueLayer && group <= kHueLayer + kTintGroups) {
+                HueStat& hs = hue_stats[TintTable::at(tf.car, tf.scheme, group - kHueLayer)];
+                for (size_t i = 0; i + 3 < img.pixels.size(); i += 4)
+                    if (img.pixels[i + 3] >= 128) hs.add({img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]});
+                continue;
+            }
+            if (group < 1 || group > kTintGroups) continue;
             TintStat& st = tint_stats[TintTable::at(tf.car, tf.scheme, group)];
             for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < tf.stock.pixels.size(); i += 4) {
                 if (img.pixels[i + 3] < 128) continue;
@@ -3839,6 +3848,22 @@ struct GlScene::Impl {
         RgbaImage out = tf.stock;
         const bool holes = texture_has_holes(lib->materials()[tf.mi]);
         for (const auto& [group, img] : tf.layers) {
+            if (group > kHueLayer && group <= kHueLayer + kTintGroups) {
+                // a hue layer: its own colours, turned round to the colour picked (STOCK: as they are)
+                const auto want = tints.get(tf.car, tf.scheme, group - kHueLayer);
+                const auto st = hue_stats.find(TintTable::at(tf.car, tf.scheme, group - kHueLayer));
+                for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < out.pixels.size(); i += 4) {
+                    const uint8_t a = img.pixels[i + 3];
+                    if (a < 128) continue;
+                    Rgb8 t{img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]};
+                    if (want && st != hue_stats.end()) t = hue_texel(t, st->second, *want);
+                    out.pixels[i] = t.r;
+                    out.pixels[i + 1] = t.g;
+                    out.pixels[i + 2] = t.b;
+                    out.pixels[i + 3] = holes ? a : 255;
+                }
+                continue;
+            }
             Rgb8 c{};
             double mean = 128;
             if (group >= 1) {

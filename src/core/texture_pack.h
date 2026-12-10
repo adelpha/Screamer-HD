@@ -87,6 +87,18 @@ const std::vector<TintPreset>& tint_presets();
 // colour c: the average grey shows c exactly, darker greys darker, lighter ones towards white.
 Rgb8 tint_texel(int grey, double mean, Rgb8 c);
 
+// Hue layers (_hue1 .. _hue4: their group plus kHueLayer): drawn in their own colours, turned
+// round the colour wheel to the colour picked for their group, keeping the colours' differences.
+constexpr int kHueLayer = 16;
+struct HueStat {
+    double x = 0, y = 0, s = 0, v = 0, n = 0;  // (the hues as a mean of unit vectors weighted by saturation)
+    void add(Rgb8 c);
+};
+// A hue layer texel c in a group whose texels average `st`, for the colour picked `want`: its hue
+// turned by the picked colour's against the group's mean hue, its saturation and brightness scaled
+// by the picked colour's against the group's mean.
+Rgb8 hue_texel(Rgb8 c, const HueStat& st, Rgb8 want);
+
 class TexturePack {
 public:
     // Every replacement under dir (recursively). Empty if the folder is missing.

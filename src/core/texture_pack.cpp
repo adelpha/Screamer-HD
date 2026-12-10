@@ -144,9 +144,12 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
             else if (w == "glow") *layer = kGlowLayer;
             else if (w == "tintwheel") *layer = kTintWheels;
             else if (w.size() == 5 && w.compare(0, 4, "tint") == 0 && w[4] >= '1' && w[4] < char('1' + kTintGroups)) *layer = w[4] - '0';
+            else if (w.size() == 4 && w.compare(0, 3, "hue") == 0 && w[3] >= '1' && w[3] < char('1' + kTintGroups)) *layer = kHueLayer + w[3] - '0';
             // (a layer's own part of the gloss map, _tint1_gloss, _notint_gloss: put together
             // with the frame's other parts into its gloss map)
-            if (*layer >= 0 && *layer <= kTintGroups && next + 1 < words.size() && words[next + 1] == "gloss") *layer = kGlossLayer;
+            if (((*layer >= 0 && *layer <= kTintGroups) || (*layer > kHueLayer && *layer <= kHueLayer + kTintGroups)) && next + 1 < words.size() &&
+                words[next + 1] == "gloss")
+                *layer = kGlossLayer;
         }
         return true;
     }
@@ -350,7 +353,8 @@ std::vector<std::pair<int, int>> TexturePack::layer_groups(uint64_t hash) const 
     if (it == layers_.end()) return out;
     for (const auto& [frame, files] : it->second)
         for (const auto& [group, file] : files)
-            if (group >= 1) out.emplace_back(frame, group);
+            if (group >= 1 && group <= kTintGroups) out.emplace_back(frame, group);
+            else if (group > kHueLayer && group <= kHueLayer + kTintGroups) out.emplace_back(frame, group - kHueLayer);  // (the same paint line)
     return out;
 }
 
@@ -443,6 +447,61 @@ Rgb8 tint_texel(int grey, double mean, Rgb8 c) {
         return uint8_t(std::clamp(std::lround((o + (1.0 - o) * whiten) * 255.0), 0l, 255l));
     };
     return {ch(c.r), ch(c.g), ch(c.b)};
+}
+
+namespace {
+void to_hsv(Rgb8 c, double& h, double& s, double& v) {
+    const double r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
+    const double hi = std::max({r, g, b}), lo = std::min({r, g, b}), d = hi - lo;
+    v = hi;
+    s = hi > 0 ? d / hi : 0.0;
+    h = 0.0;
+    if (d > 0) {
+        if (hi == r) h = (g - b) / d;
+        else if (hi == g) h = 2.0 + (b - r) / d;
+        else h = 4.0 + (r - g) / d;
+        h /= 6.0;
+        if (h < 0) h += 1.0;
+    }
+}
+Rgb8 from_hsv(double h, double s, double v) {
+    h = (h - std::floor(h)) * 6.0;
+    const int i = int(h) % 6;
+    const double f = h - std::floor(h), p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    double r = v, g = t, b = p;
+    switch (i) {
+    case 1: r = q, g = v, b = p; break;
+    case 2: r = p, g = v, b = t; break;
+    case 3: r = p, g = q, b = v; break;
+    case 4: r = t, g = p, b = v; break;
+    case 5: r = v, g = p, b = q; break;
+    default: break;
+    }
+    const auto ch = [](double x) { return uint8_t(std::clamp(std::lround(x * 255.0), 0l, 255l)); };
+    return {ch(r), ch(g), ch(b)};
+}
+} // namespace
+
+void HueStat::add(Rgb8 c) {
+    double h, sat, val;
+    to_hsv(c, h, sat, val);
+    x += sat * std::cos(h * 6.283185307179586);
+    y += sat * std::sin(h * 6.283185307179586);
+    s += sat;
+    v += val;
+    n += 1;
+}
+
+Rgb8 hue_texel(Rgb8 c, const HueStat& st, Rgb8 want) {
+    double h, s, v, wh, ws, wv;
+    to_hsv(c, h, s, v);
+    to_hsv(want, wh, ws, wv);
+    const double mean_h = st.x == 0 && st.y == 0 ? 0.0 : std::atan2(st.y, st.x) / 6.283185307179586;
+    const double mean_s = st.n > 0 ? st.s / st.n : 0.0, mean_v = st.n > 0 ? st.v / st.n : 0.0;
+    // (a group with hardly any colour of its own: the picked colour's saturation)
+    const double sat = mean_s > 0.05 ? std::min(1.0, s * ws / mean_s) : ws;
+    const double val = mean_v > 0.02 ? std::min(1.0, v * wv / mean_v) : wv;
+    return from_hsv(h + wh - mean_h, sat, val);
 }
 
 std::string TexturePack::path(uint64_t hash, int frame) const {

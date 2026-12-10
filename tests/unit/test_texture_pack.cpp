@@ -188,6 +188,27 @@ TEST_CASE("textures: tints.txt and the tint of a grey") {
     CHECK(std::string(scr::tint_presets()[0].name) == "STOCK");
 }
 
+TEST_CASE("textures: hue layers turn their colours round to the colour picked") {
+    // a layer from yellow to dark orange, picked blue: blues the same steps apart
+    scr::HueStat st;
+    const scr::Rgb8 yellow{255, 200, 0}, orange{200, 80, 0};
+    st.add(yellow);
+    st.add(orange);
+    const scr::Rgb8 blue{0, 80, 255};
+    const scr::Rgb8 a = scr::hue_texel(yellow, st, blue), b = scr::hue_texel(orange, st, blue);
+    CHECK(a.b > a.r);
+    CHECK(b.b > b.r);
+    CHECK(b.g > a.g);                  // (the two a turn of the wheel apart, as they were: the orange nearer cyan)
+    CHECK(a.b > b.b);                  // (the yellow brighter, as it was)
+    // the mean colour itself comes out as the colour picked
+    scr::HueStat one;
+    one.add({200, 100, 50});
+    const scr::Rgb8 c = scr::hue_texel({200, 100, 50}, one, blue);
+    CHECK(std::abs(int(c.r) - blue.r) <= 2);
+    CHECK(std::abs(int(c.g) - blue.g) <= 2);
+    CHECK(std::abs(int(c.b) - blue.b) <= 2);
+}
+
 TEST_CASE("textures: tint layers win over a plain file for their frame") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "scr_texture_tint_test";
