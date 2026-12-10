@@ -2563,6 +2563,7 @@ struct GlScene::Impl {
         size_t mi = 0;
         int frame = 0, car = 0, scheme = 0;
         RgbaImage stock;                                // the original at the layers' size
+        bool own_picture = true;                        // the layers were made over this picture (not another copy's)
         std::vector<std::pair<int, RgbaImage>> layers;  // group (0: as it is), picture
     };
     std::vector<TintedFrame> tinted;
@@ -3650,6 +3651,9 @@ struct GlScene::Impl {
                 // its own, else the original)
                 tf.stock = lay.empty() && size_t(f) < repl[mi].size() && !repl[mi][size_t(f)].pixels.empty() ? repl[mi][size_t(f)] : stock_frame(m, f, s);
                 tf.layers = std::move(lay);
+                // (the menus' copy of a car, found by its name, can show another picture than the
+                // tracks' copy the layers were made over)
+                tf.own_picture = texture_hash(*lib, m, palette) == mades[mi].hash;
                 add_tint_stats(tf);
                 tinted.push_back(std::move(tf));
             }
@@ -3868,9 +3872,11 @@ struct GlScene::Impl {
             double mean = 128;
             if (group >= 1) {
                 const auto want = tints.get(tf.car, tf.scheme, group);
-                if (!want) continue;
-                c = *want;
                 const auto st = tint_stats.find(TintTable::at(tf.car, tf.scheme, group));
+                // STOCK: the picture under the layer as it is; over another picture than the layers
+                // were made for (the menus' copy), the layer in that picture's colour there
+                if (!want && (tf.own_picture || st == tint_stats.end())) continue;
+                c = want ? *want : st->second.colour();
                 if (st != tint_stats.end() && st->second.n > 0) mean = st->second.grey / st->second.n;
             }
             for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < out.pixels.size(); i += 4) {
