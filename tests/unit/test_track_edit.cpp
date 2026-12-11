@@ -224,10 +224,46 @@ TEST_CASE("track edits: corners are picked where the renderer draws them") {
     REQUIRE(scr::project_point(cam, fb, p[0], p[1], p[2], sx, sy, iz));
     CHECK(std::fabs(sx - 160.0f) < 0.01f);  // straight ahead, below the centre
     CHECK(sy > cam.center_y);
-    CHECK(e.pick_corner(cam, fb, nullptr, sx + 2.0f, sy - 1.0f, 8.0f) == a);
+    // (the far corner of the piece is drawn a few pixels above it: the two marks fanned out round them)
+    const auto marks = e.marks(cam, fb, nullptr, sx, sy);
+    float mx = -1, my = -1;
+    int fanned = 0;
+    for (const auto& k : marks) {
+        if (k.corner == a) mx = k.x, my = k.y;
+        fanned += k.fanned >= 0;
+    }
+    CHECK(fanned == 2);
+    CHECK(std::hypot(mx - sx, my - sy) > 5.0f);
+    CHECK(e.pick_corner(cam, fb, nullptr, mx + 1.0f, my - 1.0f, 8.0f) == a);
     CHECK(e.pick_corner(cam, fb, nullptr, sx + 40.0f, sy, 8.0f) != a);
     // behind the eye: not on screen
     CHECK(!scr::project_point(cam, fb, 0.0f, 300.0f, 3100.0f, sx, sy, iz));
+}
+
+TEST_CASE("track edits: the road locked") {
+    scr::Track t = two_pieces();
+    t.objects[0].parts[0].faces[0].normal = {0, -16384, 0};  // (into the object: facing up, road)
+    scr::TrackEditor e(t, t.welds, {});
+    scr::Framebuffer fb(320, 200);
+    scr::Camera cam;
+    cam.x = 0;
+    cam.y = 300;
+    cam.z = 3000;
+    const int a = corner(e, 0, 0, 1000);
+    REQUIRE(a >= 0);
+    CHECK(e.corners()[size_t(a)].road);
+    CHECK(e.road_piece(0));
+    float sx, sy, iz;
+    const auto p = e.position(a);
+    REQUIRE(scr::project_point(cam, fb, p[0], p[1], p[2], sx, sy, iz));
+    CHECK(e.pick_corner(cam, fb, nullptr, sx, sy, 30.0f) >= 0);
+    e.select({a}, false);
+    e.set_road_locked(true);
+    CHECK(e.selection().empty());
+    CHECK(e.pick_corner(cam, fb, nullptr, sx, sy, 30.0f) < 0);
+    CHECK(e.pick_face(cam, fb, sx, sy - 10.0f).placement < 0);
+    e.set_road_locked(false);
+    CHECK(e.pick_corner(cam, fb, nullptr, sx, sy, 30.0f) >= 0);
 }
 
 TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours following") {
@@ -402,4 +438,76 @@ TEST_CASE("track edits: faces cut up, new corners moved, and the neighbours foll
     e.select_face({0, 0, 2}, false);
     REQUIRE(e.hide_faces());
     CHECK(scr::drawn_model(t, 0).parts[0].faces[2].count == 0);
+}
+TEST_CASE("track edits: a flat over picked corners, its texture and tiles, kept in the file") {
+    scr::Track t = two_pieces(2000);
+    t.welds.assign(2, {});
+    const auto base = t.welds;
+    scr::TrackEdits named;
+    named.track = "TEST";
+    scr::TrackEditor e(t, base, named, true);
+    // three corners of the first piece and one of the second: a flat between them
+    const int c0 = corner(e, 0, 0, 0), c1 = corner(e, 0, 1000, 0), c2 = corner(e, 1, 1000, 1000), c3 = corner(e, 1, 0, 1000);
+    REQUIRE(c0 >= 0);
+    REQUIRE(c3 >= 0);
+    std::string why;
+    e.select({c0}, false);
+    e.select({c1}, true);
+    CHECK(!e.make_flat(&why));  // two are not enough
+    e.select({c3}, true);  // (out of order round it: the outline is the same)
+    e.select({c2}, true);
+    REQUIRE(e.make_flat(&why));
+    REQUIRE(t.placements.size() == 3);
+    const scr::Model& m = scr::drawn_model(t, 2);
+    REQUIRE(m.parts.size() == 1);
+    CHECK(m.parts[0].vertices.size() == 4);
+    CHECK(m.parts[0].faces.size() == 2);  // one face a side
+    CHECK(m.parts[0].faces[0].count == 4);
+    CHECK(m.parts[0].faces[0].normal[1] == -m.parts[0].faces[1].normal[1]);
+    REQUIRE(e.picked_flats().size() == 1);
+    // the texture three times across, twice along: the corners' texture spots that far apart
+    REQUIRE(e.flat_tiles(2, 1));
+    const auto& uvs = scr::drawn_model(t, 2).parts[0].uvs;
+    int top_u = 0, top_v = 0;
+    for (const auto& uv : uvs) top_u = std::max<int>(top_u, uv[0]), top_v = std::max<int>(top_v, uv[1]);
+    CHECK(top_u == 768);
+    CHECK(top_v == 512);
+    CHECK(e.flat_turn());
+    REQUIRE(e.undo());
+    // written and read back
+    scr::TrackEdits back;
+    REQUIRE(back.parse(e.edits().serialize()));
+    REQUIRE(back.ops.size() == 1);
+    CHECK(back.ops[0] == e.edits().ops[0]);
+    CHECK((back.ops[0].tiles == std::array<int, 2>{3, 2}));
+    // an L of six corners: cut into triangles, both sides
+    scr::MeshOp l;
+    l.kind = scr::MeshOp::Flat;
+    l.points = {{0, 0, 0}, {2000, 0, 0}, {2000, 0, 1000}, {1000, 0, 1000}, {1000, 0, 2000}, {0, 0, 2000}};
+    scr::Placement lp;
+    scr::Model lm;
+    REQUIRE(scr::make_flat(t, l, lp, lm));
+    CHECK(lm.parts[0].faces.size() == 8);  // four triangles a side
+    for (const scr::Face& f : lm.parts[0].faces) CHECK(f.count == 3);
+    // in a line: nothing
+    l.points = {{0, 0, 0}, {1000, 0, 0}, {2000, 0, 0}};
+    CHECK(!scr::make_flat(t, l, lp, lm));
+}
+
+TEST_CASE("track edits: corners lined up between the first and the last picked") {
+    scr::Track t = two_pieces();
+    t.welds.assign(2, {});
+    scr::TrackEditor e(t, t.welds, {});
+    const int a = corner(e, 0, 0, 0), m = corner(e, 0, 1000, 0), b = corner(e, 0, 1000, 1000);
+    REQUIRE(m >= 0);
+    e.select({a}, false);
+    e.select({m}, true);
+    CHECK(!e.line_up());  // two: no line to put anything on
+    e.select({b}, true);
+    REQUIRE(e.line_up());
+    // (1000, 0) onto the line from (0, 0) to (1000, 1000): its nearest point, half way
+    const auto p = e.position(m);
+    CHECK(std::fabs(p[0] - 500.0f) < 1.0f);
+    CHECK(std::fabs(p[2] - 500.0f) < 1.0f);
+    CHECK(e.position(a) == e.corners()[size_t(a)].file);  // the ends stay
 }

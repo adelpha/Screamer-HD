@@ -209,46 +209,158 @@ CarParts find_car_parts(const Model& car) {
 // are 665 and more wide).
 constexpr double kStripWidth = 200.0;
 
-void compute_bounds(Model& model) {
-    // (ours) the faces' corners' smooth normals (Face::smooth)
+namespace {
+float g_car_smoothing = 60.0f;
+}
+void set_car_smoothing(float degrees) { g_car_smoothing = std::clamp(degrees, 0.0f, 180.0f); }
+float car_smoothing() { return g_car_smoothing; }
+
+// (ours) A few of the cars' faces have stored normals a few degrees off their corners' plane
+// (Rising Sun: a face at each rear corner, 3 and 12 degrees), so the facing test hid them while
+// still turned towards the eye: a hole at the rear corners seen from just behind. Their normal
+// from the corners instead (Newell's, the same way round and length), where it is off by more
+// than 2 degrees and less than 30 (more: a face whose corners don't make a plane at all).
+void fit_car_normals(Model& model) {
     for (Part& part : model.parts) {
-        const size_t nf = part.faces.size();
-        std::vector<std::array<float, 3>> out(nf);
-        for (size_t fi = 0; fi < nf; ++fi) {
+        if (part.wheel || !part.frames.empty()) continue;
+        for (Face& f : part.faces) {
+            const int n = std::min<int>(f.count, 6);
+            if (n < 3) continue;
+            double nx = 0, ny = 0, nz = 0;
+            bool ok = true;
+            for (int c = 0; c < n; ++c) {
+                const size_t a = f.vtx[size_t(c)], b = f.vtx[size_t((c + 1) % n)];
+                if (a >= part.vertices.size() || b >= part.vertices.size()) { ok = false; break; }
+                const Vec3i16& p = part.vertices[a];
+                const Vec3i16& q = part.vertices[b];
+                nx += double(p.y - q.y) * double(p.z + q.z);
+                ny += double(p.z - q.z) * double(p.x + q.x);
+                nz += double(p.x - q.x) * double(p.y + q.y);
+            }
+            const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+            const double sx = f.normal[0], sy = f.normal[1], sz = f.normal[2];
+            const double slen = std::sqrt(sx * sx + sy * sy + sz * sz);
+            if (!ok || len <= 0 || slen <= 0) continue;
+            double c = (nx * sx + ny * sy + nz * sz) / len / slen;
+            if (c < 0) { nx = -nx; ny = -ny; nz = -nz; c = -c; }
+            if (c > std::cos(2.0 * 3.14159265 / 180.0) || c < std::cos(30.0 * 3.14159265 / 180.0)) continue;
+            const double k = slen / len;
+            f.normal = {int32_t(std::lround(nx * k)), int32_t(std::lround(ny * k)), int32_t(std::lround(nz * k))};
+        }
+    }
+}
+
+// (ours) the faces' corners' smooth normals (Face::smooth): those of the faces at that corner's
+// position within degrees of the face's own averaged. across_parts: the parts placed without
+// a turn and not moving (a car's body, in pieces: front, middle, rear), as one surface
+void smooth_normals(Model& model, float degrees, bool across_parts) {
+    const float crease = std::cos(std::clamp(degrees, 0.0f, 180.0f) * 3.14159265f / 180.0f);
+    if (across_parts) fit_car_normals(model);
+    struct Ref { size_t part, face; };
+    std::vector<std::vector<size_t>> groups;  // parts smoothed together
+    std::vector<size_t> joined;
+    for (size_t pi = 0; pi < model.parts.size(); ++pi) {
+        const Part& p = model.parts[pi];
+        if (across_parts && !p.wheel && p.frames.empty() && p.angles == std::array<int32_t, 3>{})
+            joined.push_back(pi);
+        else
+            groups.push_back({pi});
+    }
+    if (!joined.empty()) groups.push_back(joined);
+    std::vector<std::vector<std::array<float, 3>>> out(model.parts.size());
+    for (size_t pi = 0; pi < model.parts.size(); ++pi) {
+        const Part& part = model.parts[pi];
+        out[pi].resize(part.faces.size());
+        for (size_t fi = 0; fi < part.faces.size(); ++fi) {
             const Face& f = part.faces[fi];
             const float x = -float(f.normal[0]), y = -float(f.normal[1]), z = -float(f.normal[2]);
             const float len = std::sqrt(x * x + y * y + z * z);
-            out[fi] = len > 0 ? std::array<float, 3>{x / len, y / len, z / len} : std::array<float, 3>{0, 1, 0};
+            out[pi][fi] = len > 0 ? std::array<float, 3>{x / len, y / len, z / len} : std::array<float, 3>{0, 1, 0};
         }
-        std::map<std::array<int16_t, 3>, std::vector<size_t>> at;  // corner position -> faces
-        for (size_t fi = 0; fi < nf; ++fi)
-            for (int c = 0; c < part.faces[fi].count && c < 6; ++c) {
-                const size_t vi = part.faces[fi].vtx[size_t(c)];
-                if (vi >= part.vertices.size()) continue;
-                const Vec3i16& v = part.vertices[vi];
-                at[{v.x, v.y, v.z}].push_back(fi);
-            }
-        constexpr float kCrease = 0.7071f;  // cos 45 degrees
-        for (size_t fi = 0; fi < nf; ++fi) {
-            Face& f = part.faces[fi];
-            for (int c = 0; c < f.count && c < 6; ++c) {
-                std::array<float, 3> s = out[fi];
-                const size_t vi = f.vtx[size_t(c)];
-                if (vi < part.vertices.size()) {
-                    const Vec3i16& v = part.vertices[vi];
-                    s = {0, 0, 0};
-                    for (size_t o : at[{v.x, v.y, v.z}]) {
-                        const auto& n = out[o];
-                        if (n[0] * out[fi][0] + n[1] * out[fi][1] + n[2] * out[fi][2] < kCrease) continue;
-                        for (int k = 0; k < 3; ++k) s[size_t(k)] += n[size_t(k)];
-                    }
-                    const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
-                    s = len > 0 ? std::array<float, 3>{s[0] / len, s[1] / len, s[2] / len} : out[fi];
+    }
+    for (const auto& group : groups) {
+        // corner position (in the object, for the parts joined) -> faces
+        const auto key = [&](size_t pi, const Vec3i16& v) {
+            const Part& p = model.parts[pi];
+            const bool off = group.size() > 1;
+            return std::array<int32_t, 3>{v.x + (off ? p.offset[0] : 0), v.y + (off ? p.offset[1] : 0), v.z + (off ? p.offset[2] : 0)};
+        };
+        std::map<std::array<int32_t, 3>, std::vector<Ref>> at;
+        for (size_t pi : group) {
+            const Part& part = model.parts[pi];
+            for (size_t fi = 0; fi < part.faces.size(); ++fi)
+                for (int c = 0; c < part.faces[fi].count && c < 6; ++c) {
+                    const size_t vi = part.faces[fi].vtx[size_t(c)];
+                    if (vi < part.vertices.size()) at[key(pi, part.vertices[vi])].push_back({pi, fi});
                 }
-                f.smooth[size_t(c)] = s;
+        }
+        if (group.size() > 1) {
+            // (the pieces' edges don't always meet exactly: up to 8 units apart on some cars) the
+            // faces at the positions within 8 units, each once
+            std::map<std::array<int32_t, 3>, std::vector<Ref>> near;
+            for (const auto& [k, refs] : at) {
+                auto& all = near[k];
+                for (const auto& [k2, refs2] : at) {
+                    if (std::max({std::abs(k[0] - k2[0]), std::abs(k[1] - k2[1]), std::abs(k[2] - k2[2])}) > 8) continue;
+                    for (const Ref& r : refs2)
+                        if (std::none_of(all.begin(), all.end(), [&](const Ref& a) { return a.part == r.part && a.face == r.face; }))
+                            all.push_back(r);
+                }
+            }
+            // (and a corner partway along another piece's edge, where one long edge meets two
+            // shorter ones: that edge's face too)
+            for (auto& [k, all] : near)
+                for (size_t pi : group) {
+                    const Part& part = model.parts[pi];
+                    for (size_t fi = 0; fi < part.faces.size(); ++fi) {
+                        const Face& f = part.faces[fi];
+                        if (std::any_of(all.begin(), all.end(), [&](const Ref& a) { return a.part == pi && a.face == fi; })) continue;
+                        const int n = std::min<int>(f.count, 6);
+                        for (int c = 0; c < n; ++c) {
+                            const size_t va = f.vtx[size_t(c)], vb = f.vtx[size_t((c + 1) % n)];
+                            if (va >= part.vertices.size() || vb >= part.vertices.size()) continue;
+                            const auto a = key(pi, part.vertices[va]), b = key(pi, part.vertices[vb]);
+                            const double ex = b[0] - a[0], ey = b[1] - a[1], ez = b[2] - a[2];
+                            const double len2 = ex * ex + ey * ey + ez * ez;
+                            if (len2 <= 0) continue;
+                            const double t = ((k[0] - a[0]) * ex + (k[1] - a[1]) * ey + (k[2] - a[2]) * ez) / len2;
+                            if (t <= 0.02 || t >= 0.98) continue;
+                            const double dx = a[0] + ex * t - k[0], dy = a[1] + ey * t - k[1], dz = a[2] + ez * t - k[2];
+                            if (dx * dx + dy * dy + dz * dz > 64.0) continue;
+                            all.push_back({pi, fi});
+                            break;
+                        }
+                    }
+                }
+            at = std::move(near);
+        }
+        for (size_t pi : group) {
+            Part& part = model.parts[pi];
+            for (size_t fi = 0; fi < part.faces.size(); ++fi) {
+                Face& f = part.faces[fi];
+                const auto& own = out[pi][fi];
+                for (int c = 0; c < f.count && c < 6; ++c) {
+                    std::array<float, 3> s = own;
+                    const size_t vi = f.vtx[size_t(c)];
+                    if (vi < part.vertices.size()) {
+                        s = {0, 0, 0};
+                        for (const Ref& r : at[key(pi, part.vertices[vi])]) {
+                            const auto& n = out[r.part][r.face];
+                            if (n[0] * own[0] + n[1] * own[1] + n[2] * own[2] < crease - 1e-6f) continue;
+                            for (int k = 0; k < 3; ++k) s[size_t(k)] += n[size_t(k)];
+                        }
+                        const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+                        s = len > 0 ? std::array<float, 3>{s[0] / len, s[1] / len, s[2] / len} : own;
+                    }
+                    f.smooth[size_t(c)] = s;
+                }
             }
         }
     }
+}
+
+void compute_bounds(Model& model) {
+    smooth_normals(model, 45.0f, false);
     model.radius = 0;
     model.has_strips = false;
     model.flat = false;

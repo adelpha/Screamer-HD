@@ -137,6 +137,9 @@ struct Pose {
 constexpr float kFlatGroundBias = 4096.0f;
 // Car wheels (Part::wheel) are tested as if this much nearer.
 constexpr float kWheelBias = 64.0f;
+// (ours) a car's bodywork by depth: each part this much nearer for each other part whose centre is
+// further from the eye (the original's order of the parts, where their faces meet)
+constexpr float kCarPartOrderBias = 32.0f;
 // The road's painted lines, where they are widened to a pixel, likewise: over the road beside them.
 constexpr float kStripBias = 32.0f;
 constexpr float kStripWiden = 3.0f;  // and to at most this many times their real width
@@ -253,6 +256,12 @@ public:
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
     virtual void set_glass(bool) {}
+    // (ours) A live screen in the scenery: the faces of the track's material number `material` (-1:
+    // none) show a picture of the race instead of their texture. into: the next draw_scene()s draw
+    // that picture (from the screen's own camera, into a picture of their own), not the view.
+    virtual void set_live_screen(int /* material */, bool /* into */) {}
+    // (testing) the live screen's last picture: RGBA, top row first
+    virtual bool read_live_screen(std::vector<uint8_t>&, int&, int&) { return false; }
     // (ours) Motion blur of the road and its painted lines as the camera moves: strength 0 off, 1 as
     // a 60th of a second's movement; time: the picture's time in seconds (headless: by frame).
     virtual void set_motion_blur(float /* strength */, double /* time */) {}
@@ -260,6 +269,19 @@ public:
     virtual void set_road_sheen(float /* strength */) {}
     // (ours) The sun drawn in the sky where set_sun puts it: a disc and a soft halo; 0 off.
     virtual void set_sun_disc(float /* strength */) {}
+    // (ours) A glow about the cars' brake lights while they brake: 0 off.
+    virtual void set_brake_glow(float /* strength */) {}
+    // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)
+    virtual void set_self_shadow(float /* offset */) {}
+    // (ours) --fresnel: the paint's reflection head on (times its amount) and at the most glancing angle
+    virtual void set_fresnel(float /* head_on */, float /* glancing */) {}
+    // (ours) Lighting: the sun (by each face's angle to it, with the track's own shadows), the sky,
+    // and lamps where the emission maps glow; the original's painted shadow faces go. 0 off.
+    // lamps_only (to look at): only the lamps' light, on grey.
+    virtual void set_lighting(float /* strength */, bool /* lamps_only */) {}
+    // (ours) The lighting's baked light (core/light_bake.h): kept in dir ("": not kept); wait: made
+    // at once, before the frame that needs it (else on a thread, the live lamps until it is done).
+    virtual void set_bake(const std::string& /* dir */, bool /* wait */) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };
@@ -370,6 +392,28 @@ public:
         clamp_edges_ = from.clamp_edges_;
         static_mesh_ = from.static_mesh_;
     }
+
+    // (ours) The rest of another renderer's settings (cars, mipmaps, detail, the sky's tilt), for
+    // drawing what it draws from another camera (copy_draws).
+    void copy_settings(const Renderer& from) {
+        share_mesh(from);
+        lod_ = from.lod_;
+        mipmaps_ = from.mipmaps_;
+        mip_sharpness_ = from.mip_sharpness_;
+        sky_tilt_ = from.sky_tilt_;
+        car_slack_ = from.car_slack_;
+        car_cards_ = from.car_cards_;
+        car_depth_ = from.car_depth_;
+        car_wheel_bias_ = from.car_wheel_bias_;
+        car_lining_bias_ = from.car_lining_bias_;
+        car_cover_ = from.car_cover_;
+        anim_counter_ = from.anim_counter_;
+        anim_phase_ = from.anim_phase_;
+    }
+    // (ours) What was drawn since begin() (draw_placements, draw_model; before flush_geometry), drawn
+    // into `to` too, which has begun its own frame (a live screen's view of the race). The glass's
+    // scroll is left out (its state is the first view's), and a car seen only by its shadow is drawn.
+    void copy_draws(Renderer& to) const;
 
     // Clears, draws the background panorama and every placement of the track.
     // Equivalent to begin() + draw_placements() + finish().

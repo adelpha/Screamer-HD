@@ -42,6 +42,7 @@ add_library(screamer_core STATIC
   core/track.cpp
   core/track_edit.cpp
   core/track_mesh.cpp
+  core/light_bake.cpp
 )
 # The AVX2 build of the pixel filler: this file only, used when the CPU has AVX2.
 if(MSVC)
@@ -111,3 +112,6 @@ target_link_libraries(texextract PRIVATE screamer_core)
 # Finds where the renderer's depth tricks change the picture (docs/HARNESS.md).
 add_executable(depthcheck tools/depthcheck.cpp debug_report.cpp)
 target_link_libraries(depthcheck PRIVATE screamer_core)
+# Finds the track edits that change the road or its lines (core/track_edit.h).
+add_executable(roadedits tools/roadedits.cpp debug_report.cpp)
+target_link_libraries(roadedits PRIVATE screamer_core)

@@ -3,6 +3,7 @@
 #include "video/gl_prof.h"
 
 #include "core/image.h"
+#include "core/light_bake.h"
 #include "core/pcx.h"
 #include "core/profiler.h"
 #include "core/texture_pack.h"
@@ -18,6 +19,7 @@
 #include <thread>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 
 #include <memory>
 #include <set>
@@ -42,8 +44,15 @@ constexpr int kProbeDistUnit = 24;
 constexpr int kProbeDataUnit = 25;  // where they are and the ways they look
 constexpr int kMaxProbes = SceneSink::kGlassProbes;   // (as in the shader)
 constexpr int kShadowUnit = 22;  // the shadow picture
-constexpr int kMaxShadows = 16, kShadowGrid = 4, kShadowTile = 512;  // (as in the shaders)
+constexpr int kMaxShadows = 64, kShadowGrid = 8, kShadowTile = 512;  // (as in the shaders)
 constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the vertex shader's)
+constexpr int kCsmUnit = 26;   // (ours) the sun's shadow cascades
+constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
+constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
+constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
+constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
+constexpr int kScreenUnit = 32;  // (ours) the live screen's picture
+constexpr int kBakeUnit = 30;  // (ours) the baked light: the lightmap, the triangles' patches (two)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
 // (interpolated linearly across the screen, as the filler does), the weights of the triangle's
@@ -91,10 +100,14 @@ flat out vec3 v_izs;
 flat out int v_shadow;     // its own shadow (-1: none)
 flat out int v_plain;
 flat out int v_face;
+flat out int v_tri;
+flat out float v_emit;
 out vec2 v_uv;
 void main() {
     v_face = 0;
+    v_tri = -1;
     v_plain = 0;
+    v_emit = -1.0;
     v_uv = vec2(0.0);
     gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
     v_iz = a_izuv.x;
@@ -120,6 +133,7 @@ uniform samplerBuffer u_tris, u_parts, u_mats;
 uniform mat3 u_view6[6];   // world -> camera (per face of the cube, else the first)
 #define u_view u_view6[FACE]
 flat out int v_face;
+flat out int v_tri;        // (ours) its triangle: its lightmap patch
 uniform vec3 u_cam;
 uniform vec4 u_lens;       // cx, cy, fx, fy
 uniform float u_slack;     // pixels the road's edges are moved out
@@ -128,6 +142,8 @@ uniform vec2 u_size;
 uniform int u_probe_n;
 uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera), the way they look; two texels each
 uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows
+uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
+flat out float v_emit;           // its emission map's layer (-1: none)
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -160,6 +176,7 @@ int list_of(vec3 e) {
 
 void main() {
     v_face = FACE;
+    v_tri = gl_VertexID / 3;
 #ifdef LAYERED
     gl_Layer = FACE;
 #endif
@@ -179,6 +196,7 @@ void main() {
     v_izs = vec3(0.0);
     v_shadow = -1;
     v_plain = 0;
+    v_emit = -1.0;
     // the face's draw lists, by where the eye is in the part's own space
     int lists = int(t5.y);
     if (lists != 65535) {
@@ -193,6 +211,15 @@ void main() {
         if (dot(a, cross(b - a, c - a)) > 0.0) { hide(); return; }
     } else if (dot(a, t4.xyz) < 0.0) { hide(); return; }
     vec3 world_a = a, world_b = b, world_c = c;
+    // (the way out of the side seen, for the lighting: a folded face's own normal is the face's
+    // from before its corners moved, so the triangle's; worked out again for each pixel, far
+    // along a face seen almost edge on it came out the other side, in a hard line that moved
+    // with the eye)
+    vec3 out_n = -t4.xyz;
+    if ((bits & 2048) != 0) {
+        vec3 cr = cross(world_b - world_a, world_c - world_a);
+        if (dot(cr, cr) > 0.0) out_n = normalize(cr);
+    }
     a = u_view * a;
     b = u_view * b;
     c = u_view * c;
@@ -213,11 +240,13 @@ void main() {
         if (frame < 0) frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
         layer = int(m0.y) + f;
+        if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
         if ((bits & 32) != 0) flags |= 4;         // texels
         vec4 m2 = texelFetch(u_mats, mi * 3 + 2);  // (its gloss map: glass)
-        if ((flags & 4) != 0 && mode < 2 && m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0) {
+        bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
+        if ((flags & 4) != 0 && mode < 2 && (glossed || m2.w > 0.0)) {
             flags |= 128;
-            flat_color = m2.y + float(f);
+            flat_color = glossed ? m2.y + float(f) : -1.0;  // (-1: matte, no gloss map: a car with them elsewhere)
             // (the nearest that looks the same way, the same for the whole triangle)
             float best = 1.6e9;  // (none within 40000: as painted)
             // (of the whole face: the two triangles of a pane take the same one)
@@ -297,9 +326,13 @@ void main() {
     }
     if (seal_behind) flags |= 2;
     if ((bits & 8192) != 0 && (bits & 16384) == 0) flags |= (bits & 1024) != 0 ? 256 | 512 : 256;  // the road (a painted line) under the sky
+    if ((bits & 16384) != 0) flags |= 1024;  // sheltered (a tunnel): little light from the sky
+    if ((bits & 32768) != 0) flags |= 2048;  // lit as its upper side (a flat of the track editor's)
+    flags |= 4096;                           // the side seen: v_nz's
     v_fill = ivec4(max(group, 0), layer, mode, flags);
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
-    v_nz = u_view * -t4.xyz * ((flags & (128 | 256)) == 0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);  // (the way out, for the glass and the road's sheen)
+    // (the way out, for the glass, the road's sheen and the lighting)
+    v_nz = u_view * out_n * ((flags & (128 | 256)) == 0 && u_lighting <= 0.0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);
     v_layer = group >= 0 ? m1.xy : vec2(1.0);
 }
 )";
@@ -313,12 +346,14 @@ uniform isamplerBuffer u_list;
 uniform mat3 u_view6[6];
 #define u_view u_view6[FACE]
 flat out int v_face;
+flat out int v_tri;        // (ours) the track mesh's triangle (none: -1)
 uniform vec3 u_shift;      // the camera from the one the parts' origins are from
 uniform vec4 u_lens;
 uniform int u_anim;
 uniform int u_first;       // the first of the list that is drawn
 uniform int u_ground;      // the bodywork below the ground counts as on it (Fill::ground)
 uniform vec2 u_size;
+flat out float v_emit;
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -358,6 +393,7 @@ vec2 env_uv(vec3 p, vec3 n, vec2 scroll, vec2 size) {
 
 void main() {
     v_face = FACE;
+    v_tri = -1;
 #ifdef LAYERED
     gl_Layer = FACE;
 #endif
@@ -380,14 +416,24 @@ void main() {
     v_izs = vec3(0.0);
     v_shadow = int(p5.z);
     v_plain = 0;
+    v_emit = -1.0;
     v_ground = 0.0;
     int lists = int(t5.y);
     if (lists != 65535 && ((lists >> list_of(-(origin * rot))) & 1) == 0) { hide(); return; }
     mat3 to_cam = u_view * rot;
     vec3 o = u_view * origin;
     vec3 a = to_cam * t0.xyz + o, b = to_cam * t1.xyz + o, c = to_cam * t2.xyz + o;
+    // (ours) a car's faces: each triangle by its own side, and its back drawn too, a little further off
+    // than it is: the models fold through themselves here and there (a ledge over the rear bumper
+    // that comes out through the bumper's side, seen from low and close), and where nothing of
+    // the body's front is there the back is what is seen, not the road through it
+    bool back = false;
     if ((bits & 2048) != 0) {
-        if (dot(a, cross(b - a, c - a)) > 0.0) { hide(); return; }
+        if (dot(a, cross(b - a, c - a)) > 0.0) {
+            if ((bits2 & 3) == 0 || (bits2 & 32) != 0) { hide(); return; }
+            bits2 |= 32;
+            back = true;
+        }
     } else {
         float facing = dot(a, to_cam * t4.xyz);
         if ((bits2 & 32) != 0 ? facing >= 0.0 : facing < 0.0) { hide(); return; }
@@ -397,6 +443,7 @@ void main() {
     int flags = (bits & 8) != 0 ? 1 : 0;
     int rc = bits2 & 3;
     flags |= rc << 5;
+    if (back) flags = (flags & ~96) | 8192;  // (and no reflection: seen edge on its back caught the sky, as bright as a hole)
     int mi = int(t5.x);
     vec4 m0 = vec4(-1.0, 0.0, 1.0, 0.0), m1 = vec4(1.0), m2 = vec4(-1.0, -1.0, 0.0, 0.0);
     if (mi >= 0) {
@@ -414,15 +461,17 @@ void main() {
                                      : (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
         layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
+        if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
         if ((bits & 32) != 0) flags |= 4;
-        if (rc != 0 && (flags & 4) != 0 && mode != 2 && m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0) {
+        bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
+        if (rc != 0 && (flags & 4) != 0 && mode != 2 && (glossed || m2.w > 0.0)) {
             flags |= 128;
-            flat_color = m2.y + float(f);
+            flat_color = glossed ? m2.y + float(f) : -1.0;  // (-1: matte, no gloss map: a car with them elsewhere)
         }
     } else if (mode < 2) {
         mode = 2;
     }
-    float bias = p3.x + ((bits2 & 4) != 0 ? p5.y : 0.0);
+    float bias = p3.x + ((bits2 & 4) != 0 || back ? p5.y : 0.0);  // (a face seen from behind: as far again as the linings, too)
 
     vec2 ta = vec2(t0.w, t1.w), tb = vec2(t2.w, t3.x), tc = t3.yz;
     if ((bits2 & 16) != 0) {
@@ -435,6 +484,15 @@ void main() {
         if ((bits & 8) != 0 && all(greaterThanEqual(lo, vec2(0.0))) && all(lessThanEqual(hi, m1.zw))) flags |= 1;
     }
     vec3 n = to_cam * texelFetch(u_tris, t + 6 + k).xyz;
+    // (the corners' smooth ways out: a face seen at a narrow angle may have them leaning away from
+    // the eye, which is no reason to turn them round, as the side towards the eye would be (the
+    // lighting, dark grey patches that moved with the camera). The side seen is known here: the
+    // front, or the back of a face drawn from behind)
+    // (a car's faces tested by their triangles' own side, too: the front)
+    if ((bits & 2048) == 0 || (bits2 & 3) != 0) {
+        if ((bits2 & 32) != 0) n = -n;
+        flags |= 4096;
+    }
     if (-a.z >= kNear && -b.z >= kNear && -c.z >= kNear) {
         vec3 iz = 1.0 / (128.0 - vec3(a.z, b.z, c.z));
         vec2 sa = u_lens.xy - a.xy * u_lens.zw * iz.x, sb = u_lens.xy - b.xy * u_lens.zw * iz.y, sc = u_lens.xy - c.xy * u_lens.zw * iz.z;
@@ -469,11 +527,11 @@ constexpr const char* kShadowVs = R"(#version 330 core
 uniform samplerBuffer u_tris, u_parts, u_mats;
 uniform isamplerBuffer u_list;
 uniform int u_first, u_anim;
-uniform vec4 u_shadow_c[16];
-uniform vec4 u_shadow_x[16], u_shadow_y[16], u_shadow_l[16];
+uniform vec4 u_shadow_c[64];
+uniform vec4 u_shadow_x[64], u_shadow_y[64], u_shadow_l[64];
 flat out ivec3 v_tex;   // group, layer, its texels have holes
 out vec2 v_at;          // in the texture layer
-const int kGrid = 4;
+const int kGrid = 8;
 void main() {
     ivec2 what = texelFetch(u_list, u_first + gl_VertexID / 3).xy;
     int t = what.x * 12, k = gl_VertexID % 3, inst = what.y * 6;
@@ -496,6 +554,37 @@ void main() {
         vec4 m0 = texelFetch(u_mats, mi * 3), m1 = texelFetch(u_mats, mi * 3 + 1);
         int frames = int(t5.z), anim = int(p3.y), have = int(m0.z);
         int frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
+        v_tex = ivec3(int(m0.x), int(m0.y) + ((frame % have) + have) % have, 1);
+        v_at = (k == 0 ? vec2(t0.w, t1.w) : k == 1 ? vec2(t2.w, t3.x) : t3.yz) / m1.xy;
+    }
+}
+)";
+// (ours) The track mesh from the sun, into one of its shadow cascades: every face that hides
+// anything (not the translucent or darkening ones, nor the painted lines), with the holes of
+// transparent texels (kShadowFs).
+constexpr const char* kCsmVs = R"(#version 330 core
+uniform samplerBuffer u_tris, u_parts, u_mats;
+uniform mat4 u_mat;        // (world, from u_cam) -> the cascade
+uniform vec3 u_cam;
+uniform int u_anim;
+flat out ivec3 v_tex;
+out vec2 v_at;
+void main() {
+    int t = gl_VertexID / 3 * 8, k = gl_VertexID % 3;
+    vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
+    vec4 t4 = texelFetch(u_tris, t + 4), t5 = texelFetch(u_tris, t + 5), t6 = texelFetch(u_tris, t + 6);
+    int bits = int(t3.w), mode = bits & 7;
+    v_tex = ivec3(-1, 0, 0);
+    v_at = vec2(0.0);
+    if (mode >= 3 || (bits & 1024) != 0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    vec3 origin = texelFetch(u_parts, int(t4.w) * 4).xyz - u_cam;
+    gl_Position = u_mat * vec4((k == 0 ? t0.xyz : k == 1 ? t1.xyz : t2.xyz) + origin, 1.0);
+    int mi = int(t5.x);
+    if (mode == 1 && mi >= 0) {
+        vec4 m0 = texelFetch(u_mats, mi * 3), m1 = texelFetch(u_mats, mi * 3 + 1);
+        int frames = int(t5.w), anim = int(t5.z), have = int(m0.z);
+        int frame = int(t6.w);
+        if (frame < 0) frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         v_tex = ivec3(int(m0.x), int(m0.y) + ((frame % have) + have) % have, 1);
         v_at = (k == 0 ? vec2(t0.w, t1.w) : k == 1 ? vec2(t2.w, t3.x) : t3.yz) / m1.xy;
     }
@@ -640,22 +729,35 @@ uniform int u_probe_n;                // 0: no glass
 uniform sampler2D u_probe_data;       // where they are, from the camera (world axes): texel 2 i
 #endif
 uniform vec3 u_refl_amount;      // paint, glass, wheels
+uniform vec2 u_fresnel;          // (--fresnel) paint and wheels: their reflection head on (times the amount), at the most glancing angle
+
 uniform vec4 u_proj;             // the camera's projection: cx, cy, fx, fy
 uniform mat3 u_cam_to_world;
 uniform mat3 u_face[6];          // world -> each face's camera
 uniform vec3 u_sun;              // towards the sun, world space
 uniform float u_spec;            // the highlights' strength (0: none)
 uniform float u_sheen;           // (the track mesh) the sun's sheen on the road (0: none)
+uniform ivec3 u_screen;          // (ours) the live screen's material: group, first layer, frames (0: none)
+uniform sampler2D u_screen_pic;  // and the picture it shows (top row first)
 uniform vec3 u_darken_mul, u_darken_add;
 uniform sampler2DArray u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7, u_tex8, u_tex9, u_tex10;
 uniform vec4 u_fade;          // on, 1/z where it starts, start depth, range
 uniform int u_true_depth;     // the second pass of a BiasTest batch: the real depth
 uniform float u_bias_add;     // added to every polygon's depth bias (a car's parts over its earlier ones)
+uniform float u_back_off;     // (ours) a car's faces seen from behind: this much further off than they are
 uniform float u_grad_scale;   // texel gradients times this pick the mipmap level
 uniform int u_linear;         // the textures are filtered (bilinear, trilinear)
 uniform int u_fog;            // the fade as fog towards the sky (else the dither)
 uniform int u_a2c;            // multisampled: transparent texels by alpha to coverage
 uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
+flat in float v_emit;         // (ours) the emission map's layer (-1: none)
+uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
+uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
+uniform vec3 u_light_sun;     // the sun's light: its colour times how strong
+uniform vec3 u_light_sky, u_light_ground;  // the light from the sky above and the ground below
+uniform vec3 u_cam_world;     // the camera (world): the lamps are in world terms
+uniform vec4 u_lgrid;         // the lamps' grid (world x, z): its corner, 1 / a cell's side
+uniform ivec2 u_lgrid_n;      // how many cells across and down (0: no lamps)
 layout(location = 0, index = 0) out vec4 o_add;
 layout(location = 0, index = 1) out vec4 o_mul;
 
@@ -695,10 +797,11 @@ float g_lit = 1.0;
 #ifdef SHADOWS
 uniform sampler2D u_shadow_map;
 uniform int u_shadows;            // how many
-uniform vec4 u_shadow_c[16];      // the middle (world, from the camera), the radius
-uniform vec4 u_shadow_x[16], u_shadow_y[16], u_shadow_l[16];  // across, up, towards the light; w: how far it reaches, softness, how dark
+uniform vec4 u_shadow_c[64];      // the middle (world, from the camera), the radius
+uniform vec4 u_shadow_x[64], u_shadow_y[64], u_shadow_l[64];  // across, up, towards the light; w: how far it reaches, softness, how dark
 uniform float u_shadow_pixel;     // a pixel's size at distance 1
-const int kGrid = 4;
+uniform float u_self_shadow;      // (--self-shadow) a car in its own shadow: how far off its surface it is tested from (0: not)
+const int kGrid = 8;
 const float kTile = 512.0;
 float shadow_depth(int i, vec2 uv) {
     if (max(abs(uv.x), abs(uv.y)) >= 1.0) return 1.0;
@@ -720,8 +823,10 @@ float sun_light(vec3 p, vec3 n, float d) {
     float lit = 1.0;
     float turn = 0.0;
     for (int i = 0; i < u_shadows; ++i) {
-        if (i == v_shadow) continue;
-        vec3 q = p - u_shadow_c[i].xyz;
+        bool own = i == v_shadow;
+        if (own && u_self_shadow <= 0.0) continue;
+        // (its own: from a little off the surface, towards the sun, so that it does not shade itself where it is lit)
+        vec3 q = p + (own ? (n + u_shadow_l[i].xyz) * u_self_shadow : vec3(0.0)) - u_shadow_c[i].xyz;
         float r = u_shadow_c[i].w;
         float along = -dot(q, u_shadow_l[i].xyz);
         if (along < -r || along > u_shadow_x[i].w) continue;
@@ -730,14 +835,15 @@ float sun_light(vec3 p, vec3 n, float d) {
         float facing = smoothstep(0.02, 0.2, dot(n, u_shadow_l[i].xyz));
         if (facing <= 0.0) continue;
         float z = along / (2.0 * r) + 0.5 - 4.0 / (2.0 * r);
-        float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         // what is between it and the sun: how far off, so how soft
         float soft = u_shadow_y[i].w;
-        float wide = clamp(soft * (along + r) / r, 8.0 / kTile, 0.35);
+        float wide = clamp(soft * (along + r) / r, 8.0 / kTile, 40.0 / kTile);  // (twice the widest penumbra)
         float sum = 0.0, count = 0.0;
-        for (int k = 0; k < 12; ++k) {
-            float t = (float(k) + 0.5) / 12.0;
-            float b = a + float(k) * 2.3999632;
+        // (the same taps for every pixel: with them turned per pixel, a pixel at the penumbra's
+        // edge whose taps all missed came out lit among shaded ones, and fizzed as it moved)
+        for (int k = 0; k < 32; ++k) {
+            float t = (float(k) + 0.5) / 32.0;
+            float b = float(k) * 2.3999632;
             float m = shadow_depth(i, uv + sqrt(t) * wide * vec2(cos(b), sin(b)));
             if (m < z && m < 0.9999) {
                 sum += m;
@@ -746,19 +852,199 @@ float sun_light(vec3 p, vec3 n, float d) {
         }
         if (count == 0.0) continue;
         float gap = (z - sum / count) * 2.0 * r;
-        float radius = clamp(soft * gap / r, max(3.0 / kTile, u_shadow_pixel * d / r), 0.35);
+        // (a wide penumbra, as under something big and high up, the helmet at MAP1's start: at
+        // most 10 texels across, with more taps the wider, else 20 taps over it came out grainy)
+        float radius = clamp(soft * gap / r, max(3.0 / kTile, u_shadow_pixel * d / r), 20.0 / kTile);
+        int taps = int(clamp(radius * kTile * 4.0, 20.0, 64.0));
         float s = 0.0;
-        for (int k = 0; k < 20; ++k) {
-            float t = (float(k) + 0.5) / 20.0;
-            float b = a + float(k) * 2.3999632;
+        // (the same taps for every pixel too: turned per pixel they left a fine grain)
+        for (int k = 0; k < taps; ++k) {
+            float t = (float(k) + 0.5) / float(taps);
+            float b = float(k) * 2.3999632;
             s += shadow_test(i, uv + sqrt(t) * radius * vec2(cos(b), sin(b)), z);
         }
-        s = s / 20.0 * facing * (1.0 - smoothstep(0.75, 1.0, along / u_shadow_x[i].w));
+        s = s / float(taps) * facing * (1.0 - smoothstep(0.75, 1.0, along / u_shadow_x[i].w));
         lit = min(lit, 1.0 - s * u_shadow_l[i].w);
     }
     return lit;
 }
 #endif
+
+// (ours) The sun's shadows of the track itself: three cascades about the camera, each a picture of
+// the track's depths from the sun. 1: lit.
+#ifdef LIGHTING
+uniform sampler2DArrayShadow u_csm;
+uniform mat4 u_csm_mat[4];   // (world, from the camera the cascades were drawn from) -> each
+uniform vec4 u_csm_end;      // how far each reaches
+uniform float u_csm_on;      // 0: none
+uniform vec3 u_csm_shift;    // this camera from that one
+uniform vec4 u_csm_texel;    // a texel's size in each (world)
+uniform mat4 u_above_mat;    // (the same) -> the picture from straight above (layer 3)
+uniform float u_above_texel;
+// How much of the sky a point sees, roughly: none of it under a roof, a bridge or in a tunnel
+// (anything of the track above it, from the picture from above), softened round the edges.
+float sky_open(vec3 p, vec3 n) {
+    if (u_csm_on <= 0.0) return 1.0;
+    vec3 q = p + u_csm_shift + n * u_above_texel * 2.0;
+    vec4 c = u_above_mat * vec4(q, 1.0);
+    vec3 t = c.xyz * 0.5 + 0.5;
+    vec2 off = abs(t.xy - 0.5);
+    if (max(off.x, off.y) >= 0.5) return 1.0;
+    float texel = 1.0 / float(textureSize(u_csm, 0).x);
+    float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float sum = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        float r = sqrt((float(k) + 0.5) / 8.0) * 8.0;
+        float b = a + float(k) * 2.3999632;
+        sum += texture(u_csm, vec4(t.xy + r * texel * vec2(cos(b), sin(b)), 4.0, t.z));
+    }
+    // (towards the picture's edge: open)
+    return mix(sum / 8.0, 1.0, smoothstep(0.4, 0.5, max(off.x, off.y)));
+}
+float csm_at(int i, vec3 q, vec3 n) {
+    vec4 c = u_csm_mat[i] * vec4(q + n * u_csm_texel[i] * 1.5, 1.0);
+    vec3 t = c.xyz * 0.5 + 0.5;
+    if (any(lessThan(t.xy, vec2(0.0))) || any(greaterThan(t.xy, vec2(1.0)))) return 1.0;
+    float texel = 1.0 / float(textureSize(u_csm, 0).x);
+    float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float sum = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        float r = sqrt((float(k) + 0.5) / 8.0) * 1.5;
+        float b = a + float(k) * 2.3999632;
+        sum += texture(u_csm, vec4(t.xy + r * texel * vec2(cos(b), sin(b)), float(i), t.z));
+    }
+    return sum / 8.0;
+}
+float sun_shadow(vec3 p, vec3 n, float dist) {
+    if (u_csm_on <= 0.0) return 1.0;
+    vec3 q = p + u_csm_shift;
+    for (int i = 0; i < 4; ++i) {
+        float end = u_csm_end[i];
+        if (dist >= end) continue;
+        float s = csm_at(i, q, n);
+        // (towards its far end: into the next one, or into none)
+        float edge = (dist - end * 0.85) / (end * 0.15);
+        if (edge > 0.0) s = mix(s, i < 3 ? csm_at(i + 1, q, n) : 1.0, edge);
+        return s;
+    }
+    return 1.0;
+}
+#else
+float sun_shadow(vec3 p, vec3 n, float dist) { return 1.0; }
+float sky_open(vec3 p, vec3 n) { return 1.0; }
+#endif
+)" R"(
+// (ours) The lamps: the glowing parts of the emission maps, each a rectangle that lights what is in
+// front of it as much as it fills of its view (the exact light of a diffuse rectangle, cut at the
+// surface's horizon). A grid over the track lists the lamps that reach each of its cells.
+#ifdef LAMPS
+uniform sampler2D u_ldata;    // 4 texels a lamp: its middle (world) and reach; its half sides (2); its light
+uniform isampler2D u_lcell;   // each cell: where its lamps start in the list, how many
+uniform isampler2D u_llist;   // the cells' lamps
+vec4 lamp_texel(int i) { return texelFetch(u_ldata, ivec2(i & 1023, i >> 10), 0); }
+// (one edge of the polygon as seen from the point: its angle over its sine, times their cross, over 2 pi)
+vec3 edge_light(vec3 a, vec3 b) {
+    float x = dot(a, b), y = abs(x);
+    float v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.4175940 + (4.1616724 + y) * y);
+    float t = x > 0.0 ? v : 0.5 * inversesqrt(max(1.0 - x * x, 1e-7)) - v;
+    return cross(a, b) * t;
+}
+const float kLampFill = 0.38;
+vec3 lamps_at(vec3 p, vec3 n, bool cards) {
+    if (u_lgrid_n.x <= 0) return vec3(0.0);
+    vec3 w = p + u_cam_world;
+    ivec2 c = ivec2(floor((w.xz - u_lgrid.xy) * u_lgrid.z));
+    if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, u_lgrid_n))) return vec3(0.0);
+    ivec2 range = texelFetch(u_lcell, c, 0).rg;
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < range.y; ++k) {
+        int j = range.x + k;
+        int i = texelFetch(u_llist, ivec2(j & 1023, j >> 10), 0).r * 4;
+        vec4 m = lamp_texel(i);
+        vec3 d = m.xyz - w;
+        float dd = dot(d, d), rr = m.w * m.w;
+        if (dd >= rr) continue;
+        vec3 a1 = lamp_texel(i + 1).xyz, a2 = lamp_texel(i + 2).xyz;
+        if (dot(cross(a1, a2), d) >= 0.0) continue;  // (behind it)
+        vec3 nn = n;
+        if (cards && dot(nn, d) < 0.0) nn = -nn;
+        // (and some of its light back off all that it lights: the walls beside it, the ceiling
+        // over it; as from a point, softly whichever way the surface faces)
+        vec3 front = cross(a1, a2);
+        float fl = length(front), area4 = fl * 4.0, id = inversesqrt(max(dd, 1.0));
+        float out_of = max(-dot(front, d), 0.0) * id / fl;  // (the cosine at the lamp)
+        float fill = kLampFill * area4 * out_of / (3.14159265 * (dd + area4)) * (0.6 + 0.4 * dot(nn, d) * id);
+        float direct = 0.0;
+        if (dd > 16.0 * (dot(a1, a1) + dot(a2, a2))) {
+            // (far off for its size: as from a point)
+            direct = area4 * out_of * max(dot(nn, d), 0.0) * id / (3.14159265 * dd);
+        } else {
+            vec3 q[4] = vec3[4](d - a1 - a2, d + a1 - a2, d + a1 + a2, d - a1 + a2);
+            vec3 poly[5];
+            int np = 0;
+            for (int e = 0; e < 4; ++e) {
+                vec3 a = q[e], b = q[(e + 1) & 3];
+                float da = dot(a, nn), db = dot(b, nn);
+                if (da >= 0.0) { poly[np] = a; np++; }
+                if ((da >= 0.0) != (db >= 0.0)) { poly[np] = a + (b - a) * (da / (da - db)); np++; }
+            }
+            if (np >= 3) {
+                vec3 f = vec3(0.0);
+                for (int e = 0; e < np; ++e) f += edge_light(normalize(poly[e]), normalize(poly[e + 1 < np ? e + 1 : 0]));
+                direct = abs(dot(f, nn));
+            }
+        }
+        // (to nothing at its reach, where it gives next to nothing)
+        float x = dd / rr, win = clamp(1.0 - x * x, 0.0, 1.0);
+        sum += lamp_texel(i + 3).rgb * ((direct + fill) * win * win);
+    }
+    return sum;
+}
+#else
+vec3 lamps_at(vec3 p, vec3 n, bool cards) { return vec3(0.0); }
+#endif
+// (ours) The track's baked light (core/light_bake.h): each triangle of the track mesh its patch of
+// the lightmap, holding the lamps' light (with their shadows and a bounce) and the sky it sees.
+#ifdef BAKED
+uniform sampler2D u_bake;     // the lightmap: the lamps' light, the sky seen
+uniform sampler2D u_charts;   // 3 texels a triangle: its patch's corner (world) and x; first way and y; second way and size
+uniform int u_baked;
+flat in int v_tri;
+// (n: the side seen; the back of a face has none)
+vec4 baked_at(vec3 p, vec3 n) {
+    if (u_baked == 0 || v_tri < 0) return vec4(-1.0);
+    int i = v_tri * 3;
+    vec4 r2 = texelFetch(u_charts, ivec2((i + 2) & 1023, (i + 2) >> 10), 0);
+    if (r2.w <= 0.0) return vec4(-1.0);
+    vec4 r0 = texelFetch(u_charts, ivec2(i & 1023, i >> 10), 0), r1 = texelFetch(u_charts, ivec2((i + 1) & 1023, (i + 1) >> 10), 0);
+    if (dot(cross(r1.xyz, r2.xyz), n) <= 0.0) return vec4(-1.0);
+    vec3 d = p + u_cam_world - r0.xyz;
+    vec2 size = vec2(mod(r2.w, 4096.0), floor(r2.w / 4096.0));
+    vec2 uv = clamp(vec2(dot(d, r1.xyz), dot(d, r2.xyz)), vec2(0.5), size - 0.5) + vec2(r0.w, r1.w);
+    return texture(u_bake, uv / vec2(textureSize(u_bake, 0)));
+}
+#else
+vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
+#endif
+// The light on a surface: the sky's and the ground's from all round, the sun's where it is not in a
+// shadow (sun: how much of it gets here) and the lamps', with a gentle knee for the brightest.
+// cards: transparent texels (leaves, fences): lit from either side.
+// (baked: the lamps' light and the sky seen from the lightmap; a < 0: none)
+vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, vec4 baked, bool car) {
+    float ndl = dot(n, u_sun);
+    // (a car's side turned away from the sun is in its own body's shadow: as dark as its shadow on the
+    // ground, which keeps half the sky's light off too)
+    float amb_obj = car ? min(obj, smoothstep(-0.15, 0.1, ndl)) : obj;
+    if (cards) ndl = 0.3 + 0.7 * abs(ndl);
+    float open = baked.a >= 0.0 ? baked.a : sheltered ? 0.0 : sky_open(p, n);
+    vec3 amb = mix(u_light_ground, u_light_sky, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(0.5, 1.0, open);
+    // (what moves keeps some of the sky's light off what is under it too)
+    vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
+    l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - 0.75 * open);  // (in the open the day outshines them)
+    vec3 k = max(l - 0.9, 0.0);
+    return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
+}
+vec3 g_light = vec3(1.0);
 
 // (ours) The sun's sheen on the road: a broad highlight of a rough surface (GGX, Schlick's
 // Fresnel, Kelemen's visibility), strongest seen towards the sun at a low angle; the painted
@@ -782,6 +1068,17 @@ vec3 road_sheen(vec3 col, float iz, bool line) {
     return col + vec3(1.0, 0.96, 0.88) * glow * grazing * (line ? 0.5 : 0.45) * u_sheen * smoothstep(0.5, 1.0, g_lit);
 }
 
+// The sun seen in a mirror-like surface along r (world): its disc, small and far brighter than
+// white, a glow round it and, the rougher the surface (0 glass .. 1 paint), a wider sheen.
+vec3 sun_glint(vec3 r, float rough) {
+    float c = dot(r, u_sun);
+    if (c <= 0.0) return vec3(0.0);
+    float disc = smoothstep(0.9997, 0.99992, c);                       // (about 1.4 degrees)
+    float glow = pow(c, 2000.0) * 1.5 + pow(c, 300.0) * 0.5;
+    float sheen = pow(c, 64.0);
+    return vec3(1.0, 0.97, 0.9) * (mix(disc * 6.0 + glow, disc * 2.0 + glow, rough) + sheen * mix(0.15, 1.0, rough));
+}
+
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
 // cube) and the sun's highlight, by the angle it is seen at (Fresnel).
 // gloss: how much of it the texture's gloss map lets through (white the most there is, black
@@ -794,7 +1091,9 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     vec3 n = v_nz / iz;
     if (dot(n, n) < 1e-8) return col;
     n = normalize(n);
-    if (dot(n, v) > 0.0) n = -n;  // (seen from behind: the side towards the eye)
+    // (seen from behind: the side towards the eye; or, the side seen known (4096), a smooth way
+    // out leaning away from the eye at a narrow angle: leant back to no further than edge on)
+    if (dot(n, v) > 0.0) n = (v_fill.w & 4096) != 0 ? normalize(n - v * (dot(n, v) + 0.01)) : -n;
     vec3 r = u_cam_to_world * reflect(v, n);
     int face = 0;
     float best = 1e9;
@@ -817,14 +1116,20 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     if (gloss >= 0.0) amount = u_refl_amount.y * gloss * gloss;
     float shine = gloss >= 0.0 ? clamp(gloss * 2.0, 0.0, 1.0) : 1.0;  // (the glancing angle's and the sun's share)
     float facing = clamp(dot(-v, n), 0.0, 1.0);
-    // (Schlick: amount head on, more at a glancing angle; paint and wheels held back there, so
-    // that a car seen from behind keeps its colour)
+    // (Schlick: amount head on, more at a glancing angle. Paint and wheels (--fresnel): a clear
+    // coat reflects little head on, so the colour shows, and the more the more glancing, up to
+    // u_fresnel.y of it there)
+    if (rc != 2) amount *= u_fresnel.x;
     float graze = pow(1.0 - facing, 5.0);
-    float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : 0.55) * shine;
-    vec3 outc = mix(col, env, clamp(fresnel, 0.0, 1.0));
+    float fresnel = amount + (1.0 - amount) * graze * (rc == 2 ? 1.0 : u_fresnel.y) * shine;
+    fresnel = clamp(fresnel, 0.0, 1.0);
+    vec3 outc = mix(col, env, fresnel);
+    // (paint and wheels: a clear coat over the colour; what the coat reflects lightens the paint
+    // under it (screen) more than it replaces it, so dark surroundings leave the colour as it is)
+    if (rc != 2) outc = mix(outc, 1.0 - (1.0 - col) * (1.0 - env * fresnel), 0.7);
     if (u_spec > 0.0) {
-        float s = pow(max(dot(r, u_sun), 0.0), rc == 2 ? 256.0 : 64.0) * u_spec * shine * (rc == 3 ? 0.2 : 1.0);
-        outc += vec3(1.0, 0.97, 0.9) * s * smoothstep(0.6, 1.0, g_lit);
+        vec3 s = sun_glint(r, rc == 2 ? 0.0 : 1.0) * u_spec * shine * (rc == 3 ? 0.2 : 1.0);
+        outc += s * smoothstep(0.6, 1.0, g_lit);
     }
     return outc;
 }
@@ -876,7 +1181,7 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
     // (its texture is mostly a painted reflection: what is left of that under the real one)
     float amount = 0.6 + 0.4 * pow(1.0 - facing, 5.0);
     vec3 o = mix(col, mix(col * 0.45, env, amount), gloss);
-    if (u_spec > 0.0) o += vec3(1.0, 0.97, 0.9) * pow(max(dot(r, u_sun), 0.0), 400.0) * u_spec * gloss;
+    if (u_spec > 0.0) o += sun_glint(r, 0.0) * u_spec * gloss * smoothstep(0.6, 1.0, g_lit);
     return o;
 }
 #endif
@@ -926,7 +1231,9 @@ void main() {
     // (no further than it takes: seen at a low angle the ground is a long way nearer, and what is between
     // must still hide the car)
     if (v_ground > tz) tz = 1.0 / max(mix(1.0 / v_ground, 1.0 / tz, 0.02), max(1.0 / tz - 200.0, 1.0));
-    gl_FragDepth = depth_value(u_true_depth != 0 ? iz : tz);
+    float dz = u_true_depth != 0 ? iz : tz;
+    if ((flags & 8192) != 0) dz /= 1.0 + u_back_off * dz;  // (a car's face seen from behind: further off than it is)
+    gl_FragDepth = depth_value(dz);
     if (u_mask != 0) {  // (drawn again: where it is what shows, half a step of depth to spare)
         gl_FragDepth += 0.5 / 131072.0;
         o_add = vec4(iz, 1.0, 0.0, 0.0);
@@ -942,9 +1249,31 @@ void main() {
         vec3 sn = cross(dFdx(sp), dFdy(sp));
         sn = dot(sn, sn) > 1e-12 ? normalize(sn) : vec3(0.0, 1.0, 0.0);
         if (dot(sn, sp) > 0.0) sn = -sn;
+        if ((flags & 2048) != 0 && sn.y < 0.0) sn = -sn;
         if (mode < 3 && v_shadow != -2) g_lit = sun_light(sp, sn, sd);
     }
 #endif
+    g_light = vec3(g_lit);
+    if (u_lighting > 0.0) {
+        float ld = 1.0 / iz;
+        mat3 c2w = u_sky_dir != 0 ? u_sky_face[v_face] : u_cam_to_world;
+        vec3 lp = c2w * vec3((u_proj.x - gl_FragCoord.x) * ld / u_proj.z, (u_proj.y - gl_FragCoord.y) * ld / u_proj.w, 128.0 - ld);
+        vec3 dn = cross(dFdx(lp), dFdy(lp));
+        if (mode == 3) discard;  // (the original's painted shadows: the sun's own now)
+        vec3 ln = v_plain != 0 ? v_nz : v_nz / iz;
+        ln = dot(ln, ln) > 1e-12 ? c2w * ln : dn;
+        ln = dot(ln, ln) > 1e-12 ? normalize(ln) : vec3(0.0, 1.0, 0.0);
+        if ((flags & 4096) == 0 && dot(ln, c2w * vec3(0.0, 0.0, 128.0) - lp) < 0.0) ln = -ln;  // (the side towards the eye)
+        if ((flags & 2048) != 0 && ln.y < 0.0) ln = -ln;  // (or the upper one: ground seen from under it)
+        // (see-through cards, lit from either side: their shadows looked up off the side towards
+        // the sun, else a card turned away from it shadows itself in bands)
+        // (a car's faces with see-through texels, the wheel arches' and the like, are its body, not cards)
+        bool cards = mode == 1 && ((flags >> 5) & 3) == 0;
+        float sun = sun_shadow(lp, cards && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);
+        vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, cards, baked_at(lp, ln), ((flags >> 5) & 3) != 0);
+        g_light = mix(g_light, lit, u_lighting);
+        g_lit *= mix(1.0, sun, u_lighting);  // (the highlights: none in a shadow)
+    }
 
     o_mul = vec4(0.0);
     if (mode == 3) {  // darken (fading out with the fog)
@@ -956,7 +1285,7 @@ void main() {
     if (u_dist != 0) far_alpha = dist_alpha(length(vec3((u_proj.x - gl_FragCoord.x) / iz / u_proj.z, (u_proj.y - gl_FragCoord.y) / iz / u_proj.w, 128.0 - 1.0 / iz)));
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        vec3 flat_surface = car_surface(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb * g_lit, rc, iz, -1.0);
+        vec3 flat_surface = car_surface(mix(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, -1.0);
         if (u_sheen > 0.0 && (flags & 256) != 0) flat_surface = road_sheen(flat_surface, iz, (flags & 512) != 0);
         o_add = vec4(mix(flat_surface, fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
@@ -973,6 +1302,12 @@ void main() {
         return;
     }
     vec4 c = sample_group(group, vec3(uv / v_layer, float(layer)), gx, gy);
+    // (ours) the live screen: the picture of the race across the material, lit by itself
+    bool screen = u_screen.z > 0 && group == u_screen.x && layer >= u_screen.y && layer < u_screen.y + u_screen.z;
+    if (screen) {
+        vec2 k = v_layer / size;
+        c = vec4(textureGrad(u_screen_pic, uv / size, gx * k, gy * k).rgb, 1.0);
+    }
     float alpha = 1.0;
     if (mode == 1) {  // transparent texels
         if (u_a2c != 0) {
@@ -983,10 +1318,15 @@ void main() {
             discard;
         }
     }
-    float gloss = (flags & 128) != 0 ? sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r : -1.0;  // (its layer, where a flat polygon has its colour)
-    vec3 surface = car_surface(c.rgb * g_lit, rc, iz, gloss);
+    float gloss = (flags & 128) == 0 ? -1.0 : v_fill2.w < 0.0 ? 0.0 : sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r;  // (its layer, where a flat polygon has its colour)
+    vec3 surface = car_surface(mix(c.rgb, vec3(0.75), u_lamps_only) * (screen ? vec3(1.0) : g_light), rc, iz, gloss);
+    if (u_lighting > 0.0 && v_emit >= 0.0 && !screen) {
+        // (its emission map: those texels glow in their own colour, whatever the light)
+        vec3 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy).rgb;
+        surface = mix(surface, max(surface, e) + e * 0.25, u_lighting);
+    }
 #ifdef GLASS
-    if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10) surface = glass(surface, gloss, iz, -10 - v_shadow);
+    if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10 && !screen) surface = glass(surface, gloss, iz, -10 - v_shadow);
 #endif
     if (u_sheen > 0.0 && (flags & 256) != 0) surface = road_sheen(surface, iz, (flags & 512) != 0);
     o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
@@ -1033,6 +1373,47 @@ void main() {
         }
     }
     o_color = vec4(mix(c.rgb, sum / w, clamp(m.g, 0.0, 1.0)), c.a);
+}
+)";
+
+// (ours) The brake lights' glow: a soft red halo and a short streak across about each lit brake
+// light, as a camera's lens makes of a bright lamp, depth-tested a little in front of the lamp.
+constexpr const char* kGlowVs = R"(#version 330 core
+uniform vec4 u_gl[64];   // x, y (pixels), 1 / depth, radius (pixels)
+uniform vec4 u_gc[64];   // colour times strength
+uniform vec2 u_size;
+flat out int v_id;
+out vec2 v_q;            // from the middle, in radii
+void main() {
+    int id = gl_VertexID / 6, k = gl_VertexID % 6;
+    vec2 c = vec2((k == 1 || k == 2 || k == 4) ? 1.0 : -1.0, (k == 2 || k == 4 || k == 5) ? 1.0 : -1.0);
+    vec2 ext = vec2(5.0, 2.0);
+    v_q = c * ext;
+    v_id = id;
+    vec2 p = u_gl[id].xy + v_q * u_gl[id].w;
+    gl_Position = vec4(p / u_size * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+constexpr const char* kGlowFs = R"(#version 330 core
+uniform vec4 u_gl[64];
+uniform vec4 u_gc[64];
+flat in int v_id;
+in vec2 v_q;
+out vec4 o_color;
+float depth_value(float tz) {
+    float steps = floor(log2(max(tz, exp2(-40.0))) * 1386.64);
+    return (steps + 60000.0) / 131072.0;
+}
+void main() {
+    float r = length(v_q);
+    float glow = exp(-r * 1.5) * 0.9 + exp(-r * 0.6) * 0.3;
+    float streak = exp(-abs(v_q.y) * 4.0) * exp(-abs(v_q.x) * 0.55) * 0.45;
+    float edge = 1.0 - smoothstep(0.75, 1.0, max(abs(v_q.x) / 5.0, abs(v_q.y) / 2.0));
+    // (a hot middle, orange-red: red rather than white)
+    vec3 core = vec3(1.0, 0.3, 0.12) * exp(-r * 3.0) * 0.6 * u_gc[v_id].r;
+    vec3 c = (u_gc[v_id].rgb * (glow + streak) + core) * edge;
+    gl_FragDepth = depth_value(u_gl[v_id].z);
+    o_color = vec4(c, 1.0);
 }
 )";
 
@@ -1165,18 +1546,43 @@ struct GlScene::Impl {
     const PcxImage* backdrop_of = nullptr;
     // the uniforms both scene programs have (the triangles' and the track mesh's)
     struct SceneLoc {
-        GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1;
+        GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1, u_back_off = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
-        GLint u_dist = -1, u_probe_n = -1;
-        GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1;
-        GLint u_refl = -1, u_refl_amount = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
+        GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
+        GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
+        GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
+        GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
+        GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
+            u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
+            u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
+            u_lighting = gl::GetUniformLocation(p, "u_lighting");
+            u_lamps_only = gl::GetUniformLocation(p, "u_lamps_only");
+            u_light_sun = gl::GetUniformLocation(p, "u_light_sun");
+            u_light_sky = gl::GetUniformLocation(p, "u_light_sky");
+            u_light_ground = gl::GetUniformLocation(p, "u_light_ground");
+            u_cam_world = gl::GetUniformLocation(p, "u_cam_world");
+            u_lgrid = gl::GetUniformLocation(p, "u_lgrid");
+            u_lgrid_n = gl::GetUniformLocation(p, "u_lgrid_n");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_ldata"), kLampUnit);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_lcell"), kLampUnit + 1);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_llist"), kLampUnit + 2);
+            u_baked = gl::GetUniformLocation(p, "u_baked");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_bake"), kBakeUnit);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_charts"), kBakeUnit + 1);
+            u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
+            u_csm_end = gl::GetUniformLocation(p, "u_csm_end");
+            u_csm_on = gl::GetUniformLocation(p, "u_csm_on");
+            u_csm_shift = gl::GetUniformLocation(p, "u_csm_shift");
+            u_csm_texel = gl::GetUniformLocation(p, "u_csm_texel");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_csm"), kCsmUnit);
             u_size = gl::GetUniformLocation(p, "u_size");
             u_darken_mul = gl::GetUniformLocation(p, "u_darken_mul");
             u_darken_add = gl::GetUniformLocation(p, "u_darken_add");
             u_fade = gl::GetUniformLocation(p, "u_fade");
             u_true_depth = gl::GetUniformLocation(p, "u_true_depth");
             u_bias_add = gl::GetUniformLocation(p, "u_bias_add");
+            u_back_off = gl::GetUniformLocation(p, "u_back_off");
             u_grad_scale = gl::GetUniformLocation(p, "u_grad_scale");
             u_linear = gl::GetUniformLocation(p, "u_linear");
             u_fog = gl::GetUniformLocation(p, "u_fog");
@@ -1184,6 +1590,8 @@ struct GlScene::Impl {
             u_refl = gl::GetUniformLocation(p, "u_refl");
             u_dist = gl::GetUniformLocation(p, "u_dist");
             u_probe_n = gl::GetUniformLocation(p, "u_probe_n");
+            u_screen = gl::GetUniformLocation(p, "u_screen");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_screen_pic"), kScreenUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probe_data"), kProbeDataUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probe_dist"), kProbeDistUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probes"), kProbeUnit);
@@ -1193,8 +1601,10 @@ struct GlScene::Impl {
             u_shadow_y = gl::GetUniformLocation(p, "u_shadow_y");
             u_shadow_l = gl::GetUniformLocation(p, "u_shadow_l");
             u_shadow_pixel = gl::GetUniformLocation(p, "u_shadow_pixel");
+            u_self_shadow = gl::GetUniformLocation(p, "u_self_shadow");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_map"), kShadowUnit);
             u_refl_amount = gl::GetUniformLocation(p, "u_refl_amount");
+            u_fresnel = gl::GetUniformLocation(p, "u_fresnel");
             u_proj = gl::GetUniformLocation(p, "u_proj");
             u_cam_to_world = gl::GetUniformLocation(p, "u_cam_to_world");
             u_face = gl::GetUniformLocation(p, "u_face");
@@ -1317,6 +1727,519 @@ struct GlScene::Impl {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, n * 2, 1, GL_RGBA, GL_FLOAT, at.data());
         gl::ActiveTexture(GL_TEXTURE0);
     }
+    // (ours) The lighting (set_lighting): the sun's shadow cascades of the track, and the lamps the
+    // emission maps make.
+    float lighting = 0;
+    bool lamps_only = false;  // (to look at) only the lamps' light, on grey
+    GLuint csm_prog = 0, csm_fbo = 0, csm_tex = 0;
+    GLint csm_mat_loc = -1, csm_cam_loc = -1, csm_anim_loc = -1;
+    bool csm_ready = false;
+    float csm_mat[(kCascades + 1) * 16]{}, csm_texel[kCascades + 1]{};  // (and the picture from above)
+    double csm_ref[3]{};  // the camera they were drawn from
+    // The lamps (the emission maps' glowing parts): rectangles on the track's faces, each lighting
+    // what is in front of it; and a grid over the track (x, z) listing those that reach each cell.
+    struct Lamp {
+        double c[3], a1[3], a2[3];  // its middle, its half sides (a1 x a2: its front)
+        float rgb[3];               // its light: as bright as the emission map, times kLampGain
+        double reach;               // (from its middle) where it gives next to nothing
+    };
+    static constexpr double kLampGain = 13.0;  // (the emission maps hold lamps far brighter than white)
+    std::vector<Lamp> lamps;
+    bool lamps_ok = false;  // (the shader has them)
+    bool lamps_stale = true;
+    const TrackMesh* lamps_mesh = nullptr;
+    uint64_t lamps_serial = 0;
+    GLuint lamp_tex[3]{};
+    int lamp_grid[2]{};       // cells across, down (0: no lamps)
+    float lamp_grid_at[3]{};  // its corner (x, z), 1 / a cell's side
+    void bind_lamps() {
+        for (int k = 0; k < 3 && lamp_tex[0]; ++k) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kLampUnit + k));
+            glBindTexture(GL_TEXTURE_2D, lamp_tex[k]);
+        }
+        for (int k = 0; k < 2 && bake_tex[0]; ++k) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kBakeUnit + k));
+            glBindTexture(GL_TEXTURE_2D, bake_tex[k]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
+    // (ours) The baked light (core/light_bake.h): the lamps' light on the track (their shadows, a
+    // bounce) and the sky each face sees, made on a thread of its own (the live lamps and the
+    // picture from above until it is done) and kept on disk; made again when the track changes.
+    bool baked_ok = false;    // (the shader has it)
+    std::string bake_dir;     // where the bakes are kept ("": not kept)
+    bool bake_wait = false;   // made at once (headless: the same picture every time)
+    std::thread bake_thread;
+    std::atomic<bool> bake_cancel{false}, bake_finished{false};
+    std::unique_ptr<LightBake> bake_result;
+    uint64_t bake_key = 0;    // of the bake under way or shown
+    bool baked = false;       // the lightmap is up
+    GLuint bake_tex[2]{};
+    void stop_bake() {
+        if (bake_thread.joinable()) {
+            bake_cancel = true;
+            bake_thread.join();
+        }
+        bake_cancel = false;
+        bake_finished = false;
+        bake_result.reset();
+    }
+    void upload_bake(const LightBake& b) {
+        if (!bake_tex[0]) glGenTextures(2, bake_tex);
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kBakeUnit));
+        glBindTexture(GL_TEXTURE_2D, bake_tex[0]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x881A /* GL_RGBA16F */, b.width, b.height, 0, GL_RGBA, 0x140B /* GL_HALF_FLOAT */, b.texels.data());
+        constexpr int kRow = 1024;  // (as in the shader)
+        const size_t n = b.charts.size() / 4;
+        std::vector<float> charts(((n + kRow - 1) / kRow) * kRow * 4 + (n ? 0 : kRow * 4), 0.0f);
+        std::copy(b.charts.begin(), b.charts.end(), charts.begin());
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kBakeUnit + 1));
+        glBindTexture(GL_TEXTURE_2D, bake_tex[1]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kRow, GLsizei(charts.size() / 4 / kRow), 0, GL_RGBA, GL_FLOAT, charts.data());
+        gl::ActiveTexture(GL_TEXTURE0);
+        baked = true;
+    }
+    void start_bake(const TrackMesh& mesh) {
+        std::vector<BakeLamp> bl;
+        for (const Lamp& l : lamps) {
+            BakeLamp b{};
+            for (int c = 0; c < 3; ++c) b.c[c] = l.c[c], b.a1[c] = l.a1[c], b.a2[c] = l.a2[c], b.rgb[c] = l.rgb[c];
+            b.reach = l.reach;
+            bl.push_back(b);
+        }
+        const uint64_t key = light_bake_key(mesh, bl);
+        if (key == bake_key && (baked || bake_thread.joinable())) return;
+        stop_bake();
+        baked = false;
+        bake_key = key;
+        char name[32];
+        SDL_snprintf(name, sizeof name, "%016llx.bin", static_cast<unsigned long long>(key));
+        const std::string path = bake_dir.empty() ? std::string() : bake_dir + name;
+        auto result = std::make_unique<LightBake>();
+        if (!path.empty() && load_light_bake(*result, path, key)) {
+            upload_bake(*result);
+            SDL_Log("hardware renderer: baked light from %s", path.c_str());
+            return;
+        }
+        if (bake_wait) {
+            const uint64_t t0 = SDL_GetTicks();
+            if (bake_lights(mesh, bl, *result)) {
+                upload_bake(*result);
+                SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f; %.1f s %.1f s %.1f s)", static_cast<unsigned long long>(SDL_GetTicks() - t0), result->width,
+                        result->height, double(result->texel), double(result->seconds[0]), double(result->seconds[1]), double(result->seconds[2]));
+            }
+            return;
+        }
+        bake_result = std::move(result);
+        bake_thread = std::thread([this, m = mesh, bl, path, key, res = bake_result.get()]() {
+            const uint64_t t0 = SDL_GetTicks();
+            // (two hardware threads left to the game: its input, sound and drawing keep up)
+            const int threads = std::max(1, int(std::thread::hardware_concurrency()) - 2);
+            if (!bake_lights(m, bl, *res, threads, &bake_cancel)) return;
+            res->key = key;
+            SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f)", static_cast<unsigned long long>(SDL_GetTicks() - t0), res->width,
+                    res->height, double(res->texel));
+            if (!path.empty()) {
+                // (kept: the newest few)
+                std::error_code ec;
+                const std::filesystem::path dir = std::filesystem::path(path).parent_path();
+                std::filesystem::create_directories(dir, ec);
+                if (!save_light_bake(*res, path)) SDL_Log("hardware renderer: cannot keep the baked light in %s", path.c_str());
+                std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> kept;
+                for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+                    if (e.path().extension() == ".bin") kept.push_back({e.last_write_time(ec), e.path()});
+                std::sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                for (size_t i = 12; i < kept.size(); ++i) std::filesystem::remove(kept[i].second, ec);
+            }
+            bake_finished = true;
+        });
+    }
+    // (each frame) the bake, if it is done
+    void poll_bake() {
+        if (!bake_finished) return;
+        bake_thread.join();
+        bake_finished = false;
+        if (bake_result) upload_bake(*bake_result);
+        bake_result.reset();
+    }
+    // The lamps: where the emission maps' texels glow on the track mesh's faces (sampled across each
+    // face), how much light they give; those of one face and those beside them in its plane one
+    // rectangle, as wide and long as the glow is (from how its light spreads).
+    void find_lamps(const TrackMesh& mesh) {
+        if (!lamps_ok) return;
+        poll_bake();
+        if (!lamps_stale && lamps_mesh == &mesh && lamps_serial == mesh.serial) return;
+        lamps_stale = false;
+        lamps_mesh = &mesh;
+        lamps_serial = mesh.serial;
+        lamps.clear();
+        lamp_grid[0] = lamp_grid[1] = 0;
+        if (!lib) return;
+        // (each the sums of the glowing texels' places and their squares, weighted by how bright)
+        struct Glow {
+            double w = 0, s[3]{}, ss[6]{}, e[3]{}, n[3]{}, power = 0, spacing = 0, lo[3]{}, hi[3]{};
+            double mean(int c) const { return s[c] / w; }
+        };
+        std::vector<Glow> raw;
+        const size_t step = size_t(TrackMesh::kTriTexels) * 4;
+        const auto& mats = lib->materials();
+        constexpr int kN = 12;
+        for (size_t t = 0; t + step <= mesh.tris.size(); t += step) {
+            const float* v = mesh.tris.data() + t;
+            const int mi = int(v[20]);
+            if (mi < 0 || size_t(mi) >= emit_cpu.size() || emit_cpu[size_t(mi)].pixels.empty()) continue;
+            if ((int(v[15]) & 7) >= 3) continue;
+            const RgbaImage& img = emit_cpu[size_t(mi)];
+            const int s = emit_scale[size_t(mi)];
+            const Material& m = mats[size_t(mi)];
+            if (m.width <= 0 || m.height <= 0) continue;
+            const float* o = mesh.parts.data() + size_t(v[19]) * size_t(TrackMesh::kPartTexels) * 4;
+            const double A[3] = {o[0] + v[0], o[1] + v[1], o[2] + v[2]}, B[3] = {o[0] + v[4], o[1] + v[5], o[2] + v[6]}, C[3] = {o[0] + v[8], o[1] + v[9], o[2] + v[10]};
+            const double ta[2] = {v[3], v[7]}, tb[2] = {v[11], v[12]}, tc[2] = {v[13], v[14]};
+            const double ab[3] = {B[0] - A[0], B[1] - A[1], B[2] - A[2]}, ac[3] = {C[0] - A[0], C[1] - A[1], C[2] - A[2]};
+            const double cr[3] = {ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]};
+            const double area = 0.5 * std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
+            if (area <= 0) continue;
+            Glow g{};
+            int n = 0;
+            for (int i = 0; i < kN; ++i)
+                for (int j = 0; j + i < kN; ++j) {
+                    const double w1 = (i + 1.0 / 3.0) / kN, w2 = (j + 1.0 / 3.0) / kN, w0 = 1.0 - w1 - w2;
+                    const double u = w0 * ta[0] + w1 * tb[0] + w2 * tc[0], vv = w0 * ta[1] + w1 * tb[1] + w2 * tc[1];
+                    int x = int(std::floor(u * s)) % img.width, y = int(std::floor(vv * s)) % img.height;
+                    if (x < 0) x += img.width;
+                    if (y < 0) y += img.height;
+                    const uint8_t* px = img.pixels.data() + (size_t(y) * size_t(img.width) + size_t(x)) * 4;
+                    const double e[3] = {px[0] / 255.0, px[1] / 255.0, px[2] / 255.0};
+                    const double lum = 0.3 * e[0] + 0.59 * e[1] + 0.11 * e[2];
+                    ++n;
+                    if (lum <= 0.02) continue;
+                    double p[3];
+                    for (int c = 0; c < 3; ++c) p[c] = w0 * A[c] + w1 * B[c] + w2 * C[c];
+                    for (int c = 0; c < 3; ++c) {
+                        g.e[c] += e[c];
+                        g.s[c] += p[c] * lum;
+                        g.lo[c] = g.w > 0 ? std::min(g.lo[c], p[c]) : p[c];
+                        g.hi[c] = g.w > 0 ? std::max(g.hi[c], p[c]) : p[c];
+                    }
+                    g.ss[0] += p[0] * p[0] * lum, g.ss[1] += p[1] * p[1] * lum, g.ss[2] += p[2] * p[2] * lum;
+                    g.ss[3] += p[0] * p[1] * lum, g.ss[4] += p[0] * p[2] * lum, g.ss[5] += p[1] * p[2] * lum;
+                    g.w += lum;
+                }
+            if (g.w <= 0 || n == 0) continue;
+            for (int c = 0; c < 3; ++c) {
+                g.e[c] *= area / n;  // (the light of the whole face)
+                g.n[c] = -v[16 + c];  // (its outside)
+            }
+            g.power = 0.3 * g.e[0] + 0.59 * g.e[1] + 0.11 * g.e[2];
+            g.spacing = std::sqrt(area / n);
+            raw.push_back(g);
+        }
+        // one rectangle: those in one plane, facing one way, beside each other
+        std::sort(raw.begin(), raw.end(), [](const Glow& a, const Glow& b) { return a.power > b.power; });
+        std::vector<Glow> merged;
+        constexpr double kBeside = 300.0;
+        for (const Glow& g : raw) {
+            Glow* into = nullptr;
+            for (Glow& q : merged) {
+                if (q.n[0] * g.n[0] + q.n[1] * g.n[1] + q.n[2] * g.n[2] < 0.95) continue;
+                double plane = 0;
+                bool beside = true;
+                for (int c = 0; c < 3; ++c) {
+                    plane += q.n[c] * (g.mean(c) - q.mean(c));
+                    beside = beside && g.lo[c] < q.hi[c] + kBeside && g.hi[c] > q.lo[c] - kBeside;
+                }
+                if (beside && std::abs(plane) < 40.0) {
+                    into = &q;
+                    break;
+                }
+            }
+            if (!into) {
+                merged.push_back(g);
+                continue;
+            }
+            into->w += g.w;
+            into->power += g.power;
+            into->spacing = std::max(into->spacing, g.spacing);
+            for (int c = 0; c < 3; ++c) {
+                into->s[c] += g.s[c];
+                into->e[c] += g.e[c];
+                into->lo[c] = std::min(into->lo[c], g.lo[c]);
+                into->hi[c] = std::max(into->hi[c], g.hi[c]);
+            }
+            for (int c = 0; c < 6; ++c) into->ss[c] += g.ss[c];
+        }
+        for (const Glow& g : merged) {
+            const double mu[3] = {g.mean(0), g.mean(1), g.mean(2)};
+            const double cov[3][3] = {{g.ss[0] / g.w - mu[0] * mu[0], g.ss[3] / g.w - mu[0] * mu[1], g.ss[4] / g.w - mu[0] * mu[2]},
+                                      {g.ss[3] / g.w - mu[0] * mu[1], g.ss[1] / g.w - mu[1] * mu[1], g.ss[5] / g.w - mu[1] * mu[2]},
+                                      {g.ss[4] / g.w - mu[0] * mu[2], g.ss[5] / g.w - mu[1] * mu[2], g.ss[2] / g.w - mu[2] * mu[2]}};
+            double nl[3] = {g.n[0], g.n[1], g.n[2]};
+            const double len = std::sqrt(nl[0] * nl[0] + nl[1] * nl[1] + nl[2] * nl[2]);
+            if (len < 1e-6) continue;
+            for (double& c : nl) c /= len;
+            // two ways along its plane, then those its glow spreads most and least along
+            const double up[3] = {std::abs(nl[1]) < 0.9 ? 0.0 : 1.0, std::abs(nl[1]) < 0.9 ? 1.0 : 0.0, 0.0};
+            double t1[3] = {nl[1] * up[2] - nl[2] * up[1], nl[2] * up[0] - nl[0] * up[2], nl[0] * up[1] - nl[1] * up[0]};
+            const double l1 = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+            for (double& c : t1) c /= l1;
+            const double t2[3] = {nl[1] * t1[2] - nl[2] * t1[1], nl[2] * t1[0] - nl[0] * t1[2], nl[0] * t1[1] - nl[1] * t1[0]};
+            const auto quad = [&](const double* a, const double* b) {
+                double r = 0;
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) r += a[i] * cov[i][j] * b[j];
+                return r;
+            };
+            const double c11 = quad(t1, t1), c22 = quad(t2, t2), c12 = quad(t1, t2);
+            const double mid = 0.5 * (c11 + c22), dev = std::sqrt(0.25 * (c11 - c22) * (c11 - c22) + c12 * c12);
+            const double th = 0.5 * std::atan2(2.0 * c12, c11 - c22), cs = std::cos(th), sn = std::sin(th);
+            // (a texel sampled stands for a patch about as wide as the samples are apart)
+            const double patch = g.spacing * g.spacing / 12.0;
+            const double h1 = std::max(std::sqrt(3.0 * (std::max(mid + dev, 0.0) + patch)), 4.0);
+            const double h2 = std::max(std::sqrt(3.0 * (std::max(mid - dev, 0.0) + patch)), 4.0);
+            Lamp l{};
+            for (int c = 0; c < 3; ++c) {
+                l.a1[c] = (cs * t1[c] + sn * t2[c]) * h1;
+                l.a2[c] = (-sn * t1[c] + cs * t2[c]) * h2;
+                l.c[c] = mu[c] + nl[c] * 2.0;  // (just off the face: the face itself behind it)
+            }
+            const double front[3] = {l.a1[1] * l.a2[2] - l.a1[2] * l.a2[1], l.a1[2] * l.a2[0] - l.a1[0] * l.a2[2], l.a1[0] * l.a2[1] - l.a1[1] * l.a2[0]};
+            if (front[0] * nl[0] + front[1] * nl[1] + front[2] * nl[2] < 0)
+                for (double& c : l.a2) c = -c;
+            const double rect = 4.0 * h1 * h2;
+            for (int c = 0; c < 3; ++c) l.rgb[c] = float(g.e[c] / rect * kLampGain);
+            // (its light far off: as a point's, its power over pi times the distance squared)
+            const double dim = std::sqrt(g.power * kLampGain / (3.14159265 * 0.0016));
+            l.reach = std::clamp(dim, 500.0, 6000.0) + h1 + h2;
+            lamps.push_back(l);
+        }
+        if (baked_ok) start_bake(mesh);
+        if (lamps.empty()) return;
+        // the grid
+        double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
+        for (const Lamp& l : lamps) {
+            lo[0] = std::min(lo[0], l.c[0] - l.reach), hi[0] = std::max(hi[0], l.c[0] + l.reach);
+            lo[1] = std::min(lo[1], l.c[2] - l.reach), hi[1] = std::max(hi[1], l.c[2] + l.reach);
+        }
+        const double cell = std::max({1024.0, (hi[0] - lo[0]) / 512.0, (hi[1] - lo[1]) / 512.0});
+        const int gw = int(std::ceil((hi[0] - lo[0]) / cell)), gh = int(std::ceil((hi[1] - lo[1]) / cell));
+        std::vector<std::vector<int32_t>> cells(size_t(gw) * size_t(gh));
+        for (size_t i = 0; i < lamps.size(); ++i) {
+            const Lamp& l = lamps[i];
+            const int x0 = std::max(0, int((l.c[0] - l.reach - lo[0]) / cell)), x1 = std::min(gw - 1, int((l.c[0] + l.reach - lo[0]) / cell));
+            const int z0 = std::max(0, int((l.c[2] - l.reach - lo[1]) / cell)), z1 = std::min(gh - 1, int((l.c[2] + l.reach - lo[1]) / cell));
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x) {
+                    // (the nearest of the cell to it)
+                    const double nx = std::clamp(l.c[0], lo[0] + x * cell, lo[0] + (x + 1) * cell);
+                    const double nz = std::clamp(l.c[2], lo[1] + z * cell, lo[1] + (z + 1) * cell);
+                    if ((nx - l.c[0]) * (nx - l.c[0]) + (nz - l.c[2]) * (nz - l.c[2]) < l.reach * l.reach) cells[size_t(z) * size_t(gw) + size_t(x)].push_back(int32_t(i));
+                }
+        }
+        std::vector<int32_t> ranges(cells.size() * 2), list;
+        size_t most = 0;
+        for (size_t k = 0; k < cells.size(); ++k) {
+            ranges[k * 2] = int32_t(list.size());
+            ranges[k * 2 + 1] = int32_t(cells[k].size());
+            list.insert(list.end(), cells[k].begin(), cells[k].end());
+            most = std::max(most, cells[k].size());
+        }
+        constexpr int kRow = 1024;  // (as in the shader)
+        std::vector<float> data(((lamps.size() * 4 + kRow - 1) / kRow) * kRow * 4, 0.0f);
+        for (size_t i = 0; i < lamps.size(); ++i) {
+            const Lamp& l = lamps[i];
+            float* q = data.data() + i * 16;
+            for (int c = 0; c < 3; ++c) {
+                q[c] = float(l.c[c]);
+                q[4 + c] = float(l.a1[c]);
+                q[8 + c] = float(l.a2[c]);
+                q[12 + c] = l.rgb[c];
+            }
+            q[3] = float(l.reach);
+        }
+        list.resize(((list.size() + kRow - 1) / kRow) * kRow + (list.empty() ? kRow : 0), 0);
+        if (!lamp_tex[0]) glGenTextures(3, lamp_tex);
+        const auto upload = [&](int k, GLint format, int w, int h, GLenum layout, GLenum type, const void* pixels) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kLampUnit + k));
+            glBindTexture(GL_TEXTURE_2D, lamp_tex[k]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, layout, type, pixels);
+        };
+        upload(0, GL_RGBA32F, kRow, int(data.size() / 4 / kRow), GL_RGBA, GL_FLOAT, data.data());
+        upload(1, GL_RG32I, gw, gh, GL_RG_INTEGER, GL_INT, ranges.data());
+        upload(2, GL_R32I, kRow, int(list.size() / kRow), GL_RED_INTEGER, GL_INT, list.data());
+        gl::ActiveTexture(GL_TEXTURE0);
+        lamp_grid[0] = gw;
+        lamp_grid[1] = gh;
+        lamp_grid_at[0] = float(lo[0]);
+        lamp_grid_at[1] = float(lo[1]);
+        lamp_grid_at[2] = float(1.0 / cell);
+        SDL_Log("hardware renderer: %zu lamps from %zu glowing faces; a grid of %dx%d cells of %.0f, up to %zu lamps in one", lamps.size(), raw.size(), gw, gh, cell, most);
+    }
+    // the lighting's uniforms for the program in use, seen from cam (csm: the cascades too)
+    void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm) {
+        if (l.u_lighting < 0) return;
+        gl::Uniform1f(l.u_lighting, lighting);
+        gl::Uniform1f(l.u_lamps_only, lighting > 0 && lamps_only ? 1.0f : 0.0f);
+        if (lighting <= 0) return;
+        const float strength = std::clamp(sun_strength, 0.0f, 1.0f);
+        // (a weak sun: more of the light from all round)
+        const float amb = 0.62f + 0.12f * (1.0f - strength);
+        const float direct = (1.08f - amb) / std::max(sun[1], 0.35f) * strength;
+        gl::Uniform3f(l.u_sun, sun[0], sun[1], sun[2]);
+        gl::Uniform3f(l.u_light_sun, 1.0f * direct, 0.96f * direct, 0.88f * direct);
+        gl::Uniform3f(l.u_light_sky, 0.92f * amb, 0.98f * amb, 1.1f * amb);
+        gl::Uniform3f(l.u_light_ground, 0.82f * amb, 0.78f * amb, 0.72f * amb);
+        // the lamps (their grid)
+        gl::Uniform3f(l.u_cam_world, float(cam.x), float(cam.y), float(cam.z));
+        gl::Uniform4f(l.u_lgrid, lamp_grid_at[0], lamp_grid_at[1], lamp_grid_at[2], 0.0f);
+        gl::Uniform2i(l.u_lgrid_n, lamp_grid[0], lamp_grid[1]);
+        gl::Uniform1i(l.u_baked, baked ? 1 : 0);
+        if (l.u_csm_end < 0) return;
+        const bool on = csm && csm_ready;
+        gl::Uniform4f(l.u_csm_end, kCsmEnd[0], kCsmEnd[1], kCsmEnd[2], kCsmEnd[3]);
+        gl::Uniform1f(l.u_csm_on, on ? 1.0f : 0.0f);
+        if (!on) return;
+        gl::UniformMatrix4fv(l.u_csm_mat, kCascades, GL_TRUE, csm_mat);
+        gl::Uniform3f(l.u_csm_shift, float(cam.x - csm_ref[0]), float(cam.y - csm_ref[1]), float(cam.z - csm_ref[2]));
+        gl::Uniform4f(l.u_csm_texel, csm_texel[0], csm_texel[1], csm_texel[2], csm_texel[3]);
+        gl::UniformMatrix4fv(l.u_above_mat, 1, GL_TRUE, csm_mat + kCascades * 16);
+        gl::Uniform1f(l.u_above_texel, csm_texel[kCascades]);
+    }
+    // The cascades: about the camera, each a slice of what it sees (a sphere round it, so that turning
+    // does not change its size), squared to the sun and moved by whole texels (no crawling edges).
+    void draw_csm(const SceneFrame& f) {
+        csm_ready = false;
+        if (!csm_prog || lighting <= 0 || !f.mesh || !mesh_ok || f.backdrop) return;
+        const gl::GpuZone z("sun shadows");
+        if (!csm_fbo) {
+            glGenTextures(1, &csm_tex);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, csm_tex);
+            gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, kCsmSize, kCsmSize, kCascades + 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884C /* GL_TEXTURE_COMPARE_MODE */, 0x884E /* GL_COMPARE_REF_TO_TEXTURE */);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884D /* GL_TEXTURE_COMPARE_FUNC */, GL_LEQUAL);
+            gl::GenFramebuffers(1, &csm_fbo);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, csm_fbo);
+            gl::FramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, csm_tex, 0, 0);
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+            if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no sun shadows (their picture cannot be drawn into)");
+                gl::DeleteProgram(csm_prog);
+                csm_prog = 0;
+                return;
+            }
+        }
+        ensure_mesh(*f.mesh);
+        const Camera& cam = *f.cam;
+        const Mat3 view = view_matrix(cam);
+        const float scale = float(f.height) / 200.0f;
+        const double tx = double(f.width) * 0.5 / std::max(1e-3f, cam.focal * f.unit_x);
+        const double cy = double(cam.center_y * scale);
+        const double ty = std::max(cy, double(f.height) - cy) / std::max(1e-3f, cam.focal * scale);
+        const double k = tx * tx + ty * ty;
+        // the sun's axes
+        double L[3] = {sun[0], std::max(double(sun[1]), 0.05), sun[2]};
+        {
+            const double len = std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+            for (double& c : L) c /= len;
+        }
+        double X[3] = {L[2], 0.0, -L[0]};
+        {
+            const double len = std::sqrt(X[0] * X[0] + X[2] * X[2]);
+            if (len > 1e-6) X[0] /= len, X[2] /= len;
+            else X[0] = 1.0, X[2] = 0.0;
+        }
+        double Y[3] = {L[1] * X[2] - L[2] * X[1], L[2] * X[0] - L[0] * X[2], L[0] * X[1] - L[1] * X[0]};
+        csm_ref[0] = cam.x;
+        csm_ref[1] = cam.y;
+        csm_ref[2] = cam.z;
+        gl::BindFramebuffer(GL_FRAMEBUFFER, csm_fbo);
+        glViewport(0, 0, kCsmSize, kCsmSize);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(0x864F /* GL_DEPTH_CLAMP */);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1.5f, 2.0f);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glClearDepth(1.0);
+        gl::UseProgram(csm_prog);
+        bind_scene_textures();
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::Uniform3f(csm_cam_loc, cam.x, cam.y, cam.z);
+        gl::Uniform1i(csm_anim_loc, f.anim_counter);
+        gl::BindVertexArray(sky_vao);
+        double near_d = 0;
+        for (int i = 0; i <= kCascades; ++i) {
+            const bool above = i == kCascades;
+            double radius, mid[3];
+            if (above) {
+                // (straight down, round the camera)
+                L[0] = L[2] = 0.0, L[1] = 1.0;
+                X[0] = 1.0, X[1] = X[2] = 0.0;
+                Y[0] = Y[1] = 0.0, Y[2] = -1.0;
+                radius = kAboveReach;
+                mid[0] = mid[1] = mid[2] = 0.0;
+            } else {
+                const double fd = kCsmEnd[i], n1 = near_d + 128.0, f1 = fd + 128.0;
+                // (the middle along the view that is as far from the slice's near corners as from its far ones)
+                const double c = std::min(fd, ((f1 * f1 - n1 * n1) * k + fd * fd - near_d * near_d) / (2.0 * (fd - near_d)));
+                radius = std::ceil(std::sqrt(f1 * f1 * k + (fd - c) * (fd - c)) / 64.0) * 64.0;
+                near_d = fd;
+                // the middle (world, from the camera): straight ahead, camera -> world is the view's transpose
+                for (int j = 0; j < 3; ++j) mid[j] = -c * view.m[2][j];
+            }
+            const double texel = 2.0 * radius / kCsmSize;
+            // (by whole texels across the sun's view, in the track's own coordinates)
+            const double at[3] = {mid[0] + cam.x, mid[1] + cam.y, mid[2] + cam.z};
+            const double ax = at[0] * X[0] + at[1] * X[1] + at[2] * X[2], ay = at[0] * Y[0] + at[1] * Y[1] + at[2] * Y[2];
+            const double sx = std::floor(ax / texel) * texel - ax, sy = std::floor(ay / texel) * texel - ay;
+            for (int j = 0; j < 3; ++j) mid[j] += X[j] * sx + Y[j] * sy;
+            const double reach = above ? 20000.0 : std::max(radius * 1.5, 3000.0);
+            float* m = csm_mat + i * 16;
+            const double rows[3][3] = {{X[0] / radius, X[1] / radius, X[2] / radius}, {Y[0] / radius, Y[1] / radius, Y[2] / radius}, {-L[0] / reach, -L[1] / reach, -L[2] / reach}};
+            for (int r = 0; r < 3; ++r) {
+                for (int j = 0; j < 3; ++j) m[r * 4 + j] = float(rows[r][j]);
+                m[r * 4 + 3] = float(-(rows[r][0] * mid[0] + rows[r][1] * mid[1] + rows[r][2] * mid[2]));
+            }
+            m[12] = m[13] = m[14] = 0.0f;
+            m[15] = 1.0f;
+            csm_texel[i] = float(texel);
+            gl::FramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, csm_tex, 0, i);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            gl::UniformMatrix4fv(csm_mat_loc, 1, GL_TRUE, m);
+            prof::count("draw calls", 1);
+            glDrawArrays(GL_TRIANGLES, 0, GLsizei(f.mesh->tri_count() * 3));
+        }
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisable(0x864F /* GL_DEPTH_CLAMP */);
+        glDisable(GL_DEPTH_TEST);
+        gl::BindVertexArray(0);
+        csm_ready = true;
+    }
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
     GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0;
     GLint sh_first = -1, sh_anim = -1, sh_c = -1, sh_x = -1, sh_y = -1, sh_l = -1;
@@ -1335,8 +2258,10 @@ struct GlScene::Impl {
             const SceneObject& o = (*f.objects)[i];
             if (o.radius <= 0) continue;
             const float dist = std::sqrt(o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2]);
-            if (dist > (o.car || o.radius < 400.0f ? 20000.0f : 45000.0f)) continue;
-            order.push_back({o.shadow_only || o.own ? 0.0f : o.car ? dist * 0.5f : dist, i});
+            const float limit = o.car || o.radius < 400.0f ? 20000.0f : 45000.0f;
+            if (dist > limit) continue;
+            // (big things first: their shadows are the ones that would be missed)
+            order.push_back({o.shadow_only || o.own ? 0.0f : o.car ? dist * 0.5f : o.radius >= 400.0f ? dist * 0.3f : dist, i});
         }
         std::sort(order.begin(), order.end());
         for (const auto& [dist, i] : order) {
@@ -1358,7 +2283,13 @@ struct GlScene::Impl {
             const bool low = o.car || o.radius < 400.0f;  // (on the ground: its shadow is near it)
             const float reach = low ? r + 500.0f / std::max(l[1], 0.2f) : 40000.0f;
             const float strength = std::clamp(sun_strength, 0.0f, 1.0f);
-            const float dark = o.sheltered ? 0.45f : 0.3f + 0.25f * strength;
+            // (lit: how much of the sun gets past it, the lighting does the rest)
+            float dark = lighting > 0 && !o.sheltered ? 1.0f : o.sheltered ? 0.45f : 0.3f + 0.25f * strength;
+            {  // (faded out towards how far they are drawn, not gone at once)
+                const float od = std::sqrt(o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2]);
+                const float lim = o.car || o.radius < 400.0f ? 20000.0f : 45000.0f;
+                if (!o.own && !o.shadow_only) dark *= std::clamp((lim - od) / (lim * 0.2f), 0.0f, 1.0f);
+            }
             const float soft = o.sheltered ? 0.2f : 0.16f - 0.11f * strength;  // (a weak sun: a hazy one)
             const float values[4][4] = {{o.at[0], o.at[1], o.at[2], r}, {x[0], x[1], x[2], reach}, {y[0], y[1], y[2], soft}, {l[0], l[1], l[2], dark}};
             std::memcpy(shadow_c + k * 4, values[0], sizeof values[0]);
@@ -1428,6 +2359,7 @@ struct GlScene::Impl {
         gl::Uniform4fv(l.u_shadow_y, n, shadow_y);
         gl::Uniform4fv(l.u_shadow_l, n, shadow_l);
         gl::Uniform1f(l.u_shadow_pixel, 1.0f / std::max(1e-3f, f.cam->focal * float(f.height) / 200.0f));
+        gl::Uniform1f(l.u_self_shadow, self_shadow);
     }
     Camera object_cam{};  // the camera the parts' origins are from
     bool objects_there = false;
@@ -1560,6 +2492,27 @@ struct GlScene::Impl {
     GLuint ms_fbo = 0, ms_color = 0, ms_depth = 0;
     int w = 0, h = 0, samples = 0;
     bool drawn = false;
+    // (ours) the live screen (set_live_screen): its material, and its picture, kept here while the
+    // picture above is the view's (swapped with it while it is drawn)
+    int screen_mat = -1;
+    bool screen_into = false, screen_pass = false;
+    struct ScreenTarget {
+        GLuint fbo = 0, color = 0, depth = 0, ms_fbo = 0, ms_color = 0, ms_depth = 0;
+        int w = 0, h = 0, samples = 0;
+        bool drawn = false;
+    } screen;
+    void swap_screen() {
+        std::swap(fbo, screen.fbo);
+        std::swap(color, screen.color);
+        std::swap(depth, screen.depth);
+        std::swap(ms_fbo, screen.ms_fbo);
+        std::swap(ms_color, screen.ms_color);
+        std::swap(ms_depth, screen.ms_depth);
+        std::swap(w, screen.w);
+        std::swap(h, screen.h);
+        std::swap(samples, screen.samples);
+        std::swap(drawn, screen.drawn);
+    }
     Quality quality;
     float max_aniso = 1.0f;
     int max_samples = 1;
@@ -1585,7 +2538,11 @@ struct GlScene::Impl {
         float lw = 1, lh = 1;  // the layer's size in the material's texels (a replacement may have more)
         int tint_layer = -1;   // its frames tinted (tint layers: the player's car), after the others
         int gloss_layer = -1;  // its frames' gloss maps (TexturePack::load_gloss), after those
+        int emit_layer = -1;   // its frames' emission maps (TexturePack::load_emit), after those
     };
+    // (ours) each material's first emission map (premultiplied, at its scale), for the lamps
+    std::vector<RgbaImage> emit_cpu;
+    std::vector<int> emit_scale;
     std::vector<Entry> entries;  // by material index
     // What a change of palette alone needs (repalette): per material, the palette indices its
     // texels use, its replacement (TexturePack::find, 0: none), the scale it is stored at, and
@@ -1596,6 +2553,7 @@ struct GlScene::Impl {
         int scale = 1;
         std::vector<char> stock;
         std::vector<char> gloss;  // which of its frames have a gloss map
+        bool matte = false;       // (a car's) its frames without one have no shine: the car has gloss maps elsewhere
     };
     std::vector<Made> mades;
     bool tints_stale = false;  // the tinted frames' originals have changed (retint)
@@ -1605,26 +2563,57 @@ struct GlScene::Impl {
         size_t mi = 0;
         int frame = 0, car = 0, scheme = 0;
         RgbaImage stock;                                // the original at the layers' size
+        bool own_picture = true;                        // the layers were made over this picture (not another copy's)
         std::vector<std::pair<int, RgbaImage>> layers;  // group (0: as it is), picture
     };
     std::vector<TintedFrame> tinted;
     // per car, scheme and group: the average grey of its tint layers and the original colour there
     struct TintStat {
         double grey = 0, r = 0, g = 0, b = 0, n = 0;
+        // (the paint's own colour: its texels weighted by how coloured they are, so that white
+        // stripes, dark lines and shading do not wash it out)
+        double wr = 0, wg = 0, wb = 0, w = 0;
+        // (a mostly grey area, a few coloured texels at its edges: grey, its plain mean; the more
+        // of it coloured, the more the coloured texels' colour. How much of it is coloured: the
+        // weights' mean against the weight of the coloured texels' own colour, so that a muted
+        // colour over all of it counts as much as a vivid one)
+        Rgb8 colour() const {
+            double t = 0.0;
+            if (w > 0 && n > 0) {
+                const double cr = wr / w, cg = wg / w, cb = wb / w;
+                const double hi = std::max({cr, cg, cb}), lo = std::min({cr, cg, cb});
+                const double sat = hi > 8.0 ? (hi - lo) / hi : 0.0;
+                const double share = sat > 0.02 ? w / n / (sat * sat) : 0.0;
+                t = std::clamp((share - 0.35) / 0.2, 0.0, 1.0);
+            }
+            // (the grey end: the plain mean's grey, not its hint of the few coloured texels' colour)
+            const double grey_mean = n > 0 ? (r + g + b) / (3.0 * n) : 0.0;
+            const auto ch = [&](double, double wsum) {
+                const double v = grey_mean * (1.0 - t) + (t > 0 ? wsum / w * t : 0.0);
+                return uint8_t(std::clamp(std::lround(v), 0l, 255l));
+            };
+            return {ch(r, wr), ch(g, wg), ch(b, wb)};
+        }
     };
     std::map<size_t, TintStat> tint_stats;  // by TintTable::at
+    std::map<size_t, HueStat> hue_stats;    // (the hue layers' own colours) by TintTable::at
     TintTable tints, tints_made;            // the colours wanted, and those the layers hold
     bool mip_filter = false;     // what the arrays' filters are set to
     float darken_mul[3]{0.6f, 0.6f, 0.6f}, darken_add[3]{};
     std::vector<Vertex> verts;
 
     ~Impl() {
+        stop_bake();
+        if (bake_tex[0]) glDeleteTextures(2, bake_tex);
         free_textures();
         if (pano_tex) glDeleteTextures(1, &pano_tex);
         if (pano_rgb_tex) glDeleteTextures(1, &pano_rgb_tex);
         if (backdrop_tex) glDeleteTextures(1, &backdrop_tex);
         if (backdrop_prog) gl::DeleteProgram(backdrop_prog);
         free_target();
+        swap_screen();
+        free_target();
+        swap_screen();
         free_cube();
         if (vbo) gl::DeleteBuffers(1, &vbo);
         if (vao) gl::DeleteVertexArrays(1, &vao);
@@ -1668,8 +2657,8 @@ struct GlScene::Impl {
             int gloss = 0;
             if (i < mades.size())
                 for (size_t k = 0; k < mades[i].gloss.size() && k < 24; ++k) gloss |= mades[i].gloss[k] ? 1 << k : 0;
-            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), 0.0f, e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
-                               float(e.gloss_layer), float(gloss), 0.0f});
+            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), float(e.emit_layer + 1), e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
+                               float(e.gloss_layer), float(gloss), i < mades.size() && mades[i].matte ? 1.0f : 0.0f});
         }
         fill_buffer_texture(2, m.data(), m.size() * sizeof(float));
     }
@@ -1684,6 +2673,7 @@ struct GlScene::Impl {
         mades.clear();
         tinted.clear();
         tint_stats.clear();
+        hue_stats.clear();
         if (palette_tex) glDeleteTextures(1, &palette_tex);
         if (shade_tex) glDeleteTextures(1, &shade_tex);
         palette_tex = shade_tex = 0;
@@ -1709,6 +2699,241 @@ struct GlScene::Impl {
     float sheen = 0;  // the road's sheen (set_road_sheen)
     float sun_disc = 0;  // the sun in the sky (set_sun_disc)
     // its flare: the last picture's query of how much of it shows
+    // (ours) The brake lights' glow (set_brake_glow): where each car's are (found in its textures:
+    // the texels that light up red when it brakes), and the program that draws their halos.
+    float brake_glow = 1.0f;
+    float self_shadow = 0.0f;  // (set_self_shadow) the offset its own shadow is tested from; 0: none
+    float fresnel[2] = {0.4f, 0.7f};  // (set_fresnel) the paint's reflection head on (times its amount), at a glancing angle
+    struct BrakeLight {
+        int part;
+        float p[3], n[3];  // the part's own axes; n: the face's normal (into the car)
+        float w;           // how many texels lit
+        int lamp;          // its patch of the texture (material * 256 + brake_mask's number)
+    };
+    std::map<const ObjectMesh*, std::pair<uint64_t, std::vector<BrakeLight>>> brake_lights;
+    std::map<int, std::vector<uint8_t>> brake_masks;  // by material: its texels that light up (empty: none)
+    const MaterialLibrary* brake_masks_of = nullptr;
+    const TexturePack* brake_masks_pack = nullptr;
+    GLuint glow_prog = 0;
+    GLint glow_loc[3]{};
+    bool glow_tried = false;
+    const std::vector<uint8_t>& brake_mask(int mi) {
+        auto it = brake_masks.find(mi);
+        if (it != brake_masks.end()) return it->second;
+        std::vector<uint8_t> mask;
+        // a glow map in the texture pack (_glow): its opaque texels, in place of those found
+        const uint64_t gh = pack && mi >= 0 && size_t(mi) < mades.size() ? mades[size_t(mi)].hash : 0;
+        const std::vector<int> glow = gh ? pack->glow_frames(gh) : std::vector<int>{};
+        if (!glow.empty() && lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
+            const Material& m = lib->materials()[size_t(mi)];
+            if (m.width > 0 && m.height > 0) {
+                mask.assign(size_t(m.width) * size_t(m.height), 0);
+                for (const int gf : glow) {
+                    const auto img = pack->load_glow(gh, gf);
+                    if (!img || img->width <= 0 || img->height <= 0) continue;
+                    for (int y = 0; y < img->height; ++y)
+                        for (int x = 0; x < img->width; ++x)
+                            if (img->pixels[(size_t(y) * size_t(img->width) + size_t(x)) * 4 + 3] >= 128)
+                                mask[size_t(y * m.height / img->height) * size_t(m.width) + size_t(x * m.width / img->width)] = 1;
+                }
+                if (std::find(mask.begin(), mask.end(), uint8_t(1)) == mask.end()) mask.clear();
+            }
+            label_lamps(mask, m.width, m.height);
+            return brake_masks.emplace(mi, std::move(mask)).first->second;
+        }
+        if (lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
+            const Material& m = lib->materials()[size_t(mi)];
+            const int frames = texture_frames(m);
+            // (the frames of a car's materials: 4 a paint scheme, braking in the first two, 1 and 3 slow)
+            if (frames >= 4 && frames % 4 == 0 && m.width > 0 && m.height > 0) {
+                for (int f0 = 0; f0 < frames; f0 += 4) {
+                    const RgbaImage lit = material_rgba(*lib, m, f0, palette), off = material_rgba(*lib, m, f0 + 2, palette);
+                    if (lit.pixels.size() != off.pixels.size() || lit.pixels.empty()) continue;
+                    if (mask.empty()) mask.assign(size_t(m.width) * size_t(m.height), 0);
+                    for (size_t i = 0; i < mask.size() && i * 4 + 2 < lit.pixels.size(); ++i) {
+                        const int r = lit.pixels[i * 4], g = lit.pixels[i * 4 + 1], b = lit.pixels[i * 4 + 2];
+                        const int ro = off.pixels[i * 4], go = off.pixels[i * 4 + 1], bo = off.pixels[i * 4 + 2];
+                        if (r - ro > 35 && r >= g + 20 && r >= b + 20 && r + g + b > ro + go + bo + 30) mask[i] = 1;
+                    }
+                }
+                if (std::find(mask.begin(), mask.end(), uint8_t(1)) == mask.end()) mask.clear();
+            }
+        }
+        if (!mask.empty()) label_lamps(mask, lib->materials()[size_t(mi)].width, lib->materials()[size_t(mi)].height);
+        return brake_masks.emplace(mi, std::move(mask)).first->second;
+    }
+    // the mask's lamps: each patch of touching texels numbered (1..255), so that a lamp drawn over
+    // several triangles gets one light in its middle
+    static void label_lamps(std::vector<uint8_t>& mask, int w, int h) {
+        std::vector<uint8_t> out(mask.size(), 0);
+        int next = 0;
+        std::vector<int> stack;
+        for (size_t i = 0; i < mask.size(); ++i) {
+            if (!mask[i] || out[i]) continue;
+            next = std::min(next + 1, 255);
+            out[i] = uint8_t(next);
+            stack.assign(1, int(i));
+            while (!stack.empty()) {
+                const int k = stack.back();
+                stack.pop_back();
+                const int x = k % w, y = k / w;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = x + dx, ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                        const size_t j = size_t(ny) * size_t(w) + size_t(nx);
+                        if (mask[j] && !out[j]) {
+                            out[j] = uint8_t(next);
+                            stack.push_back(int(j));
+                        }
+                    }
+            }
+        }
+        mask = std::move(out);
+    }
+    const std::vector<BrakeLight>& lights_of(const ObjectMesh& mesh) {
+        auto& slot = brake_lights[&mesh];
+        if (slot.first == mesh.serial && mesh.serial) return slot.second;
+        slot.first = mesh.serial;
+        std::vector<BrakeLight> out;
+        const size_t n = mesh.tris.size() / (size_t(ObjectMesh::kTriTexels) * 4);
+        for (size_t t = 0; t < n; ++t) {
+            const float* q = mesh.tris.data() + t * size_t(ObjectMesh::kTriTexels) * 4;
+            const int mi = int(q[20]);
+            if (mi < 0) continue;
+            const std::vector<uint8_t>& mask = brake_mask(mi);
+            if (mask.empty()) continue;
+            const Material& m = lib->materials()[size_t(mi)];
+            const float P[3][3] = {{q[0], q[1], q[2]}, {q[4], q[5], q[6]}, {q[8], q[9], q[10]}};
+            const float U[3][2] = {{q[3], q[7]}, {q[11], q[12]}, {q[13], q[14]}};
+            const float den = (U[1][1] - U[2][1]) * (U[0][0] - U[2][0]) + (U[2][0] - U[1][0]) * (U[0][1] - U[2][1]);
+            if (std::fabs(den) < 1e-6f) continue;
+            const float u0 = std::min({U[0][0], U[1][0], U[2][0]}), u1 = std::max({U[0][0], U[1][0], U[2][0]});
+            const float v0 = std::min({U[0][1], U[1][1], U[2][1]}), v1 = std::max({U[0][1], U[1][1], U[2][1]});
+            if ((u1 - u0) * (v1 - v0) > 1e6f) continue;
+            std::map<int, std::array<double, 4>> accs;  // by lamp: position sum, texels
+            for (int y = int(std::floor(v0)); y < int(std::ceil(v1)); ++y)
+                for (int x = int(std::floor(u0)); x < int(std::ceil(u1)); ++x) {
+                    const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+                    const float a = ((U[1][1] - U[2][1]) * (px - U[2][0]) + (U[2][0] - U[1][0]) * (py - U[2][1])) / den;
+                    const float b = ((U[2][1] - U[0][1]) * (px - U[2][0]) + (U[0][0] - U[2][0]) * (py - U[2][1])) / den;
+                    const float c = 1.0f - a - b;
+                    if (a < 0 || b < 0 || c < 0) continue;
+                    const int tx = ((x % m.width) + m.width) % m.width, ty = ((y % m.height) + m.height) % m.height;
+                    const int lamp = mask[size_t(ty) * size_t(m.width) + size_t(tx)];
+                    if (!lamp) continue;
+                    auto& acc = accs[lamp];
+                    for (int k = 0; k < 3; ++k) acc[size_t(k)] += a * P[0][k] + b * P[1][k] + c * P[2][k];
+                    acc[3] += 1;
+                }
+            for (const auto& [lamp, acc] : accs) {
+            const double lit = acc[3];
+            BrakeLight l{int(q[27]), {float(acc[0] / lit), float(acc[1] / lit), float(acc[2] / lit)}, {q[16], q[17], q[18]}, float(lit), lamp + mi * 256};
+            // (one light of the pieces of a lamp: the same patch of the texture nearby (the
+            // triangles of one lamp; not the other side's, which may show the same texels), or
+            // other patches very near)
+            bool merged = false;
+            for (BrakeLight& o : out) {
+                const float dx = o.p[0] - l.p[0], dy = o.p[1] - l.p[1], dz = o.p[2] - l.p[2];
+                const float reach = o.lamp == l.lamp ? 100.0f : 30.0f;
+                if (o.part != l.part || dx * dx + dy * dy + dz * dz > reach * reach) continue;
+                const float sum = o.w + l.w;
+                for (int k = 0; k < 3; ++k) {
+                    o.p[k] = (o.p[k] * o.w + l.p[k] * l.w) / sum;
+                    o.n[k] = o.n[k] * o.w + l.n[k] * l.w;
+                }
+                o.w = sum;
+                merged = true;
+                break;
+            }
+            if (!merged) out.push_back(l);
+            }
+        }
+        for (BrakeLight& l : out) {
+            const float len = std::sqrt(l.n[0] * l.n[0] + l.n[1] * l.n[1] + l.n[2] * l.n[2]);
+            if (len > 1e-6f) for (float& c : l.n) c /= len;
+        }
+        slot.second = std::move(out);
+        return slot.second;
+    }
+    // (in the picture's framebuffer, after the cars, before the samples are averaged)
+    void draw_brake_glows(const SceneFrame& f) {
+        if (brake_glow <= 0 || !f.objects || !f.object_parts || !lib || f.backdrop) return;
+        if (!glow_tried) {
+            glow_tried = true;
+            glow_prog = gl::make_program("brake glow", kGlowVs, kGlowFs);
+            if (glow_prog) {
+                glow_loc[0] = gl::GetUniformLocation(glow_prog, "u_gl");
+                glow_loc[1] = gl::GetUniformLocation(glow_prog, "u_gc");
+                glow_loc[2] = gl::GetUniformLocation(glow_prog, "u_size");
+            }
+        }
+        if (!glow_prog) return;
+        if (brake_masks_of != lib || brake_masks_pack != pack.get()) {  // (another track's materials, or other textures)
+            brake_masks.clear();
+            brake_lights.clear();
+            brake_masks_of = lib;
+            brake_masks_pack = pack.get();
+        }
+        const Camera& cam = *f.cam;
+        const Mat3 v = view_matrix(cam);
+        const float scale = float(f.height) / 200.0f;
+        const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
+        // the eye (world axes, from the camera): the projection's, at 128 in front of the camera's middle
+        const float eye[3] = {v.m[2][0] * 128.0f, v.m[2][1] * 128.0f, v.m[2][2] * 128.0f};
+        std::vector<float> pos, col;
+        const std::vector<float>& parts = *f.object_parts;
+        for (const SceneObject& o : *f.objects) {
+            if (!o.car || !o.mesh || o.shadow_only) continue;
+            for (const BrakeLight& l : lights_of(*o.mesh)) {
+                if (pos.size() >= 64 * 4) break;
+                const size_t base = (size_t(o.first_part) + size_t(l.part)) * size_t(SceneFrame::kObjectTexels) * 4;
+                if (base + 16 > parts.size()) continue;
+                const float* t = parts.data() + base;
+                if ((int(t[13]) & 0x4000) != 0) continue;  // (not braking)
+                float p[3], n[3];
+                for (int k = 0; k < 3; ++k) {
+                    p[k] = t[k] * l.p[0] + t[4 + k] * l.p[1] + t[8 + k] * l.p[2] + t[4 * k + 3];
+                    n[k] = -(t[k] * l.n[0] + t[4 + k] * l.n[1] + t[8 + k] * l.n[2]);
+                }
+                float to[3] = {eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]};
+                const float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+                if (dist < 1.0f) continue;
+                const float facing = (to[0] * n[0] + to[1] * n[1] + to[2] * n[2]) / dist;
+                const float face = std::clamp((facing - 0.05f) / 0.45f, 0.0f, 1.0f);
+                if (face <= 0) continue;
+                float s[3];
+                for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * p[0] + v.m[r][1] * p[1] + v.m[r][2] * p[2];
+                const float d = 128.0f - s[2];
+                if (d < 200.0f) continue;
+                const float x = float(f.width) * 0.5f - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
+                const float radius = std::max(2.0f, fy * 50.0f / d);
+                if (x < -radius * 5 || y < -radius * 5 || x > float(f.width) + radius * 5 || y > float(f.height) + radius * 5) continue;
+                const float amount = brake_glow * face * std::clamp(std::sqrt(l.w / 40.0f), 0.4f, 1.0f);
+                pos.insert(pos.end(), {x, y, 1.0f / std::max(1.0f, d - 40.0f), radius});
+                col.insert(col.end(), {1.0f * amount, 0.06f * amount, 0.02f * amount, 0.0f});
+            }
+        }
+        if (pos.empty()) return;
+        const gl::GpuZone z("brake glow");
+        gl::UseProgram(glow_prog);
+        gl::Uniform4fv(glow_loc[0], GLsizei(pos.size() / 4), pos.data());
+        gl::Uniform4fv(glow_loc[1], GLsizei(col.size() / 4), col.data());
+        gl::Uniform2f(glow_loc[2], float(f.width), float(f.height));
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        gl::BindVertexArray(sky_vao);
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(pos.size() / 4 * 6));
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+    }
     GLuint flare_prog = 0, sun_test_prog = 0, flare_query = 0;
     GLint flare_loc[3]{}, sun_test_rect = -1;
     bool flare_pending = false, flare_tried = false;
@@ -2088,6 +3313,9 @@ struct GlScene::Impl {
         const auto& mats = lib->materials();
         entries.assign(mats.size(), Entry{});
         mades.assign(mats.size(), Made{});
+        emit_cpu.assign(mats.size(), RgbaImage{});
+        emit_scale.assign(mats.size(), 1);
+        lamps_stale = true;
         build_textures(t, t0);
     }
 
@@ -2177,11 +3405,14 @@ struct GlScene::Impl {
         bool any = false;
         for (TintedFrame& tf : tinted) {
             if (!hit[tf.mi]) continue;
+            // (a frame with its own replacement under its layers keeps it)
+            if (size_t(tf.frame) < mades[tf.mi].stock.size() && !mades[tf.mi].stock[size_t(tf.frame)]) continue;
             tf.stock = stock_frame(mats[tf.mi], tf.frame, mades[tf.mi].scale);
             any = true;
         }
         if (any) {
             tint_stats.clear();
+            hue_stats.clear();
             for (const TintedFrame& tf : tinted) add_tint_stats(tf);
             tints_stale = true;
         }
@@ -2245,15 +3476,28 @@ struct GlScene::Impl {
     // A tinted frame's layers into its groups' average grey and original colour.
     void add_tint_stats(const TintedFrame& tf) {
         for (const auto& [group, img] : tf.layers) {
-            if (group < 1) continue;
+            if (group > kHueLayer && group <= kHueLayer + kTintGroups) {
+                HueStat& hs = hue_stats[TintTable::at(tf.car, tf.scheme, group - kHueLayer)];
+                for (size_t i = 0; i + 3 < img.pixels.size(); i += 4)
+                    if (img.pixels[i + 3] >= 128) hs.add({img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]});
+                continue;
+            }
+            if (group < 1 || group > kTintGroups) continue;
             TintStat& st = tint_stats[TintTable::at(tf.car, tf.scheme, group)];
             for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < tf.stock.pixels.size(); i += 4) {
                 if (img.pixels[i + 3] < 128) continue;
                 st.grey += (img.pixels[i] + img.pixels[i + 1] + img.pixels[i + 2]) / 3.0;
-                st.r += tf.stock.pixels[i];
-                st.g += tf.stock.pixels[i + 1];
-                st.b += tf.stock.pixels[i + 2];
+                const double r = tf.stock.pixels[i], g = tf.stock.pixels[i + 1], b = tf.stock.pixels[i + 2];
+                st.r += r;
+                st.g += g;
+                st.b += b;
                 st.n += 1;
+                const double hi = std::max({r, g, b}), lo = std::min({r, g, b});
+                const double sat = hi > 8.0 ? (hi - lo) / hi : 0.0, wt = sat * sat;
+                st.wr += r * wt;
+                st.wg += g * wt;
+                st.wb += b * wt;
+                st.w += wt;
             }
         }
     }
@@ -2276,6 +3520,7 @@ struct GlScene::Impl {
         };
         std::vector<std::vector<std::vector<std::pair<int, RgbaImage>>>> layers(mats.size());
         std::vector<std::vector<RgbaImage>> gloss(mats.size());  // (empty images: frames without one)
+        std::vector<std::vector<RgbaImage>> emit(mats.size());   // (the same)
         if (pack && !pack->empty()) {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
@@ -2288,9 +3533,16 @@ struct GlScene::Impl {
                 std::vector<RgbaImage> imgs(static_cast<size_t>(frames));
                 std::vector<std::vector<std::pair<int, RgbaImage>>> lay(static_cast<size_t>(frames));
                 int s = 1;
-                bool any = false, any_layers = false, any_gloss = false;
-                std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames));
+                bool any = false, any_layers = false, any_gloss = false, any_emit = false;
+                std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames));
                 for (int f = 0; f < frames; ++f) {
+                    if (pack->has_emit(h, f)) {
+                        if (auto img = pack->load_emit(h, f); img && img->width > 0 && img->height > 0) {
+                            s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
+                            em_imgs[size_t(f)] = std::move(*img);
+                            any_emit = true;
+                        }
+                    }
                     // its gloss map: its own, one of another frame showing the same picture, or (a
                     // car) its paint scheme's first frame's
                     if (car) {
@@ -2321,6 +3573,20 @@ struct GlScene::Impl {
                     if (car && !pack->has_frame(h, g)) {
                         const int first = frames == 8 && f >= 4 ? 4 : 0;
                         if (pack->has_frame(h, first)) g = first;
+                        // (the wheels: the second scheme's frames take the first's wheel layers. The
+                        // menus' copy of the wheels has 8 frames where the tracks' has 2)
+                        else if (first == 4) {
+                            const auto lg = pack->layer_groups(h);
+                            for (const int q : {f - 4, 0}) {
+                                bool wheels = false, other = false;
+                                for (const auto& [lf, grp] : lg)
+                                    if (lf == q || lf < 0) (grp == kTintWheels ? wheels : other) = true;
+                                if (wheels && !other && pack->has_frame(h, q)) {
+                                    g = q;
+                                    break;
+                                }
+                            }
+                        }
                     }
                     if (car && pack->has_layers(h, g)) {
                         // tint layers: the stock picture for the others, the layers for the player
@@ -2335,7 +3601,7 @@ struct GlScene::Impl {
                     imgs[size_t(f)] = std::move(*img);
                     any = true;
                 }
-                if (!any && !any_layers && !any_gloss) return;
+                if (!any && !any_layers && !any_gloss && !any_emit) return;
                 const bool holes = texture_has_holes(m);
                 mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
@@ -2351,6 +3617,15 @@ struct GlScene::Impl {
                     for (RgbaImage& img : gl_imgs)
                         if (!img.pixels.empty()) img = resample(img, m.width * s, m.height * s);
                     gloss[mi] = std::move(gl_imgs);
+                }
+                if (any_emit) {
+                    for (RgbaImage& img : em_imgs) {
+                        if (img.pixels.empty()) continue;
+                        img = resample(img, m.width * s, m.height * s);
+                        for (size_t i = 0; i + 3 < img.pixels.size(); i += 4)  // (premultiplied: black or clear gives no light)
+                            for (int c = 0; c < 3; ++c) img.pixels[i + size_t(c)] = uint8_t((img.pixels[i + size_t(c)] * img.pixels[i + 3] + 127) / 255);
+                    }
+                    emit[mi] = std::move(em_imgs);
                 }
                 repl[mi] = std::move(imgs);
                 if (any_layers) layers[mi] = std::move(lay);
@@ -2369,9 +3644,16 @@ struct GlScene::Impl {
                 tf.mi = mi;
                 tf.frame = f;
                 tf.car = car_of(mi);
-                tf.scheme = frames == 8 && f >= 4 ? 1 : 0;
-                tf.stock = stock_frame(m, f, s);
+                // (the car's animation word picks the frame: its paint scheme is the top bit, so the
+                // second half of the frames is the second car's, the wheels' 2 frames one each)
+                tf.scheme = frames >= 2 && f >= frames / 2 ? 1 : 0;
+                // (under the layers: the frame's own replacement where it has one and no layers of
+                // its own, else the original)
+                tf.stock = lay.empty() && size_t(f) < repl[mi].size() && !repl[mi][size_t(f)].pixels.empty() ? repl[mi][size_t(f)] : stock_frame(m, f, s);
                 tf.layers = std::move(lay);
+                // (the menus' copy of a car, found by its name, can show another picture than the
+                // tracks' copy the layers were made over)
+                tf.own_picture = texture_hash(*lib, m, palette) == mades[mi].hash;
                 add_tint_stats(tf);
                 tinted.push_back(std::move(tf));
             }
@@ -2436,6 +3718,10 @@ struct GlScene::Impl {
                 entries[mi].gloss_layer = g.layers;
                 g.layers += frames;
             }
+            if (!emit[mi].empty()) {
+                entries[mi].emit_layer = g.layers;
+                g.layers += frames;
+            }
         }
         std::vector<std::vector<uint8_t>> pixels(groups.size());  // per group, all layers
         for (size_t gi = 0; gi < groups.size(); ++gi)
@@ -2491,6 +3777,30 @@ struct GlScene::Impl {
                 tile(pixels[size_t(e.group)].data() + size_t(e.gloss_layer + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
             }
         });
+        // a car with gloss maps: its frames without one are matte (a skin whose maps are not
+        // all made yet looks flat there, not in the default shine)
+        {
+            std::array<bool, kTintCars> glossy{};
+            for (size_t mi = 0; mi < mats.size(); ++mi)
+                if (const int c = car_of(mi); c >= 0 && !gloss[mi].empty()) glossy[size_t(c)] = true;
+            for (size_t mi = 0; mi < mats.size(); ++mi)
+                if (const int c = car_of(mi); c >= 0) mades[mi].matte = glossy[size_t(c)];
+        }
+        // the emission maps (frames without one: nothing)
+        parallel(mats.size(), [&](size_t mi) {
+            if (emit[mi].empty()) return;
+            const Entry& e = entries[mi];
+            const Group& g = groups[size_t(e.group)];
+            for (size_t f = 0; f < emit[mi].size(); ++f) {
+                const RgbaImage& img = emit[mi][f];
+                if (img.pixels.empty()) continue;
+                tile(pixels[size_t(e.group)].data() + size_t(e.emit_layer + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
+                if (emit_cpu[mi].pixels.empty()) {
+                    emit_cpu[mi] = img;
+                    emit_scale[mi] = scale[mi];
+                }
+            }
+        });
         // the tinted frames, in the colours wanted
         parallel(tinted.size(), [&](size_t i) {
             const TintedFrame& tf = tinted[i];
@@ -2536,21 +3846,38 @@ struct GlScene::Impl {
     }
 
     // A tinted frame in the colours wanted: the original, with each layer's texels over it
-    // (tint layers in their group's colour, or the original's colour there if none is set).
+    // (tint layers in their group's colour; where none is set, the picture under them as it is: the
+    // stock paint untouched, not made again in a colour measured off it)
     RgbaImage compose(const TintedFrame& tf) const {
         RgbaImage out = tf.stock;
         const bool holes = texture_has_holes(lib->materials()[tf.mi]);
         for (const auto& [group, img] : tf.layers) {
+            if (group > kHueLayer && group <= kHueLayer + kTintGroups) {
+                // a hue layer: its own colours, turned round to the colour picked (STOCK: as they are)
+                const auto want = tints.get(tf.car, tf.scheme, group - kHueLayer);
+                const auto st = hue_stats.find(TintTable::at(tf.car, tf.scheme, group - kHueLayer));
+                for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < out.pixels.size(); i += 4) {
+                    const uint8_t a = img.pixels[i + 3];
+                    if (a < 128) continue;
+                    Rgb8 t{img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]};
+                    if (want && st != hue_stats.end()) t = hue_texel(t, st->second, *want);
+                    out.pixels[i] = t.r;
+                    out.pixels[i + 1] = t.g;
+                    out.pixels[i + 2] = t.b;
+                    out.pixels[i + 3] = holes ? a : 255;
+                }
+                continue;
+            }
             Rgb8 c{};
             double mean = 128;
             if (group >= 1) {
+                const auto want = tints.get(tf.car, tf.scheme, group);
                 const auto st = tint_stats.find(TintTable::at(tf.car, tf.scheme, group));
-                if (st != tint_stats.end() && st->second.n > 0) {
-                    mean = st->second.grey / st->second.n;
-                    c = {uint8_t(std::lround(st->second.r / st->second.n)), uint8_t(std::lround(st->second.g / st->second.n)),
-                         uint8_t(std::lround(st->second.b / st->second.n))};
-                }
-                if (auto want = tints.get(tf.car, tf.scheme, group)) c = *want;
+                // STOCK: the picture under the layer as it is; over another picture than the layers
+                // were made for (the menus' copy), the layer in that picture's colour there
+                if (!want && (tf.own_picture || st == tint_stats.end())) continue;
+                c = want ? *want : st->second.colour();
+                if (st != tint_stats.end() && st->second.n > 0) mean = st->second.grey / st->second.n;
             }
             for (size_t i = 0; i + 3 < img.pixels.size() && i + 3 < out.pixels.size(); i += 4) {
                 const uint8_t a = img.pixels[i + 3];
@@ -2898,7 +4225,13 @@ bool GlScene::init() {
     Impl& d = *d_;
     GLint fs_units = 0;
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &fs_units);
-    const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "");
+    GLint all_units = 0;
+    glGetIntegerv(0x8B4D /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS */, &all_units);
+    const bool csm = fs_units >= 20 && all_units > kCsmUnit;
+    d.lamps_ok = csm && fs_units >= 23 && all_units > kLampUnit + 2;
+    d.baked_ok = d.lamps_ok && fs_units >= 25 && all_units > kBakeUnit + 1;
+    const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
+                                (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "");
     d.glass_ok = fs_units >= 19;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     d.sky_prog = gl::make_program("sky", Impl::vertex_source(kSkyVs, false).c_str(), (version + kSkyFunc + kSkyFs).c_str());
@@ -2946,6 +4279,18 @@ bool GlScene::init() {
                     d.sh_y = gl::GetUniformLocation(sp, "u_shadow_y");
                     d.sh_l = gl::GetUniformLocation(sp, "u_shadow_l");
                 }
+            }
+            if (csm) d.csm_prog = gl::make_program("sun shadows", kCsmVs, kShadowFs);
+            if (d.csm_prog) {
+                const GLuint cp = d.csm_prog;
+                gl::UseProgram(cp);
+                gl::Uniform1i(gl::GetUniformLocation(cp, "u_tris"), kMeshUnit);
+                gl::Uniform1i(gl::GetUniformLocation(cp, "u_parts"), kMeshUnit + 1);
+                gl::Uniform1i(gl::GetUniformLocation(cp, "u_mats"), kMeshUnit + 2);
+                for (int g = 0; g < kMaxGroups; ++g) gl::Uniform1i(gl::GetUniformLocation(cp, ("u_tex" + std::to_string(g)).c_str()), kFirstGroupUnit + g);
+                d.csm_mat_loc = gl::GetUniformLocation(cp, "u_mat");
+                d.csm_cam_loc = gl::GetUniformLocation(cp, "u_cam");
+                d.csm_anim_loc = gl::GetUniformLocation(cp, "u_anim");
             }
             bool layers = false;
             GLint n = 0;
@@ -3032,10 +4377,30 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 }
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
+void GlScene::set_live_screen(int material, bool into) {
+    d_->screen_mat = material;
+    d_->screen_into = into && material >= 0;
+}
 
 void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
 
 void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
+void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
+void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
+void GlScene::set_fresnel(float head_on, float glancing) {
+    d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
+    d_->fresnel[1] = std::clamp(glancing, 0.0f, 1.0f);
+}
+
+void GlScene::set_lighting(float strength, bool lamps_only) {
+    d_->lighting = std::clamp(strength, 0.0f, 1.0f);
+    d_->lamps_only = lamps_only;
+}
+
+void GlScene::set_bake(const std::string& dir, bool wait) {
+    d_->bake_dir = dir;
+    d_->bake_wait = wait;
+}
 
 void GlScene::set_motion_blur(float strength, double time) {
     Impl& d = *d_;
@@ -3177,6 +4542,19 @@ bool GlScene::read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& 
     return true;
 }
 
+bool GlScene::read_live_screen(std::vector<uint8_t>& rgba, int& w, int& h) {
+    Impl& d = *d_;
+    if (!d.screen.drawn || !d.screen.color) return false;
+    w = d.screen.w;
+    h = d.screen.h;
+    rgba.resize(size_t(w) * size_t(h) * 4);
+    glBindTexture(GL_TEXTURE_2D, d.screen.color);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return true;
+}
+
 void GlScene::set_textures(std::shared_ptr<const TexturePack> pack) {
     if (pack == d_->pack) return;
     d_->pack = std::move(pack);
@@ -3250,6 +4628,14 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     d.glass_uniforms(l, f, true, false);
     gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cams[0].center_y * float(f.height) / 200.0f, cams[0].focal * f.unit_x, cams[0].focal * float(f.height) / 200.0f);
     d.sky_uniforms(f, d.layer_track_sky_loc, cams, 6);
+    if (d.csm_tex) {
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCsmUnit));
+        glBindTexture(GL_TEXTURE_2D_ARRAY, d.csm_tex);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
+    d.bind_lamps();
+    if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh);
+    d.light_uniforms(l, cams[0], !d.probing);
     float views[6 * 9];
     for (int i = 0; i < 6; ++i) {
         const Mat3 v = view_matrix(cams[i]);
@@ -3282,6 +4668,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::Uniform4f(ol.u_fade, f.fade ? 1.0f : 0.0f, f.fade_iz, f.fade_start, f.fade_range);
         gl::Uniform1i(ol.u_true_depth, 0);
         gl::Uniform1f(ol.u_bias_add, 0.0f);
+        gl::Uniform1f(ol.u_back_off, f.car_cover + 32.0f);
         gl::Uniform1f(ol.u_grad_scale, linear ? 1.0f : std::exp2(std::log2(std::max(0.01f, f.mip_sharpness)) - 0.5f));
         gl::Uniform1i(ol.u_linear, linear ? 1 : 0);
         gl::Uniform1i(ol.u_fog, d.quality.fog ? 1 : 0);
@@ -3291,6 +4678,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         d.glass_uniforms(ol, f, true, false);
         gl::Uniform4f(ol.u_proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         d.sky_uniforms(f, d.layer_object_sky_loc, cams, 6);
+        d.light_uniforms(ol, cams[0], true);
         gl::UniformMatrix3fv(oo.view, 6, GL_TRUE, views);
         gl::Uniform3f(oo.shift, cams[0].x - d.object_cam.x, cams[0].y - d.object_cam.y, cams[0].z - d.object_cam.z);
         gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
@@ -3316,9 +4704,31 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
 
 void GlScene::draw_scene(const SceneFrame& f) {
     Impl& d = *d_;
+    if (!d.screen_into || d.cube_face >= 0) {
+        draw_picture(f);
+        return;
+    }
+    // (ours) the live screen's picture: drawn as the view is, into its own (no samples, blur or flare)
+    d.swap_screen();
+    d.screen_pass = true;
+    draw_picture(f);
+    d.screen_pass = false;
+    d.swap_screen();
+    if (d.screen.drawn && d.screen.color) {
+        glBindTexture(GL_TEXTURE_2D, d.screen.color);
+        gl::GenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, std::max(1.0f, d.max_aniso));
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+}
+
+void GlScene::draw_picture(const SceneFrame& f) {
+    Impl& d = *d_;
     const prof::Zone zone(d.cube_face >= 0 ? "cube: GL" : "scene: GL");
     const gl::GpuZone gpu_zone(d.cube_face >= 0 ? "cube face" : "scene");
-    const int ns = d.quality.msaa > 0 ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
+    const int ns = d.quality.msaa > 0 && !d.screen_pass ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
     const bool cube = d.cube_face >= 0;  // (a face of the reflections' cube: set_cube_face)
     if (!f.track || !f.cam || f.width <= 0 || f.height <= 0) return;
     if (cube ? !d.ensure_cube(f.width, f.height) : !d.ensure_target(f.width, f.height, ns)) return;
@@ -3331,6 +4741,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
     if (!cube) {
         d.ensure_objects(f);
         d.draw_shadows(f);
+        d.draw_csm(f);
+        if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh);
     }
     if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio();
     else if (!f.backdrop) d.studio_made = false;  // (a race: its cube is drawn again)
@@ -3429,6 +4841,18 @@ void GlScene::draw_scene(const SceneFrame& f) {
         gl::Uniform1f(l.u_grad_scale, linear ? 1.0f : std::exp2(std::log2(std::max(0.01f, f.mip_sharpness)) - 0.5f));
         gl::Uniform1i(l.u_linear, linear ? 1 : 0);
         gl::Uniform1i(l.u_fog, d.quality.fog ? 1 : 0);
+        {
+            // (ours) the live screen (not in its own picture, nor in the cube's faces)
+            const bool show = !cube && !d.screen_pass && d.screen_mat >= 0 && d.screen.drawn && size_t(d.screen_mat) < d.entries.size() &&
+                              d.entries[size_t(d.screen_mat)].group >= 0;
+            const Impl::Entry* e = show ? &d.entries[size_t(d.screen_mat)] : nullptr;
+            gl::Uniform3i(l.u_screen, e ? e->group : -1, e ? e->layer : 0, e ? e->frames : 0);
+            if (e) {
+                gl::ActiveTexture(GLenum(GL_TEXTURE0 + kScreenUnit));
+                glBindTexture(GL_TEXTURE_2D, d.screen.color);
+                gl::ActiveTexture(GL_TEXTURE0);
+            }
+        }
         gl::Uniform1i(l.u_a2c, samples ? 1 : 0);
         {
             // the cars' reflections (not in the cube's own faces) and highlights
@@ -3438,7 +4862,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
             const bool sheen = !cube && d.sheen > 0;
             gl::Uniform1f(l.u_sheen, sheen ? d.sheen * std::clamp(d.sun_strength, 0.0f, 1.0f) : 0.0f);
             if (sheen && !refl) gl::Uniform3f(l.u_sun, d.sun[0], d.sun[1], d.sun[2]);
-            if (cube || (!refl && (d.shadow_count || sheen))) {
+            if (cube || (!refl && (d.shadow_count || sheen || d.lighting > 0))) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
                 gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
@@ -3460,10 +4884,12 @@ void GlScene::draw_scene(const SceneFrame& f) {
                 }
                 gl::UniformMatrix3fv(l.u_face, 6, GL_TRUE, faces);
                 gl::Uniform3f(l.u_refl_amount, 0.09f, 0.4f, 0.03f);
+                gl::Uniform2f(l.u_fresnel, d.fresnel[0], d.fresnel[1]);
                 gl::Uniform3f(l.u_sun, d.sun[0], d.sun[1], d.sun[2]);
             }
         }
         d.sky_uniforms(f, sky);
+        d.light_uniforms(l, *f.cam, true);
     };
     if (cube_bound) {
         gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCubeUnit));
@@ -3482,6 +4908,12 @@ void GlScene::draw_scene(const SceneFrame& f) {
         glBindTexture(GL_TEXTURE_2D, d.shadow_tex);
         gl::ActiveTexture(GL_TEXTURE0);
     }
+    if (d.csm_tex) {
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCsmUnit));
+        glBindTexture(GL_TEXTURE_2D_ARRAY, d.csm_tex);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
+    d.bind_lamps();
     d.bind_scene_textures();
     const bool mesh = f.mesh && d.mesh_ok && f.mesh_ranges && !f.mesh_ranges->empty();
     if (!cube) d.glass_mesh_now = mesh ? f.mesh : nullptr;
@@ -3536,6 +4968,7 @@ void GlScene::draw_scene(const SceneFrame& f) {
         gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
         gl::Uniform1i(oo.anim, f.anim_counter);
         gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
+        gl::Uniform1f(d.object_loc.u_back_off, f.car_cover + 32.0f);  // (over the wheels and the underside it covers, too)
         d.bind_objects();
     }
     if (!d.verts.empty()) {
@@ -3792,7 +5225,12 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
-    const bool blur = !cube && mesh && d.blur_strength > 0 && d.ensure_blur();
+    if (!cube) {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        glViewport(0, 0, f.width, f.height);
+        d.draw_brake_glows(f);
+    }
+    const bool blur = !cube && !d.screen_pass && mesh && d.blur_strength > 0 && d.ensure_blur();
     if (blur) {
         // the road where it is what shows, again, into the mask beside the picture
         const gl::GpuZone z("motion blur mask");
@@ -3820,11 +5258,11 @@ void GlScene::draw_scene(const SceneFrame& f) {
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
         gl::DrawBuffers(1, &picture_buffer);
     }
-    const bool flare = !cube && !f.backdrop && d.sun_disc > 0;
+    const bool flare = !cube && !d.screen_pass && !f.backdrop && d.sun_disc > 0;
     if (flare) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
         d.test_sun(f, samples);
-    } else {
+    } else if (!d.screen_pass) {
         d.flare_pending = false;
     }
     glDisable(GL_BLEND);
@@ -3846,8 +5284,8 @@ void GlScene::draw_scene(const SceneFrame& f) {
         }
     }
     if (blur) d.draw_blur(f);
+    else if (!d.screen_pass) d.blur_have_prev = false;
     if (flare) d.draw_flare(f);
-    else d.blur_have_prev = false;
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
         if (d.cube_face == 5) {

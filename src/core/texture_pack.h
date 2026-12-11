@@ -58,14 +58,16 @@ std::string hash_name(uint64_t hash);  // 12 hex digits
 // hash): greyscale tint layers, coloured by their group's colour, and a layer used as it is,
 // each covering its own texels (alpha), put together into the texture. A car's colours are
 // per model (AUTO00 .. AUTO06) and paint scheme (frames 0-3, 4-7: the two cars of the model).
-constexpr int kTintCars = 7, kTintSchemes = 2, kTintGroups = 3;
+// Group 4 (kTintWheels, files named _tintwheel) is the wheels' (frames 0 and 1 on the tracks:
+// one per car of the model).
+constexpr int kTintCars = 7, kTintSchemes = 2, kTintGroups = 4, kTintWheels = 4;
 struct Rgb8 {
     uint8_t r = 0, g = 0, b = 0;
     bool operator==(const Rgb8&) const = default;
 };
 struct TintTable {
     std::array<std::optional<Rgb8>, size_t(kTintCars * kTintSchemes * kTintGroups)> colour{};
-    // car 0..6, scheme 0..1, group 1..3
+    // car 0..6, scheme 0..1, group 1..4
     static size_t at(int car, int scheme, int group) { return size_t((car * kTintSchemes + scheme) * kTintGroups + group - 1); }
     std::optional<Rgb8> get(int car, int scheme, int group) const;
     void set(int car, int scheme, int group, std::optional<Rgb8> c);
@@ -84,6 +86,18 @@ const std::vector<TintPreset>& tint_presets();
 // A tint layer texel's grey (0..255) in a group whose covered texels average `mean` grey, in
 // colour c: the average grey shows c exactly, darker greys darker, lighter ones towards white.
 Rgb8 tint_texel(int grey, double mean, Rgb8 c);
+
+// Hue layers (_hue1 .. _hue4: their group plus kHueLayer): drawn in their own colours, turned
+// round the colour wheel to the colour picked for their group, keeping the colours' differences.
+constexpr int kHueLayer = 16;
+struct HueStat {
+    double x = 0, y = 0, s = 0, v = 0, n = 0;  // (the hues as a mean of unit vectors weighted by saturation)
+    void add(Rgb8 c);
+};
+// A hue layer texel c in a group whose texels average `st`, for the colour picked `want`: its hue
+// turned by the picked colour's against the group's mean hue, its saturation and brightness scaled
+// by the picked colour's against the group's mean.
+Rgb8 hue_texel(Rgb8 c, const HueStat& st, Rgb8 want);
 
 class TexturePack {
 public:
@@ -110,6 +124,14 @@ public:
     // one for them all.
     bool has_gloss(uint64_t hash, int frame) const;
     std::optional<RgbaImage> load_gloss(uint64_t hash, int frame) const;
+    // (ours) An emission map for the texture's frame (_emit: its opaque texels glow in their own
+    // colour and light what is near; black or transparent: nothing), or one for them all.
+    bool has_emit(uint64_t hash, int frame) const;
+    std::optional<RgbaImage> load_emit(uint64_t hash, int frame) const;
+    // (ours) Where a car's brake lights are (_glow: its opaque texels), for the hardware renderer's
+    // brake light glow; the frames whose maps there are (-1: one for them all).
+    std::vector<int> glow_frames(uint64_t hash) const;
+    std::optional<RgbaImage> load_glow(uint64_t hash, int frame) const;
     // group (0: _notint) and picture of each layer
     std::vector<std::pair<int, RgbaImage>> load_layers(uint64_t hash, int frame) const;
     // the tint groups (1..kTintGroups) of each frame's layers (frame -1: every frame)
@@ -131,7 +153,11 @@ private:
     // per hash and frame: the tint layers (group, file)
     std::map<uint64_t, std::map<int, std::vector<std::pair<int, std::string>>>> layers_;
     // per hash and frame: the gloss map
-    std::map<uint64_t, std::map<int, std::string>> gloss_;
+    std::map<uint64_t, std::map<int, std::vector<std::string>>> gloss_;  // (a layer's part each, or one)
+    // per hash and frame: the emission map
+    std::map<uint64_t, std::map<int, std::string>> emit_;
+    // per hash and frame: the brake lights' map
+    std::map<uint64_t, std::map<int, std::string>> glow_;
     TintTable tints_;
     std::string studio_;
 };
@@ -140,9 +166,11 @@ private:
 // by box filtering, else bilinear.
 RgbaImage resample(const RgbaImage& img, int w, int h);
 
-// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss][_anything].png": the hash, the frame (-1: none)
-// and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer: _gloss).
+// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit][_anything].png": the hash, the frame (-1: none)
+// and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer: _gloss, kEmitLayer: _emit).
 constexpr int kGlossLayer = 100;
+constexpr int kEmitLayer = 101;
+constexpr int kGlowLayer = 102;  // _glow
 bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
 
 } // namespace scr

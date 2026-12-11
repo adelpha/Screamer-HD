@@ -1,6 +1,7 @@
 #include "core/track_mesh.h"
 
 #include "core/render3d.h"
+#include "core/texture_pack.h"
 #include "core/track_edit.h"
 
 #include <algorithm>
@@ -135,6 +136,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                     if (o.pure_depth) bits |= TrackMesh::kPureDepth;
                     if (road && std::fabs(nw[1]) > 0.7f) bits |= TrackMesh::kRoad;
                     if (p.reflection != 0) bits |= TrackMesh::kSheltered;
+                    if (f.up_lit) bits |= TrackMesh::kUpLit;
                     // (a fourth corner: the one this triangle leaves out)
                     const auto& d = n == 4 ? pos[f.vtx[k == 1 ? 3 : 1]] : a;
                     mesh.tris.insert(mesh.tris.end(),
@@ -202,7 +204,9 @@ void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::ve
                 const bool glass = mat && (mat->type >> 1) == 5;
                 const bool lining = m.car && !part.wheel && mat && linings && (*linings)[size_t(mat - lib->materials().data())] != 0;
                 const float nl = std::sqrt(float(f.normal[0]) * f.normal[0] + float(f.normal[1]) * f.normal[1] + float(f.normal[2]) * f.normal[2]);
-                const bool under = m.car && (part.wheel || lining || float(f.normal[1]) > 0.5f * nl);  // (Renderer::draw_model_into)
+                // (a face with holes is no underside: see-through bars and grilles over the bodywork,
+                // the Bullet's chrome bars under its thruster, are in front of it)
+                const bool under = m.car && (part.wheel || lining || (float(f.normal[1]) > 0.5f * nl && !(mat && texture_has_holes(*mat))));  // (Renderer::draw_model_into)
                 if (under != (pass == 0)) continue;
                 const bool has_texture = lib && mat && mat->width > 0 && mat->height > 0;
                 const detail::FillMode mode = mode_of(mat, has_texture);
@@ -221,6 +225,13 @@ void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::ve
                 if (clamp) bits |= TrackMesh::kClampUv;
                 if (o.textures) bits |= TrackMesh::kTexels;
                 if (f.folded && o.folded) bits |= TrackMesh::kFolded;
+                // (ours) A car's faces: every one, each triangle by its own side. The original's
+                // lists for the direction the part is seen from and its faces' stored normals
+                // leave holes close up (a camera near the body, below its middle, or a face
+                // seen nearly edge on whose normal is a few degrees off), and the depth test
+                // sorts out the rest.
+                const bool every = m.car && part.frames.empty();
+                if (every) bits |= TrackMesh::kFolded;
                 int bits2 = !m.car ? 0 : part.wheel ? 3 : glass ? 2 : 1;
                 if (lining) bits2 |= ObjectMesh::kLining;
                 if (glass) bits2 |= ObjectMesh::kByReflection;
@@ -233,7 +244,7 @@ void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::ve
                     mesh.tris.insert(mesh.tris.end(),
                                      {float(pa.x), float(pa.y), float(pa.z), u[0], float(pb.x), float(pb.y), float(pb.z), v[0], float(pc.x), float(pc.y), float(pc.z), u[k],
                                       v[k], u[k + 1], v[k + 1], float(bits), float(f.normal[0]), float(f.normal[1]), float(f.normal[2]), float(bits2),
-                                      mat && lib ? float(mat - lib->materials().data()) : -1.0f, o.face_lists ? float(f.lists) : 65535.0f, float(mat ? mat->frames : 0), flat});
+                                      mat && lib ? float(mat - lib->materials().data()) : -1.0f, o.face_lists && !every ? float(f.lists) : 65535.0f, float(mat ? mat->frames : 0), flat});
                     for (int i = 0; i < 3; ++i) {
                         const auto& s = f.smooth[c[i]];
                         mesh.tris.insert(mesh.tris.end(), {s[0], s[1], s[2], i == 0 ? float(pi) : 0.0f});

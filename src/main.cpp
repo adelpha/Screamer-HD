@@ -77,9 +77,15 @@ struct Options {
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
     bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
+    bool live_screen = true;        // --live-screen off: the trackside screens show their animation, not the race (hardware renderer)
     float motion_blur = 1.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
+    float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
+    float fresnel[2] = {0.4f, 0.7f};  // --fresnel <head-on>[,<glancing>]|off: the paint's reflection head on (times its amount) and at a glancing angle
+    float lighting = 1.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
+    bool lamps_only = false;        // --lighting lamps: only the lamps' light, on grey (to look at)
     float car_cover = 150.0f;       // (UNITS,UNITS,UNITS: and the bodywork over wheels and linings less than that in front of it)
     bool static_mesh = true;        // --static-mesh off: the hardware renderer gets the track as triangles made on the CPU (testing)
     bool perf = false;              // print the 3D render time per frame at the end
@@ -122,6 +128,7 @@ struct Options {
     int reflections = 2;            // --reflections off|low|high: the cars' reflections cube (hardware renderer)
     bool pure_depth = false;        // --depth pure: depth alone decides what covers what on the track
     std::string dump_cube;          // --dump-cube PREFIX: the reflections cube's faces at the last frame (PNG)
+    std::string dump_screen;        // --dump-screen FILE: the live screen's picture at the last frame (PNG)
     std::string textures_dir;       // --textures DIR; empty: "textures" beside the program
     std::string aspect = "4:3";     // 4:3 | stretch | square | wide
     bool fb_set = false;            // --render-size was given
@@ -149,6 +156,7 @@ struct Options {
     int car_index = 0;              // --scene drive: CARS_DATA record (0..12)
     std::string start;              // --scene drive: X,Z start position
     std::string hold;
+    float edit_mouse[2] = {-1.0f, -1.0f};  // --edit-mouse X,Y: (headless) the mouse in edit mode, in picture pixels
     int view = 2;                   // --scene drive: starting view 0..3 (F1..F4)
     bool mute = false;              // no audio device
     int sfx_volume = 100, music_volume = 70;  // 0..100
@@ -217,6 +225,7 @@ void print_usage() {
         "  --start X,Z          --scene drive: start position (default: the intro demo's grid)\n"
         "  --hold KEYS          --scene drive: controls held every frame, e.g. accel,left (headless runs); finish ends\n"
         "                       the race at frame 700, promptno answers PLAY AGAIN? with no\n"
+        "  --edit-mouse X,Y     (headless, --hold edit) the mouse at that pixel of the picture in edit mode\n"
         "  --detail high|low    track detail: GFX/MAPnH.DAT (default, as the game's high detail) or MAPnL.DAT\n"
         "  --camera X,Y,Z,YAW,PITCH[,ROLL]  camera for --scene track (game units, angles 0..2047)\n"
         "  --render-size WxH    internal resolution for 3D scenes (default 320x200)\n"
@@ -247,6 +256,9 @@ void print_usage() {
         "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
         "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
+        "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
+        "                       textures have _emit maps; for textures without painted shadows (default on);\n"
+        "                       lamps: only the lamps' light, on grey (to see what they light)\n"
         "  --textures on|off|DIR  replacement textures (full-colour PNGs named as texextract names them)\n"
         "                       from DIR, default the textures folder beside the program (hardware renderer)\n"
         "  --scaling sharp|pixel|smooth  a picture smaller than the window: whole multiples then\n"
@@ -423,9 +435,35 @@ bool parse_args(int argc, char** argv, Options& o) {
             }
         }
         else if (a == "--glass") o.glass = std::string(next("--glass")) != "off";
-        else if (a == "--sun") {
+        else if (a == "--live-screen") o.live_screen = std::string(next("--live-screen")) != "off";
+        else if (a == "--lighting") {
+            const std::string v = next("--lighting");
+            o.lamps_only = v == "lamps";
+            o.lighting = v == "off" ? 0.0f : v == "on" || v == "lamps" ? 1.0f : std::clamp(float(std::atof(v.c_str())), 0.0f, 1.0f);
+        } else if (a == "--sun") {
             const std::string v = next("--sun");
             o.sun_disc = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--self-shadow") {
+            const std::string v = next("--self-shadow");
+            o.self_shadow = v == "off" ? 0.0f : v == "on" ? 6.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--fresnel") {
+            // head-on[,glancing]; off: as before it (the paint's full amount head on, 0.55 glancing)
+            const std::string v = next("--fresnel");
+            if (v == "off") {
+                o.fresnel[0] = 1.0f;
+                o.fresnel[1] = 0.55f;
+            } else {
+                o.fresnel[0] = float(std::atof(v.c_str()));
+                if (const size_t c = v.find(','); c != std::string::npos) o.fresnel[1] = float(std::atof(v.c_str() + c + 1));
+            }
+        } else if (a == "--car-smoothing") {
+            // degrees: the cars' faces' normals averaged across edges up to this angle (45: as
+            // every other model; 0: flat faces)
+            const std::string v = next("--car-smoothing");
+            scr::set_car_smoothing(v == "off" ? 0.0f : float(std::atof(v.c_str())));
+        } else if (a == "--brake-glow") {
+            const std::string v = next("--brake-glow");
+            o.brake_glow = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
         } else if (a == "--road-sheen") {
             const std::string v = next("--road-sheen");
             o.road_sheen = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -457,6 +495,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--specular") o.quality.specular = std::string(next("--specular")) != "off";
         else if (a == "--shadows") o.quality.shadows = std::string(next("--shadows")) != "original";
         else if (a == "--dump-cube") o.dump_cube = next("--dump-cube");
+        else if (a == "--dump-screen") o.dump_screen = next("--dump-screen");
         else if (a == "--textures") {
             const std::string v = next("--textures");
             o.textures = v != "off";
@@ -504,6 +543,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--car-index") o.car_index = std::atoi(next("--car-index"));
         else if (a == "--start") o.start = next("--start");
         else if (a == "--hold") o.hold = next("--hold");
+        else if (a == "--edit-mouse") std::sscanf(next("--edit-mouse"), "%f,%f", &o.edit_mouse[0], &o.edit_mouse[1]);
         else if (a == "--view") o.view = std::atoi(next("--view"));
         else if (a == "--mute") o.mute = true;
         else if (a == "--sfx-volume") o.sfx_volume = std::clamp(std::atoi(next("--sfx-volume")), 0, 100);
@@ -604,6 +644,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.reflections = o.reflections;
     v.specular = o.quality.specular;
     v.shadows = o.quality.shadows;
+    v.lighting = o.lighting <= 0.0f ? 0 : o.lamps_only ? 2 : 1;
     v.pure_depth = o.pure_depth;
     return v;
 }
@@ -638,6 +679,10 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
     if (take("--specular")) o.quality.specular = v.specular;
     if (take("--shadows")) o.quality.shadows = v.shadows;
+    if (take("--lighting")) {
+        o.lighting = v.lighting > 0 ? 1.0f : 0.0f;
+        o.lamps_only = v.lighting == 2;
+    }
     if (take("--depth")) o.pure_depth = v.pure_depth;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
@@ -1371,8 +1416,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     const size_t car = size_t(o[5] - '0');
                     for (const auto& [frame, group] : texture_pack->layer_groups(ot.key)) {
                         const uint8_t bit = uint8_t(1u << (group - 1));
-                        if (frame < 4) groups[car * scr::kTintSchemes] |= bit;  // (frame -1: every frame)
-                        if (frame < 0 || frame >= 4) groups[car * scr::kTintSchemes + 1] |= bit;
+                        if (frame < 4 || group == scr::kTintWheels) groups[car * scr::kTintSchemes] |= bit;  // (frame -1: every frame; the wheels: both cars)
+                        if (frame < 0 || frame >= 4 || group == scr::kTintWheels) groups[car * scr::kTintSchemes + 1] |= bit;
                     }
                 }
         }
@@ -1763,6 +1808,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     float edit_ball_radius = 60.0f, edit_ball_far = 2000.0f;
     std::array<float, 3> edit_ball_at{};
     std::string edit_note;  // the last thing done, shown under the help
+    bool edit_road_lock = false;  // U: the road's faces, corners and pieces cannot be picked
     auto set_editing = [&](bool on) {
         if (on && !editor && track) {
             // (in PURE: the pure edits, over the welds with the others in them)
@@ -1775,6 +1821,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 editor = std::make_unique<scr::TrackEditor>(*track, weld_base, track_edits);
             }
             edit_colors = scr::overlay_colors(track->palette);
+            editor->set_road_locked(edit_road_lock);
         }
         editing = on && editor;
         edit_press = false;
@@ -1796,7 +1843,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         if (editing) set_editing(true);
     };
     auto edit_changed = [&](const char* what) {
-        char buf[96];
+        char buf[192];
         std::snprintf(buf, sizeof buf, "%s  %zu GAPS LEFT", what, editor->gaps().size());
         edit_note = buf;
         const std::string& path = editor->pure() ? pure_edits_path : track_edits_path;
@@ -1804,6 +1851,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (editor->edits().save(path)) editor->mark_saved();
             else edit_note = "CANNOT SAVE " + path;
         }
+    };
+    // the first picked flat: its texture and how it lies
+    auto flat_note = [&]() {
+        const auto flats = editor->picked_flats();
+        if (flats.empty()) return std::string("FLAT MADE");
+        const scr::MeshOp& op = *flats.front();
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "FLAT: TEXTURE %d  %s  TURNED %d   %zu PICKED", op.material,
+                      op.tiles == std::array<int, 2>{1, 1} ? "STRETCHED TO FIT" : (std::to_string(op.tiles[0]) + " ACROSS X " + std::to_string(op.tiles[1]) + " ALONG").c_str(),
+                      op.quarters * 90, flats.size());
+        return std::string(buf);
     };
     // what is picked turned about the axis, so many steps ([ and ], the mouse wheel)
     auto edit_turn = [&](float steps, bool shift, bool ctrl) {
@@ -1932,6 +1990,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_ball = false;
                     } else if (k == SDLK_ESCAPE && !editor->selection().empty()) {
                         editor->clear_selection();
+                    } else if (k == SDLK_L && ctrl && !ev.key.repeat) {
+                        if (editor->line_up()) edit_changed("LINED UP BETWEEN THE FIRST AND THE LAST PICKED");
+                        else edit_note = "PICK THREE CORNERS OR MORE: THE FIRST AND THE LAST SAY WHERE THE LINE GOES";
                     } else if (k == SDLK_L && !ev.key.repeat) {
                         edit_ball = !edit_ball;
                         edit_note = edit_ball ? "BALL: WHEEL SIZES IT, ENTER JOINS" : "";
@@ -1989,8 +2050,43 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
                         else if (editor->toggle_tiling(tiles)) edit_changed(tiles ? "TEXTURE TILES" : "TEXTURE STRETCHES");
                         else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_U && !ev.key.repeat) {
+                        edit_road_lock = !edit_road_lock;
+                        editor->set_road_locked(edit_road_lock);
+                        edit_hover = edit_hover_edge = -1;
+                        edit_note = edit_road_lock ? "ROAD LOCKED: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED" : "ROAD UNLOCKED";
                     } else if (k == SDLK_K && !ev.key.repeat) {
                         if (editor->select_piece()) edit_note = "THE WHOLE PIECE";
+                    } else if (k == SDLK_F && ctrl && !ev.key.repeat) {
+                        std::string why;
+                        if (editor->make_flat(&why)) edit_changed(flat_note().c_str());
+                        else edit_note = why;
+                    } else if (!ev.key.repeat && (ev.key.scancode == SDL_SCANCODE_COMMA || ev.key.scancode == SDL_SCANCODE_PERIOD ||
+                                                  ev.key.scancode == SDL_SCANCODE_SEMICOLON || ev.key.scancode == SDL_SCANCODE_APOSTROPHE ||
+                                                  ev.key.scancode == SDL_SCANCODE_SLASH || k == SDLK_I)) {
+                        // the picked flats: their texture (, . the one before or after, I the one under the mouse),
+                        // its repeats (; ' fewer or more across, with Shift along) and its quarter turns (/)
+                        const SDL_Scancode sc = ev.key.scancode;
+                        bool done = false;
+                        if (editor->picked_flats().empty()) {
+                            edit_note = "PICK A FLAT FIRST (CTRL+F MAKES ONE)";
+                        } else {
+                            if (sc == SDL_SCANCODE_COMMA || sc == SDL_SCANCODE_PERIOD) {
+                                done = editor->flat_texture((sc == SDL_SCANCODE_PERIOD ? 1 : -1) * (shift ? 10 : 1));
+                            } else if (k == SDLK_I) {
+                                float wx, wy, mx, my;
+                                SDL_GetMouseState(&wx, &wy);
+                                mouse_to_fb(wx, wy, mx, my);
+                                done = editor->flat_texture_of(editor->pick_face(cam, fb, mx, my));
+                            } else if (sc == SDL_SCANCODE_SEMICOLON || sc == SDL_SCANCODE_APOSTROPHE) {
+                                const int by = sc == SDL_SCANCODE_APOSTROPHE ? 1 : -1;
+                                done = editor->flat_tiles(shift ? 0 : by, shift ? by : 0);
+                            } else {
+                                done = editor->flat_turn();
+                            }
+                            if (done) edit_changed(flat_note().c_str());
+                            else edit_note = flat_note();
+                        }
                     } else if ((k == SDLK_F || k == SDLK_V) && !ev.key.repeat) {
                         float wx, wy, mx, my;
                         SDL_GetMouseState(&wx, &wy);
@@ -2001,7 +2097,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         } else if (k == SDLK_F) {
                             editor->select_face(f, shift);
                             char buf[80];
-                            const scr::Model& m = track->objects[size_t(track->placements[size_t(f.placement)].object)];
+                            const scr::Model& m = scr::base_model(*track, size_t(f.placement));
                             std::snprintf(buf, sizeof buf, "FACE %d OF %s (PIECE %d)  %zu PICKED", f.face,
                                           size_t(f.part) < m.parts.size() ? m.parts[size_t(f.part)].name.c_str() : "?", f.placement,
                                           editor->selected_faces().size());
@@ -2389,6 +2485,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         }
                         if (opt.hold.find("editmeet") != std::string::npos && editor->meet()) edit_changed("MET HALF WAY");
                     }
+                    if (editor && opt.hold.find("editlock") != std::string::npos) {
+                        // (and the road locked: what of it was picked let go)
+                        edit_road_lock = true;
+                        editor->set_road_locked(true);
+                    }
+                }
+                if (step && !freecam && player && frame == 150 && opt.hold.find("photocam") != std::string::npos) {
+                    // --hold photocam --camera X,Y,Z,YAW,PITCH: photo mode at frame 150 with the camera there (headless checks)
+                    set_freecam(true);
+                    if (!opt.camera.empty()) std::sscanf(opt.camera.c_str(), "%f,%f,%f,%f,%f", &fc_x, &fc_y, &fc_z, &fc_yaw, &fc_pitch);
+                    if (fc_pitch > 1024) fc_pitch -= 2048;
                 }
                 if (step && frame == 150 && opt.hold.find("wire") != std::string::npos) {
                     // --hold wire: photo mode with the faces drawn as lines (headless checks)
@@ -2631,6 +2738,19 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // (the picture's time: headless by the frame, so that it stays the same run to run)
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
+                    hw_sink->set_brake_glow(opt.brake_glow);
+                    hw_sink->set_self_shadow(opt.self_shadow);
+                    hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
+                    hw_sink->set_lighting(opt.lighting, opt.lamps_only);
+                    static const std::string bake_dir = [&] {
+                        // (headless runs: made each time, not kept)
+                        if (opt.headless || opt.hidden) return std::string();
+                        char* pref = SDL_GetPrefPath("", "ScreamerHD");
+                        const std::string dir = pref ? std::string(pref) + "LIGHTMAPS/" : std::string();
+                        SDL_free(pref);
+                        return dir;
+                    }();
+                    hw_sink->set_bake(bake_dir, opt.headless || opt.hidden);
                     hw_sink->set_motion_blur(opt.motion_blur, interactive && !opt.tween_test ? double(SDL_GetTicksNS()) / 1e9 : double(frame) * 0.02);
                 }
                 fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
@@ -2879,6 +2999,68 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     scr::Pose pose = c.pose;
                     if (!c.parts.empty()) pose.parts = &c.parts;
                     renderer3d.draw_model(c.model, pose);
+                }
+                if (hw_sink) {
+                    // (ours) the trackside screens: the race as a camera beside the track sees it, live, in
+                    // place of their animation (drawn first, from what the view draws, into a picture of its own)
+                    struct LiveScreen {
+                        const char* track;
+                        uint64_t texture;  // texture_hash of the screen's material
+                        float x, y, z, yaw, pitch, zoom;
+                    };
+                    static constexpr LiveScreen kScreens[] = {
+                        {"MAP1", 0xe0d87cd4d81bull, 3834.0f, 405.0f, -27462.0f, 1948.0f, 1992.0f, 1.6f},  // Megaco's, at the start
+                    };
+                    static const scr::MaterialLibrary* screen_of = nullptr;
+                    static std::string screen_track;
+                    static int screen_mat = -1;
+                    static const LiveScreen* screen = nullptr;
+                    const scr::MaterialLibrary* lib_now = track->materials ? &*track->materials : nullptr;
+                    if (screen_of != lib_now || screen_track != opt.track) {
+                        screen_of = lib_now;
+                        screen_track = opt.track;
+                        screen_mat = -1;
+                        screen = nullptr;
+                        for (const LiveScreen& ls : kScreens) {
+                            if (opt.track != ls.track || !track->materials) continue;
+                            const auto& mats = track->materials->materials();
+                            for (size_t mi = 0; mi < mats.size() && screen_mat < 0; ++mi)
+                                if (scr::texture_hash(*track->materials, mats[mi], track->palette) == ls.texture) screen_mat = int(mi), screen = &ls;
+                        }
+                    }
+                    if (screen && opt.live_screen && !skip_draw) {
+                        static scr::Renderer screen_renderer;
+                        static scr::Framebuffer screen_fb(512, 304);
+                        static const bool threads_set = (screen_renderer.set_threads(std::max(2, int(std::thread::hardware_concurrency()) / 2)), true);
+                        (void)threads_set;
+                        screen_fb.wide = true;
+                        scr::Camera sc = view_cam;
+                        sc.x = screen->x;
+                        sc.y = screen->y;
+                        sc.z = screen->z;
+                        sc.yaw = screen->yaw;
+                        sc.pitch = screen->pitch;
+                        sc.roll = 0;
+                        sc.focal = 128.0f * screen->zoom;
+                        sc.center_y = 100.0f;
+                        screen_renderer.copy_settings(renderer3d);
+                        screen_renderer.set_sink(hw_sink);
+                        hw_sink->set_live_screen(screen_mat, true);
+                        screen_renderer.begin(*track, sc, screen_fb, 0, true);
+                        renderer3d.copy_draws(screen_renderer);
+                        screen_renderer.finish();
+                        screen_renderer.set_sink(nullptr);
+                    }
+                    hw_sink->set_live_screen(screen && opt.live_screen ? screen_mat : -1, false);
+                    if (!opt.dump_screen.empty() && frame + 1 >= opt.frames) {
+                        std::vector<uint8_t> px;
+                        int w = 0, h = 0;
+                        if (hw_sink->read_live_screen(px, w, h)) {
+                            scr::SurfacePtr sf(SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32));
+                            for (int y = 0; y < h; ++y) std::memcpy(static_cast<uint8_t*>(sf->pixels) + y * sf->pitch, px.data() + size_t(y) * size_t(w) * 4, size_t(w) * 4);
+                            scr::save_image(sf.get(), opt.dump_screen);
+                        }
+                    }
                 }
                 renderer3d.flush_geometry();
                 mark(scr::prof::Geometry);
@@ -3138,21 +3320,27 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
                 if (freecam && editing && editor) {
                     // the edit mode's marks: what the mouse is over (Ctrl: edges), the picked, the gaps
+                    float mouse_x = -1e9f, mouse_y = -1e9f;
                     if (!opt.headless && window) {
                         float wx, wy, mx, my;
                         SDL_GetMouseState(&wx, &wy);
                         mouse_to_fb(wx, wy, mx, my);
+                        if (!edit_look) mouse_x = mx, mouse_y = my;
                         const float radius = float(fb.height()) / 40.0f;
                         const bool edges = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
                         edit_hover = edit_look || edges ? -1 : editor->pick_corner(cam, fb, &renderer3d, mx, my, radius);
                         edit_hover_edge = edit_look || !edges ? -1 : editor->pick_edge(cam, fb, &renderer3d, mx, my, radius);
+                    }
+                    if (opt.headless && opt.edit_mouse[0] >= 0) {
+                        mouse_x = opt.edit_mouse[0], mouse_y = opt.edit_mouse[1];
+                        edit_hover = editor->pick_corner(cam, fb, &renderer3d, mouse_x, mouse_y, float(fb.height()) / 40.0f);
                     }
                     if (!editor->selection().empty())
                         for (int k = 0; k < 3; ++k)
                             if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
                                 editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
                                                   k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
-                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f);
+                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f, mouse_x, mouse_y);
                     if (edit_ball) {
                         if (!opt.headless && window && !edit_look) {
                             float wx, wy, mx, my;
@@ -3170,9 +3358,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
-                        "M MEET HALF WAY   J JOIN ONTO THE FIRST   DEL PUT BACK",
+                        "M MEET HALF WAY   J JOIN ONTO THE FIRST   CTRL+L LINE UP BETWEEN THE FIRST AND LAST PICKED   DEL PUT BACK",
+                        "CTRL+F FLAT OVER THE PICKED CORNERS   , . ITS TEXTURE (I: THE ONE UNDER THE MOUSE)   ; ' TILES ACROSS (SHIFT: ALONG)   / TURN",
                         edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
                         "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
+                        editor->road_locked() ? "U ROAD LOCKED (ITS FACES, CORNERS AND PIECES CANNOT BE PICKED): UNLOCK" : "U LOCK THE ROAD: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED",
                     };
                     const int ts = std::max(1, fb.height() / 300);
                     int ty = 4 * ts;
@@ -3364,6 +3554,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.reflections = mv.reflections;
                         now.specular = mv.specular;
                         now.shadows = mv.shadows;
+                        now.lighting = mv.lighting;
                         now.pure_depth = mv.pure_depth;
                         const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                         now.widescreen = mv.widescreen;
@@ -3422,7 +3613,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     save_menu();
                 }
                 fb.set_layered(menu_sink != nullptr);
-                if (menu_sink) fb.clear_layer();
+                if (menu_sink) {
+                    fb.clear_layer();
+                    menu_sink->set_lighting(0.0f, false);  // (the menus as drawn: not lit by the sun of the race or demo before them)
+                }
                 fb.scene_flip_x = fb.scene_flip_y = false;
                 renderer3d.set_sink(menu_sink);
                 car_depth_for(menu_sink);

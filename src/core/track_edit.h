@@ -29,6 +29,11 @@
 //   turn <placement> <x> <y> <z>                 all of it was turned (axis times thousandths of a degree,
 //                                                world axes; the corners' moves say where to): its
 //                                                texture turns with it
+//   flat <material> <across> <along> <quarters> <n> <x y z>...
+//                                                a new piece: a flat over n spots (world axes), seen from
+//                                                both sides, the material's texture over it that many times
+//                                                across and along (1 1: stretched to fit), turned so many
+//                                                quarters; numbered on with the copies, in order
 
 #include "core/framebuffer.h"
 #include "core/render3d.h"
@@ -36,6 +41,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -53,12 +59,25 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide, Copy, Tile, Turn };
+    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
+    // Flat: the material (its number in the track's table), the texture's repeats across and
+    // along, its quarter turns, the corners (world axes)
+    int material = 0;
+    std::array<int, 2> tiles{1, 1};
+    int quarters = 0;
+    std::vector<std::array<int, 3>> points;
     bool operator==(const MeshOp&) const = default;
 };
+
+// The flat a Flat operation makes: its placement (at the middle of its corners) and its model,
+// one part, every face twice (a side each way). False when there is nothing to make (fewer than
+// three corners apart, all in a line, or too far apart for an object).
+bool make_flat(const Track& t, const MeshOp& op, Placement& placement, Model& model);
+// The model a placement is (its object, or the flat made for it) before the pure edits' operations.
+const Model& base_model(const Track& t, size_t placement);
 
 struct TrackEdits {
     std::string track;    // e.g. "MAP1H"
@@ -81,6 +100,7 @@ struct EditCorner {
     std::vector<std::pair<uint16_t, uint16_t>> vertices;  // (part, vertex) at the spot
     std::array<float, 3> file{};                          // world position as the file puts it
     bool open = false;  // on an edge that no other face of its part shares (where pieces meet)
+    bool road = false;  // a corner of the road's driven surface or of a painted line (see RoadEdits)
 };
 
 // Moves from the welding and the edits: t.welds becomes `base` (the automatic welds) with every
@@ -91,6 +111,19 @@ void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& ba
 
 // The pure edits built in for a track file ("MAP2H"), or empty.
 std::string builtin_pure_edits(const std::string& track);
+
+// The edits that change how the road looks: its driven surface (the faces TrackMesh marks kRoad)
+// or its painted lines (Face::strip). For a track as load_track made it (no edits applied).
+// ops: one per edits.ops (copies, turns and tiling: of a placement with such faces).
+struct RoadEdits {
+    std::vector<bool> ops;
+    std::set<CornerKey> corners;
+    std::set<CornerKey> edges;  // (of those) also corners of other faces: the road's edges
+};
+RoadEdits find_road_edits(const Track& t, const TrackEdits& edits);
+// The edits without those (and without the edits of the copies taken out; the copies left
+// numbered anew).
+TrackEdits without_road_edits(const Track& t, const TrackEdits& edits, const RoadEdits& road);
 
 // The model drawn for a placement now (its own, or the one the pure edits made).
 const Model& drawn_model(const Track& t, size_t placement);
@@ -108,6 +141,17 @@ public:
     // the marks' colours: palette indices
     struct Colors {
         uint8_t corner = 15, hover = 14, selected = 10, gap = 12, shadow = 0;
+        std::array<uint8_t, 6> fan{11, 13, 6, 9, 12, 2};  // the corners fanned out (each its own)
+    };
+    // A corner's mark on the screen: where the corner is, or (fanned) moved out of a crowd of
+    // marks on one spot, round their middle.
+    struct Mark {
+        int corner = -1;
+        float x = 0, y = 0;    // where it is drawn and picked
+        float cx = 0, cy = 0;  // where the corner is
+        float iz = 0;
+        bool seen = false;     // not behind something drawn
+        int fanned = -1;       // its place in its crowd (-1: not fanned out)
     };
     // base: the automatic welds (Track::welds as load_track left them); edits: what the
     // track's edit file held. Applies them to the track.
@@ -123,7 +167,20 @@ public:
     // The corner (or edge) nearest to screen point mx, my within radius pixels, -1 if none.
     // Corners hidden behind something drawn (by depth's last frame, which drew fb; may be null) are only
     // taken when no visible one is near.
+    // Marks on one spot of the screen (in sight, near the mouse at mx, my or the middle of the
+    // screen) are fanned out round it: see marks().
     int pick_corner(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, float radius) const;
+    std::vector<Mark> marks(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my) const;
+    // The faces (part, face of the drawn model) the corner is a corner of.
+    std::vector<std::pair<int, int>> faces_of(int corner) const;
+
+    // Road lock: the road's driven surface and painted lines (as find_road_edits counts them),
+    // their corners and the road pieces cannot be picked; what of them is picked is let go.
+    bool road_locked() const { return road_locked_; }
+    void set_road_locked(bool on);
+    bool road_piece(int placement) const { return size_t(placement) < road_piece_.size() && road_piece_[size_t(placement)]; }
+    bool road_face(const FaceRef& drawn) const;
+    bool face_is_road(const FaceRef& f) const;  // a face as the edits number it (any drawn face cut from it)
     int pick_edge(const Camera& cam, const Framebuffer& fb, const Renderer* depth, float mx, float my, float radius) const;
 
     // The selection: items of one corner or two (an edge), in the order they were picked.
@@ -146,6 +203,17 @@ public:
     // Every picked face cut up (its parts are picked then); a corner added to the face at mx, my
     // (picked then); the picked faces not drawn. Pure edits only: false otherwise.
     bool split_faces();
+    // (pure edits) A flat over the picked corners (three or more spots), with the texture of a face
+    // of the first: picked then. why: what was wrong.
+    bool make_flat(std::string* why);
+    // The flats picked (their operations: the copies' the ones they copy), and what to do to them:
+    // the next texture (step: so many on, textures only), the texture of a face, so many more
+    // repeats across and along (at least one), a quarter turn more.
+    std::vector<const MeshOp*> picked_flats() const;
+    bool flat_texture(int step);
+    bool flat_texture_of(const FaceRef& f);
+    bool flat_tiles(int across, int along);
+    bool flat_turn();
     bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
     bool hide_faces();
     // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.
@@ -171,6 +239,9 @@ public:
     bool meet_in(const std::array<float, 3>& middle, float radius);
     void draw_ball(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& middle, float radius, const Colors& colors) const;
     bool nudge(float dx, float dy, float dz);  // every selected corner, world axes
+    // The picked corners between the first and the last picked onto the straight line through
+    // those two (each to its nearest point of it). False with fewer than three, or nothing moved.
+    bool line_up();
     // What is picked turned about its middle: axis (world, any length but nought) and degrees.
     bool rotate(const std::array<float, 3>& axis, float degrees);
     // And made larger or smaller about its middle: along an axis (unit length), or (null) every way.
@@ -193,8 +264,10 @@ public:
 
     // Marks drawn over the picture: corners near the camera, the hovered and selected ones,
     // selected edges and the open gaps.
+    // The corners' marks fanned out as marks() says (mx, my: the mouse), and the faces of the
+    // hovered corner (and of picked single corners) shaded.
     void draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
-                      const Colors& colors, float range = 3000.0f) const;
+                      const Colors& colors, float range = 3000.0f, float mx = -1e9f, float my = -1e9f) const;
 
     bool dirty() const { return dirty_; }  // changed since mark_saved()
     void mark_saved() { dirty_ = false; }
@@ -217,6 +290,8 @@ private:
     void move_born(const FaceRef& f, const Born& born);
     FaceRef source_face(const FaceRef& drawn) const;
     bool mesh_op(const MeshOp& op, std::vector<FaceRef>* made);
+    std::vector<int> flat_ops() const;  // per placement: its Flat operation (-1: none)
+    bool change_flats(const std::function<bool(MeshOp&)>& change);
     void find_gaps();
 
     Track& track_;
@@ -230,7 +305,9 @@ private:
     std::vector<std::vector<int>> selection_;
     std::vector<State> undo_, redo_;
     std::vector<FaceRef> faces_;  // picked
-    bool pure_ = false, dragging_ = false;
+    bool pure_ = false, dragging_ = false, road_locked_ = false;
+    std::vector<char> road_piece_;  // per placement: it has road faces
+    std::vector<int> slot_;         // per placement: its MMP slot (a copy's: the one it copies)
     State drag_from_;
     std::vector<std::pair<int, std::array<float, 3>>> drag_pos_;
     std::vector<std::pair<int, int>> gaps_;
