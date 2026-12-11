@@ -105,6 +105,7 @@ def main():
     ap.add_argument("--method", choices=["rank", "divide"], default="divide")
     ap.add_argument("--threshold", type=float, default=12, help="how much the highlighter must have raised a pixel")
     ap.add_argument("--reach", type=int, default=3, help="how far a band takes in the pixels the highlighter missed")
+    ap.add_argument("--palette", action="store_true", help="bands take the red area's own colours (the one at the same shade) instead of their own colours brightened")
     ap.add_argument("--compare", help="also write original | result, enlarged")
     args = ap.parse_args()
 
@@ -128,13 +129,19 @@ def main():
         # no reference painted: the whole texture
         ref_sel = opaque
         print("no red reference in the mask: matching to the whole texture's brightness")
-    ref = np.sort(lum[ref_sel])
+    ref_order = np.argsort(lum[ref_sel], kind="stable")
+    ref = lum[ref_sel][ref_order]
+    ref_cols = rgb[ref_sel][ref_order]
+    picked = {}
 
     for i, n in enumerate(names):
         sel = (lab == i) & opaque
         if i == 0 or not sel.any():
             continue
-        target[sel] = at_quantile(ref, quantiles(lum[sel]))
+        q = quantiles(lum[sel])
+        target[sel] = at_quantile(ref, q)
+        if args.palette:
+            picked[i] = (sel, ref_cols[np.rint(q * (len(ref) - 1)).astype(int)])
         print(f"{n}: {sel.sum()} pixels, mean brightness {lum[sel].mean():.0f} -> {target[sel].mean():.0f}")
 
     rest = (lab < 0) & opaque
@@ -166,6 +173,8 @@ def main():
     # a black pixel that should be lighter: grey at that brightness
     black = (lum <= 0) & (target > 0)
     out[black] = target[black, None]
+    for sel, cols in picked.values():
+        out[sel] = cols
     out = np.clip(np.rint(out), 0, 255)
     res = tex.copy()
     res[opaque, :3] = out[opaque].astype(np.uint8)
