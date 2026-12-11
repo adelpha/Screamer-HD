@@ -1,6 +1,7 @@
 #include "core/track_mesh.h"
 
 #include "core/render3d.h"
+#include "core/texture_pack.h"
 #include "core/track_edit.h"
 
 #include <algorithm>
@@ -203,7 +204,9 @@ void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::ve
                 const bool glass = mat && (mat->type >> 1) == 5;
                 const bool lining = m.car && !part.wheel && mat && linings && (*linings)[size_t(mat - lib->materials().data())] != 0;
                 const float nl = std::sqrt(float(f.normal[0]) * f.normal[0] + float(f.normal[1]) * f.normal[1] + float(f.normal[2]) * f.normal[2]);
-                const bool under = m.car && (part.wheel || lining || float(f.normal[1]) > 0.5f * nl);  // (Renderer::draw_model_into)
+                // (a face with holes is no underside: see-through bars and grilles over the bodywork,
+                // the Bullet's chrome bars under its thruster, are in front of it)
+                const bool under = m.car && (part.wheel || lining || (float(f.normal[1]) > 0.5f * nl && !(mat && texture_has_holes(*mat))));  // (Renderer::draw_model_into)
                 if (under != (pass == 0)) continue;
                 const bool has_texture = lib && mat && mat->width > 0 && mat->height > 0;
                 const detail::FillMode mode = mode_of(mat, has_texture);

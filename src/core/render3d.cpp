@@ -1,6 +1,7 @@
 #include "core/render3d.h"
 
 #include "core/profiler.h"
+#include "core/texture_pack.h"
 #include "core/track_mesh.h"
 
 #include "core/mipmaps.h"
@@ -927,7 +928,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             // (its underside too: that is only in front of a wheel where it is nearer)
             if (g.car_by_depth) {
                 const float len = std::sqrt(float(f.normal[0]) * f.normal[0] + float(f.normal[1]) * f.normal[1] + float(f.normal[2]) * f.normal[2]);
-                g.part = part.wheel || lining != 0.0f || float(f.normal[1]) > 0.5f * len ? 1 : 0;
+                g.part = part.wheel || lining != 0.0f || (float(f.normal[1]) > 0.5f * len && !(mat && texture_has_holes(*mat))) ? 1 : 0;
             }
             const Mode mode = material_mode(mat);
             if (split && n == size_t(f.count)) {
