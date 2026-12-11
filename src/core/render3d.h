@@ -137,6 +137,9 @@ struct Pose {
 constexpr float kFlatGroundBias = 4096.0f;
 // Car wheels (Part::wheel) are tested as if this much nearer.
 constexpr float kWheelBias = 64.0f;
+// (ours) a car's bodywork by depth: each part this much nearer for each other part whose centre is
+// further from the eye (the original's order of the parts, where their faces meet)
+constexpr float kCarPartOrderBias = 32.0f;
 // The road's painted lines, where they are widened to a pixel, likewise: over the road beside them.
 constexpr float kStripBias = 32.0f;
 constexpr float kStripWiden = 3.0f;  // and to at most this many times their real width

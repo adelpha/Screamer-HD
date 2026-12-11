@@ -661,13 +661,34 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
             ob.in_view = drawn && sphere_visible(cx, cy, cz, model.radius);
         }
         const std::array<float, 3> ground = model.car ? ground_under(pose, rot) : std::array<float, 3>{};
+        // (ours) a car's bodywork: each part a little nearer for each other part further from the eye,
+        // as the original draws them far to near (by their centres) and so the nearer over the
+        // further where they meet: the Bullet's body keeps an old rear panel inside its rear
+        // section, its top edge a few units out through the deck
+        std::vector<float> body_dist(model.parts.size(), -1.0f);
+        if (model.car)
+            for (size_t pi = 0; pi < model.parts.size(); ++pi) {
+                const Part& part = model.parts[pi];
+                if (part.wheel || !mesh->parts[pi].count) continue;
+                Mat3 m{};
+                float ox, oy, oz, cx, cy, cz;
+                part_frame(model, pose, rot, pi, m, ox, oy, oz);
+                apply(m, float(part.bound_x), float(part.bound_y), float(part.bound_z), cx, cy, cz);
+                cx += ox;
+                cy += oy;
+                cz += oz;
+                body_dist[pi] = std::sqrt(cx * cx + cy * cy + cz * cz);
+            }
         for (size_t pi = 0; pi < model.parts.size(); ++pi) {
             Mat3 m{};
             float ox = 0, oy = 0, oz = 0;
             if (mesh->parts[pi].count) part_frame(model, pose, rot, pi, m, ox, oy, oz);
             const Part& part = model.parts[pi];
             const float wheel = !model.car ? kWheelBias : car_wheel_bias_;
-            const float bias = pose.depth_bias + (part.wheel ? wheel + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+            float bias = pose.depth_bias + (part.wheel ? wheel + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+            if (body_dist[pi] >= 0.0f)
+                for (const float d : body_dist)
+                    if (d > body_dist[pi]) bias += kCarPartOrderBias;
             object_parts_.insert(object_parts_.end(),
                                  {m.m[0][0], m.m[1][0], m.m[2][0], ox, m.m[0][1], m.m[1][1], m.m[2][1], oy, m.m[0][2], m.m[1][2], m.m[2][2], oz, bias, float(pose.animation),
                                   float(pose.reflection), pose.paint ? 1.0f : 0.0f, ground[0], ground[1], ground[2], float(job.env[0]), float(job.env[1]),
