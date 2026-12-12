@@ -2926,7 +2926,12 @@ struct GlScene::Impl {
                 const float radius = std::max(2.0f, fy * 50.0f / d);
                 if (x < -radius * 5 || y < -radius * 5 || x > float(f.width) + radius * 5 || y > float(f.height) + radius * 5) continue;
                 const float amount = brake_glow * face * std::clamp(std::sqrt(l.w / 40.0f), 0.4f, 1.0f);
-                pos.insert(pos.end(), {x, y, 1.0f / std::max(1.0f, d - 40.0f), radius});
+                // (as near as the lamp's part is drawn: the cars' parts are given depth biases (the
+                // wheels', each part's nearer than those further from the eye), as the shader does:
+                // without it the bodywork drawn nearer than it is hid the glow)
+                const float iz = 1.0f / std::max(1.0f, d - 40.0f), bias = t[12];
+                const float tz = bias != 0.0f ? iz / std::max(1e-3f, 1.0f - bias * iz) : iz;
+                pos.insert(pos.end(), {x, y, tz, radius});
                 col.insert(col.end(), {1.0f * amount, 0.06f * amount, 0.02f * amount, 0.0f});
             }
         }
