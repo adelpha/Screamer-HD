@@ -52,7 +52,10 @@ constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  //
 constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
 constexpr int kScreenUnit = 32;  // (ours) the live screen's picture
-constexpr int kBakeUnit = 30;  // (ours) the baked light: the lightmap, the triangles' patches (two)
+constexpr int kBakeUnit = 30;
+// (ours) a texture with holes over less than this share of it is a solid surface (a wall's
+// battlements), lit on its side towards the sun only; more (a tree's, a fence's) a card, lit from either
+constexpr float kSolidHoles = 0.2f;  // (ours) the baked light: the lightmap, the triangles' patches (two)
 
 // One vertex of a triangle as the CPU filler would get it: screen position, 1/z and texel/z
 // (interpolated linearly across the screen, as the filler does), the weights of the triangle's
@@ -243,6 +246,7 @@ void main() {
         if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
         if ((bits & 32) != 0) flags |= 4;         // texels
         vec4 m2 = texelFetch(u_mats, mi * 3 + 2);  // (its gloss map: glass)
+        if (m2.w < 0.0) flags |= 16384;            // (a solid surface with a few holes: not a card)
         bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
         if ((flags & 4) != 0 && mode < 2 && (glossed || m2.w > 0.0)) {
             flags |= 128;
@@ -463,6 +467,7 @@ void main() {
         layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
         if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
         if ((bits & 32) != 0) flags |= 4;
+        if (m2.w < 0.0) flags |= 16384;  // (a solid surface with a few holes: not a card)
         bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
         if (rc != 0 && (flags & 4) != 0 && mode != 2 && (glossed || m2.w > 0.0)) {
             flags |= 128;
@@ -1268,7 +1273,8 @@ void main() {
         // (see-through cards, lit from either side: their shadows looked up off the side towards
         // the sun, else a card turned away from it shadows itself in bands)
         // (a car's faces with see-through texels, the wheel arches' and the like, are its body, not cards)
-        bool cards = mode == 1 && ((flags >> 5) & 3) == 0;
+        // (a wall with a few holes, its battlements', is no card: its side away from the sun is in shade)
+        bool cards = mode == 1 && ((flags >> 5) & 3) == 0 && (flags & 16384) == 0;
         float sun = sun_shadow(lp, cards && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);
         vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, cards, baked_at(lp, ln), ((flags >> 5) & 3) != 0);
         g_light = mix(g_light, lit, u_lighting);
@@ -2657,8 +2663,18 @@ struct GlScene::Impl {
             int gloss = 0;
             if (i < mades.size())
                 for (size_t k = 0; k < mades[i].gloss.size() && k < 24; ++k) gloss |= mades[i].gloss[k] ? 1 << k : 0;
+            // (ours) a texture with a few holes (a wall's battlements, a window): a solid surface, lit
+            // on the side towards the sun only, not a card (a tree's) lit from either side (-1)
+            const bool matte = i < mades.size() && mades[i].matte;
+            float solid = 0.0f;
+            if (!matte && texture_has_holes(mat) && mat.width > 0 && mat.height > 0) {
+                size_t holes = 0;
+                for (int v = 0; v < mat.height; ++v)
+                    for (int u = 0; u < mat.width; ++u) holes += lib->texel(mat, u, v, 0) == 0;
+                if (float(holes) < kSolidHoles * float(mat.width) * float(mat.height)) solid = -1.0f;
+            }
             m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), float(e.emit_layer + 1), e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
-                               float(e.gloss_layer), float(gloss), i < mades.size() && mades[i].matte ? 1.0f : 0.0f});
+                               float(e.gloss_layer), float(gloss), matte ? 1.0f : solid});
         }
         fill_buffer_texture(2, m.data(), m.size() * sizeof(float));
     }
