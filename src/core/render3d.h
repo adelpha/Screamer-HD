@@ -244,7 +244,7 @@ public:
     // -1 the picture again.
     virtual void set_cube_face(int) {}
     // (ours) The sun for the cars' highlights: towards it (world, y up), and how strong (0: none).
-    virtual void set_sun(float, float, float, float) {}
+    virtual void set_sun(float, float, float, float, const float[3]) {}  // (towards it, how strong, its colour 0-255)
     // (ours, an experiment) Reflections in the scenery's glass (the textures' gloss maps), from probes:
     // cubes of the track, drawn once. glass_points: the middles of the triangles with glass and their
     // ways out, and a number that changes when those do (0: none, or not possible here). Then

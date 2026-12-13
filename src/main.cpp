@@ -53,6 +53,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <array>
@@ -1351,9 +1352,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     std::shared_ptr<const scr::TexturePack> texture_pack;
     // (ours) the sun of each track for the cars' highlights: towards it (world, y up) and how
     // strong. No sky shows its sun, so these were set by eye against the painted shadows; photo
-    // mode's N puts it where the camera looks, kept in SUNS.TXT beside CHOICE.DAT.
+    // mode's N puts it where the camera looks, kept in SUNS.TXT beside CHOICE.DAT. A line of it:
+    // the track, towards the sun (x y z), how strong, then its colour (red green blue, 0-255) if wanted.
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
+        float rgb[3] = {255.0f, 245.0f, 224.0f};  // (the usual warm white)
     };
     std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
                                     {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
@@ -1364,13 +1367,22 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
-        std::string name;
-        for (Sun s; in >> name >> s.x >> s.y >> s.z >> s.strength;) suns[name] = s;
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream words(line);
+            std::string name;
+            Sun s;
+            if (!(words >> name >> s.x >> s.y >> s.z >> s.strength)) continue;
+            float rgb[3];
+            if (words >> rgb[0] >> rgb[1] >> rgb[2])
+                for (int i = 0; i < 3; ++i) s.rgb[i] = std::clamp(rgb[i], 0.0f, 1000.0f);
+            suns[name] = s;
+        }
     }
     const auto save_suns = [&]() {
         if (suns_path.empty()) return;
         std::ofstream out(suns_path);
-        for (const auto& [name, s] : suns) out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << '\n';
+        for (const auto& [name, s] : suns)
+            out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << ' ' << s.rgb[0] << ' ' << s.rgb[1] << ' ' << s.rgb[2] << '\n';
     };
     const auto update_textures = [&]() {
         if (opt.textures && !texture_pack) {
@@ -2734,7 +2746,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
                 if (hw_sink) {
                     const Sun& s = suns[opt.track];
-                    hw_sink->set_sun(s.x, s.y, s.z, s.strength);
+                    hw_sink->set_sun(s.x, s.y, s.z, s.strength, s.rgb);
                     // (the picture's time: headless by the frame, so that it stays the same run to run)
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);

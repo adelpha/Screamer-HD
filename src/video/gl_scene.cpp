@@ -669,14 +669,15 @@ uniform mat3 u_sky_face[6];  // each face's camera -> world
 uniform vec4 u_sky_proj;     // cx, cy, fx, fy
 uniform mat3 u_sky_cam;      // (the picture) its camera -> world
 uniform vec4 u_sun_disc;     // (ours) towards the sun, how bright its disc (0: none)
+uniform vec3 u_sun_shift;    // (ours) the sun's colour against the usual one, less 1 (0: the usual)
 // the sun in the sky: a small bright disc, a glow round it and a wide faint halo
 vec3 sun_disc(vec3 d) {
     if (u_sun_disc.w <= 0.0) return vec3(0.0);
     float c = dot(normalize(d), u_sun_disc.xyz);
     if (c < 0.0) return vec3(0.0);
     float disc = smoothstep(0.99986, 0.99992, c);  // (about 0.9 degrees across)
-    vec3 glow = vec3(1.0, 0.9, 0.7) * (pow(c, 2000.0) * 0.6 + pow(c, 200.0) * 0.25 + pow(c, 24.0) * 0.12);
-    return (vec3(1.0, 0.98, 0.92) * disc * 1.5 + glow) * u_sun_disc.w;
+    vec3 glow = vec3(1.0, 0.9, 0.7) * (1.0 + u_sun_shift) * (pow(c, 2000.0) * 0.6 + pow(c, 200.0) * 0.25 + pow(c, 24.0) * 0.12);
+    return (vec3(1.0, 0.98, 0.92) * (1.0 + u_sun_shift) * disc * 1.5 + glow) * u_sun_disc.w;
 }
 vec3 sky_of(vec3 d) {
     vec2 size = vec2(textureSize(u_pano_rgb, 0));
@@ -1076,7 +1077,7 @@ vec3 road_sheen(vec3 col, float iz, bool line) {
     vec3 r = reflect(-v, n);
     float glow = pow(smoothstep(0.6, 1.0, dot(r, u_sun)), 2.0);  // (nothing beyond about 50 degrees)
     float grazing = 0.35 + 0.65 * pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    return col + vec3(1.0, 0.96, 0.88) * glow * grazing * (line ? 0.5 : 0.45) * u_sheen * smoothstep(0.5, 1.0, g_lit);
+    return col + vec3(1.0, 0.96, 0.88) * (1.0 + u_sun_shift) * glow * grazing * (line ? 0.5 : 0.45) * u_sheen * smoothstep(0.5, 1.0, g_lit);
 }
 
 // The sun seen in a mirror-like surface along r (world): its disc, small and far brighter than
@@ -1087,7 +1088,7 @@ vec3 sun_glint(vec3 r, float rough) {
     float disc = smoothstep(0.9997, 0.99992, c);                       // (about 1.4 degrees)
     float glow = pow(c, 2000.0) * 1.5 + pow(c, 300.0) * 0.5;
     float sheen = pow(c, 64.0);
-    return vec3(1.0, 0.97, 0.9) * (mix(disc * 6.0 + glow, disc * 2.0 + glow, rough) + sheen * mix(0.15, 1.0, rough));
+    return vec3(1.0, 0.97, 0.9) * (1.0 + u_sun_shift) * (mix(disc * 6.0 + glow, disc * 2.0 + glow, rough) + sheen * mix(0.15, 1.0, rough));
 }
 
 // A car's surface (class rc: 1 paint, 2 glass, 3 wheels) with the world reflected in it (the
@@ -1450,6 +1451,7 @@ flat in int v_face;
 uniform vec2 u_sun;     // its middle, in pixels
 uniform vec2 u_size;
 uniform float u_amount; // how much of it shows, times the strength
+uniform vec3 u_sun_shift;  // the sun's colour against the usual one, less 1 (0: the usual)
 out vec4 o_color;
 vec3 ghost(vec2 p, vec2 at, float r, vec3 tint) {
     float d = length(p - at) / r;
@@ -1462,10 +1464,10 @@ void main() {
     vec2 q = (p - u_sun) / s;
     float r = length(q);
     // the bloom: a bright middle, a glow and a wide veil
-    vec3 c = vec3(1.0, 0.93, 0.8) * (exp(-r * 60.0) * 0.9 + exp(-r * 14.0) * 0.35 + exp(-r * 3.5) * 0.12);
+    vec3 c = vec3(1.0, 0.93, 0.8) * (1.0 + u_sun_shift) * (exp(-r * 60.0) * 0.9 + exp(-r * 14.0) * 0.35 + exp(-r * 3.5) * 0.12);
     // rays round it and a streak across
     float a = atan(q.y, q.x);
-    c += vec3(1.0, 0.95, 0.85) * pow(abs(cos(a * 6.0)), 40.0) * exp(-r * 12.0) * 0.25;
+    c += vec3(1.0, 0.95, 0.85) * (1.0 + u_sun_shift) * pow(abs(cos(a * 6.0)), 40.0) * exp(-r * 12.0) * 0.25;
     c += vec3(0.85, 0.9, 1.0) * exp(-abs(q.y) * 400.0) * exp(-abs(q.x) * 2.5) * 0.35;
     // the ghosts, fainter the further the sun is from the middle
     float far = clamp(length(axis) / (0.6 * length(u_size)), 0.0, 1.0);
@@ -1562,7 +1564,7 @@ struct GlScene::Impl {
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
-        GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1;
+        GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
         GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
@@ -1571,6 +1573,7 @@ struct GlScene::Impl {
             u_lighting = gl::GetUniformLocation(p, "u_lighting");
             u_lamps_only = gl::GetUniformLocation(p, "u_lamps_only");
             u_light_sun = gl::GetUniformLocation(p, "u_light_sun");
+            u_sun_shift = gl::GetUniformLocation(p, "u_sun_shift");
             u_light_sky = gl::GetUniformLocation(p, "u_light_sky");
             u_light_ground = gl::GetUniformLocation(p, "u_light_ground");
             u_cam_world = gl::GetUniformLocation(p, "u_cam_world");
@@ -2103,13 +2106,14 @@ struct GlScene::Impl {
         if (l.u_lighting < 0) return;
         gl::Uniform1f(l.u_lighting, lighting);
         gl::Uniform1f(l.u_lamps_only, lighting > 0 && lamps_only ? 1.0f : 0.0f);
+        gl::Uniform3f(l.u_sun_shift, sun_rgb[0] - 1.0f, sun_rgb[1] - 1.0f, sun_rgb[2] - 1.0f);
         if (lighting <= 0) return;
         const float strength = std::clamp(sun_strength, 0.0f, 1.0f);
         // (a weak sun: more of the light from all round)
         const float amb = 0.62f + 0.12f * (1.0f - strength);
         const float direct = (1.08f - amb) / std::max(sun[1], 0.35f) * strength;
         gl::Uniform3f(l.u_sun, sun[0], sun[1], sun[2]);
-        gl::Uniform3f(l.u_light_sun, 1.0f * direct, 0.96f * direct, 0.88f * direct);
+        gl::Uniform3f(l.u_light_sun, 1.0f * direct * sun_rgb[0], 0.96f * direct * sun_rgb[1], 0.88f * direct * sun_rgb[2]);
         gl::Uniform3f(l.u_light_sky, 0.92f * amb, 0.98f * amb, 1.1f * amb);
         gl::Uniform3f(l.u_light_ground, 0.82f * amb, 0.78f * amb, 0.72f * amb);
         // the lamps (their grid)
@@ -2478,9 +2482,10 @@ struct GlScene::Impl {
     std::vector<GLsizei> mesh_count;
     float sun[3] = {0.45f, 0.75f, 0.48f};  // towards the sun (world; set_sun)
     float sun_strength = 1.0f;
+    float sun_rgb[3] = {1.0f, 1.0f, 1.0f};  // its colour against the usual warm white (set_sun)
     // the sky's uniforms in each program (sky pass, scene)
     struct SkyLoc {
-        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1;
+        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1, sun_shift = -1;
         void find(GLuint p) {
             has_pano = gl::GetUniformLocation(p, "u_has_pano");
             sky = gl::GetUniformLocation(p, "u_sky");
@@ -2495,6 +2500,7 @@ struct GlScene::Impl {
             proj = gl::GetUniformLocation(p, "u_sky_proj");
             cam = gl::GetUniformLocation(p, "u_sky_cam");
             sun = gl::GetUniformLocation(p, "u_sun_disc");
+            sun_shift = gl::GetUniformLocation(p, "u_sun_shift");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
@@ -2962,7 +2968,7 @@ struct GlScene::Impl {
         glDepthMask(GL_TRUE);
     }
     GLuint flare_prog = 0, sun_test_prog = 0, flare_query = 0;
-    GLint flare_loc[3]{}, sun_test_rect = -1;
+    GLint flare_loc[4]{}, sun_test_rect = -1;
     bool flare_pending = false, flare_tried = false;
     double flare_area = 0;  // (the query's square: pixels times samples)
     float flare_shows = 0;
@@ -2996,8 +3002,8 @@ struct GlScene::Impl {
             flare_prog = gl::make_program("flare", vertex_source(kSkyVs, false).c_str(), kFlareFs);
             if (sun_test_prog) sun_test_rect = gl::GetUniformLocation(sun_test_prog, "u_rect");
             if (flare_prog) {
-                const char* names[] = {"u_sun", "u_size", "u_amount"};
-                for (int i = 0; i < 3; ++i) flare_loc[i] = gl::GetUniformLocation(flare_prog, names[i]);
+                const char* names[] = {"u_sun", "u_size", "u_amount", "u_sun_shift"};
+                for (int i = 0; i < 4; ++i) flare_loc[i] = gl::GetUniformLocation(flare_prog, names[i]);
             }
             if (sun_test_prog && flare_prog) gl::GenQueries(1, &flare_query);
         }
@@ -3037,6 +3043,7 @@ struct GlScene::Impl {
         gl::Uniform2f(flare_loc[0], x, y);
         gl::Uniform2f(flare_loc[1], float(f.width), float(f.height));
         gl::Uniform1f(flare_loc[2], amount);
+        gl::Uniform3f(flare_loc[3], sun_rgb[0] - 1.0f, sun_rgb[1] - 1.0f, sun_rgb[2] - 1.0f);
         glDisable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE);
@@ -4043,6 +4050,7 @@ struct GlScene::Impl {
             // (the sun: a fainter disc in the reflections; none in a menu's scene)
             const float strength = f.backdrop ? 0.0f : sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
             gl::Uniform4f(s_.sun, sun[0], sun[1], sun[2], strength);
+            gl::Uniform3f(s_.sun_shift, sun_rgb[0] - 1.0f, sun_rgb[1] - 1.0f, sun_rgb[2] - 1.0f);
             if (count == 1) {
                 const Mat3 v = view_matrix(cams[0]);
                 gl::UniformMatrix3fv(s_.cam, 1, GL_FALSE, &v.m[0][0]);
@@ -4547,12 +4555,15 @@ void GlScene::set_cube_face(int face) {
 
 GLuint GlScene::cube_texture() const { return d_->cube_tex; }
 
-void GlScene::set_sun(float x, float y, float z, float strength) {
+void GlScene::set_sun(float x, float y, float z, float strength, const float rgb[3]) {
     const float len = std::max(1e-6f, std::sqrt(x * x + y * y + z * z));
     d_->sun[0] = x / len;
     d_->sun[1] = y / len;
     d_->sun[2] = z / len;
     d_->sun_strength = strength;
+    // (SUNS.TXT's colour, 0-255, where the usual sun is 255 245 224: against that)
+    const float usual[3] = {255.0f, 245.0f, 224.0f};
+    for (int i = 0; i < 3; ++i) d_->sun_rgb[i] = std::max(0.0f, rgb[i] / usual[i]);
 }
 
 bool GlScene::read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& h) {
@@ -4898,6 +4909,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
             }
             gl::Uniform1i(l.u_refl, refl ? 1 : 0);
             gl::Uniform1f(l.u_spec, refl && d.quality.specular ? 1.6f * d.sun_strength : 0.0f);
+            gl::Uniform3f(l.u_sun_shift, d.sun_rgb[0] - 1.0f, d.sun_rgb[1] - 1.0f, d.sun_rgb[2] - 1.0f);
             if (refl) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
