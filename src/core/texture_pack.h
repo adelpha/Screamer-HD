@@ -103,10 +103,13 @@ class TexturePack {
 public:
     // Every replacement under dir (recursively). Empty if the folder is missing.
     static TexturePack scan(const std::string& dir);
-    bool empty() const { return files_.empty() && studio_.empty(); }
+    bool empty() const { return files_.empty() && studio_.empty() && moon_.empty(); }
     // studio.png in the folder: what the cars reflect on the car select, all round in one picture
     // (twice as wide as high, straight up along its top edge). Empty: none.
     const std::string& studio() const { return studio_; }
+    // moon.png in the folder: the moon, drawn in the night track's sky in place of the sun (a picture
+    // of it, square, clear round the disc). Empty: none.
+    const std::string& moon() const { return moon_; }
     size_t size() const { return files_.size(); }
     const std::string& dir() const { return dir_; }
     // A replacement for the texture's frame (a file for that frame, else one for them all).
@@ -160,6 +163,7 @@ private:
     std::map<uint64_t, std::map<int, std::string>> glow_;
     TintTable tints_;
     std::string studio_;
+    std::string moon_;
 };
 
 // The image resampled to w x h: whole multiples of its size larger by repeating texels, smaller

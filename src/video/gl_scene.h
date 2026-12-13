@@ -43,6 +43,7 @@ public:
     void set_motion_blur(float strength, double time) override;
     void set_road_sheen(float strength) override;
     void set_sun_disc(float strength) override;
+    void set_moon(bool on) override;
     void set_brake_glow(float strength) override;
     void set_self_shadow(float offset) override;
     void set_fresnel(float head_on, float glancing) override;

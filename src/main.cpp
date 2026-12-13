@@ -2750,6 +2750,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // (the picture's time: headless by the frame, so that it stays the same run to run)
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
+                    hw_sink->set_moon(opt.track == "MAP4");  // (the night track)
                     hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_self_shadow(opt.self_shadow);
                     hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
