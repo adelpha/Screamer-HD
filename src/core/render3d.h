@@ -269,6 +269,9 @@ public:
     virtual void set_road_sheen(float /* strength */) {}
     // (ours) The sun drawn in the sky where set_sun puts it: a disc and a soft halo; 0 off.
     virtual void set_sun_disc(float /* strength */) {}
+    // (ours) The sun is a moon (the night track): drawn as a picture (moon.png) with a faint white
+    // glow, and no lens flare.
+    virtual void set_moon(bool /* on */) {}
     // (ours) A glow about the cars' brake lights while they brake: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
     // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)
