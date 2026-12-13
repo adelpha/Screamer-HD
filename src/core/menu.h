@@ -112,6 +112,7 @@ struct VideoSettings {
     bool pure_depth = false;     // depth alone decides what covers what on the tracks
     bool shadows = true;         // soft shadows from the sun (hardware renderer); off: the original's
     int lighting = 1;            // lit by the sun, the sky and lamps, with the track's own shadows (hardware renderer); 2: only the lamps' light, on grey
+    bool bloom = true;           // the glow about the textures' glow maps (_bloom; hardware renderer)
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's
@@ -250,7 +251,8 @@ public:
     static constexpr int kVideoPage = 8;
     enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,
                            kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
-                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine, kLightingLine };
+                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine, kLightingLine,
+                           kBloomLine };
     VideoSettings video() const;
     void set_video(const VideoSettings& v);
     // Set when Esc leaves the VIDEO page (main applies every change at once and clears it).

@@ -83,6 +83,7 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
     float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
     float fresnel[2] = {0.4f, 0.7f};  // --fresnel <head-on>[,<glancing>]|off: the paint's reflection head on (times its amount) and at a glancing angle
     float lighting = 1.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
@@ -257,6 +258,7 @@ void print_usage() {
         "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
         "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
+        "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
         "                       textures have _emit maps; for textures without painted shadows (default on);\n"
         "                       lamps: only the lamps' light, on grey (to see what they light)\n"
@@ -462,6 +464,9 @@ bool parse_args(int argc, char** argv, Options& o) {
             // every other model; 0: flat faces)
             const std::string v = next("--car-smoothing");
             scr::set_car_smoothing(v == "off" ? 0.0f : float(std::atof(v.c_str())));
+        } else if (a == "--bloom") {
+            const std::string v = next("--bloom");
+            o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
         } else if (a == "--brake-glow") {
             const std::string v = next("--brake-glow");
             o.brake_glow = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -646,6 +651,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.specular = o.quality.specular;
     v.shadows = o.quality.shadows;
     v.lighting = o.lighting <= 0.0f ? 0 : o.lamps_only ? 2 : 1;
+    v.bloom = o.bloom > 0.0f;
     v.pure_depth = o.pure_depth;
     return v;
 }
@@ -685,6 +691,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
         o.lamps_only = v.lighting == 2;
     }
     if (take("--depth")) o.pure_depth = v.pure_depth;
+    if (take("--bloom")) o.bloom = v.bloom ? 1.0f : 0.0f;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
 }
@@ -2770,6 +2777,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_moon(s.moon);
                     hw_sink->set_ambient(s.ambient);
                     hw_sink->set_brake_glow(opt.brake_glow);
+                    hw_sink->set_bloom(opt.bloom);
                     hw_sink->set_self_shadow(opt.self_shadow);
                     hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
                     hw_sink->set_lighting(opt.lighting, opt.lamps_only);
@@ -3586,6 +3594,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.specular = mv.specular;
                         now.shadows = mv.shadows;
                         now.lighting = mv.lighting;
+                        now.bloom = mv.bloom;
                         now.pure_depth = mv.pure_depth;
                         const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                         now.widescreen = mv.widescreen;

@@ -159,6 +159,9 @@ TEST_CASE("textures: tint layers in replacement names") {
     CHECK(scr::parse_texture_name("MAP4_m40_4ec334584b02_f1_fullbright.png", h, f, &layer));
     CHECK(layer == scr::kFullbrightLayer);
     CHECK(f == 1);
+    CHECK(scr::parse_texture_name("MAP4_m129_9785c5c3a6a1_f0_bloom.png", h, f, &layer));
+    CHECK(layer == scr::kBloomLayer);
+    CHECK(f == 0);
     CHECK(scr::parse_texture_name("MAP4_m40_4ec334584b02_fullbright_sign.png", h, f, &layer));
     CHECK(layer == scr::kFullbrightLayer);
     CHECK(f == -1);

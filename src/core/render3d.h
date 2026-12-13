@@ -274,6 +274,8 @@ public:
     virtual void set_moon(bool /* on */) {}
     // (ours) A glow about the cars' brake lights while they brake: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
+    // (ours) How strong the glow about the textures' glow maps (_bloom) is (0: none).
+    virtual void set_bloom(float /* strength */) {}
     // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)
     virtual void set_self_shadow(float /* offset */) {}
     // (ours) --fresnel: the paint's reflection head on (times its amount) and at the most glancing angle

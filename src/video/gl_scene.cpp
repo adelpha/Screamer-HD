@@ -111,12 +111,14 @@ flat out int v_plain;
 flat out int v_face;
 flat out int v_tri;
 flat out float v_emit;
+flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
 out vec2 v_uv;
 void main() {
     v_face = 0;
     v_tri = -1;
     v_plain = 0;
     v_emit = -1.0;
+    v_bloom = -1.0;
     v_uv = vec2(0.0);
     gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
     v_iz = a_izuv.x;
@@ -153,6 +155,8 @@ uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera),
 uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows
 uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
 flat out float v_emit;           // its emission map's layer (-1: none)
+flat out float v_bloom;          // (ours) its glow map's layer (-1: none)
+uniform int u_bloom;             // (ours) the bloom's pass: only what has a glow map
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -206,6 +210,7 @@ void main() {
     v_shadow = -1;
     v_plain = 0;
     v_emit = -1.0;
+    v_bloom = -1.0;
     // the face's draw lists, by where the eye is in the part's own space
     int lists = int(t5.y);
     if (lists != 65535) {
@@ -242,6 +247,7 @@ void main() {
         m1 = texelFetch(u_mats, mi * 3 + 1);      // layer size, material size
     }
     int group = int(m0.x), layer = 0;
+    if (u_bloom != 0 && (group < 0 || m0.w >= 0.0)) { hide(); return; }  // (the bloom's pass: what has a glow map alone)
     float flat_color = t6.z;
     if (group >= 0) {
         int frames = int(t5.w), anim = int(t5.z), have = int(m0.z);
@@ -249,7 +255,8 @@ void main() {
         if (frame < 0) frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
         layer = int(m0.y) + f;
-        if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
+        if (m0.w != 0.0) v_emit = abs(m0.w) - 1.0 + float(f);
+        if (m0.w < 0.0) v_bloom = v_emit + float(have);  // (the glow maps after the emission maps)
         if ((bits & 32) != 0) flags |= 4;         // texels
         vec4 m2 = texelFetch(u_mats, mi * 3 + 2);  // (its gloss map: glass)
         if (m2.w < 0.0) flags |= 16384;            // (a solid surface with a few holes: not a card)
@@ -362,8 +369,10 @@ uniform vec4 u_lens;
 uniform int u_anim;
 uniform int u_first;       // the first of the list that is drawn
 uniform int u_ground;      // the bodywork below the ground counts as on it (Fill::ground)
+uniform int u_bloom;       // (ours) the bloom's pass: only what has a glow map
 uniform vec2 u_size;
 flat out float v_emit;
+flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -427,6 +436,7 @@ void main() {
     v_shadow = int(p5.z);
     v_plain = 0;
     v_emit = -1.0;
+    v_bloom = -1.0;
     v_ground = 0.0;
     int lists = int(t5.y);
     if (lists != 65535 && ((lists >> list_of(-(origin * rot))) & 1) == 0) { hide(); return; }
@@ -462,6 +472,7 @@ void main() {
         m2 = texelFetch(u_mats, mi * 3 + 2);
     }
     int group = int(m0.x), layer = 0;
+    if (u_bloom != 0 && (group < 0 || m0.w >= 0.0)) { hide(); return; }  // (the bloom's pass: what has a glow map alone)
     float flat_color = t5.w;
     if (group >= 0) {
         int frames = int(t5.z), anim = int(p3.y), have = int(m0.z);
@@ -471,7 +482,8 @@ void main() {
                                      : (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
         layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
-        if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
+        if (m0.w != 0.0) v_emit = abs(m0.w) - 1.0 + float(f);
+        if (m0.w < 0.0) v_bloom = v_emit + float(have);  // (the glow maps after the emission maps)
         if ((bits & 32) != 0) flags |= 4;
         if (m2.w < 0.0) flags |= 16384;  // (a solid surface with a few holes: not a card)
         bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
@@ -793,6 +805,8 @@ uniform int u_fog;            // the fade as fog towards the sky (else the dithe
 uniform int u_a2c;            // multisampled: transparent texels by alpha to coverage
 uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
 flat in float v_emit;         // (ours) the emission map's layer (-1: none)
+flat in float v_bloom;        // (ours) the glow map's layer (-1: none)
+uniform int u_bloom;          // (ours) the bloom's pass: each pixel's glow, where what has one shows
 uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
 uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
 uniform float u_lamp_dim;     // (ours) how much the open sky outshines the lamps (0.75 by day, less at night)
@@ -1289,6 +1303,17 @@ void main() {
         o_mul = vec4(0.0);
         return;
     }
+    if (u_bloom != 0) {  // (ours, drawn again: its glow map where it is what shows, as the mask)
+        gl_FragDepth += 0.5 / 131072.0;
+        if (v_bloom < 0.0 || mode >= 2 || (flags & 4) == 0) discard;
+        vec2 bu = uv;
+        if ((flags & 1) != 0) bu = u_linear != 0 ? clamp(bu, vec2(0.5), size - vec2(0.5)) : clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
+        else bu -= size * floor(bu / size);
+        if (mode == 1 && sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
+        o_add = vec4(sample_group(group, vec3(bu / v_layer, v_bloom), gx, gy).rgb * (1.0 - fog), 1.0);
+        o_mul = vec4(0.0);
+        return;
+    }
 
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
 #ifdef SHADOWS
@@ -1523,6 +1548,36 @@ void main() {
 
 // The sky: the background panorama (or the sky colour) under everything, as
 // Renderer::draw_background_rows works it out for each pixel.
+// (ours) The bloom (_bloom glow maps): the glow drawn beside the picture made smaller and softer
+// step by step (each a half of the last: four taps about the middle and the middle), then larger
+// again, each step's added to the one above (eight taps on a wider ring), and the largest added
+// onto the picture.
+constexpr const char* kBloomDownFs = R"(#version 330 core
+uniform sampler2D u_src;
+uniform vec2 u_src_size, u_dst_size;
+out vec4 o_color;
+void main() {
+    vec2 uv = gl_FragCoord.xy / u_dst_size, h = 1.0 / u_src_size;
+    vec3 s = texture(u_src, uv).rgb * 4.0;
+    s += texture(u_src, uv + vec2(-h.x, -h.y)).rgb + texture(u_src, uv + vec2(h.x, -h.y)).rgb;
+    s += texture(u_src, uv + vec2(-h.x, h.y)).rgb + texture(u_src, uv + vec2(h.x, h.y)).rgb;
+    o_color = vec4(s / 8.0, 1.0);
+}
+)";
+constexpr const char* kBloomUpFs = R"(#version 330 core
+uniform sampler2D u_src;
+uniform vec2 u_src_size, u_dst_size;
+uniform float u_gain;
+out vec4 o_color;
+void main() {
+    vec2 uv = gl_FragCoord.xy / u_dst_size, h = 1.0 / u_src_size;
+    vec3 s = texture(u_src, uv + vec2(-2.0 * h.x, 0.0)).rgb + texture(u_src, uv + vec2(2.0 * h.x, 0.0)).rgb;
+    s += texture(u_src, uv + vec2(0.0, -2.0 * h.y)).rgb + texture(u_src, uv + vec2(0.0, 2.0 * h.y)).rgb;
+    s += (texture(u_src, uv + vec2(-h.x, -h.y)).rgb + texture(u_src, uv + vec2(h.x, -h.y)).rgb) * 2.0;
+    s += (texture(u_src, uv + vec2(-h.x, h.y)).rgb + texture(u_src, uv + vec2(h.x, h.y)).rgb) * 2.0;
+    o_color = vec4(s / 12.0 * u_gain, 1.0);
+}
+)";
 constexpr const char* kSkyVs = R"(#version 330 core
 flat out int v_face;
 void main() {
@@ -2604,6 +2659,7 @@ struct GlScene::Impl {
         int tint_layer = -1;   // its frames tinted (tint layers: the player's car), after the others
         int gloss_layer = -1;  // its frames' gloss maps (TexturePack::load_gloss), after those
         int emit_layer = -1;   // its frames' emission maps (TexturePack::load_emit), after those
+        bool bloom = false;    // its frames' glow maps (TexturePack::load_bloom) after the emission maps
     };
     // (ours) each material's first emission map (premultiplied, at its scale), for the lamps
     std::vector<RgbaImage> emit_cpu;
@@ -2733,7 +2789,7 @@ struct GlScene::Impl {
                     for (int u = 0; u < mat.width; ++u) holes += lib->texel(mat, u, v, 0) == 0;
                 if (float(holes) < kSolidHoles * float(mat.width) * float(mat.height)) solid = -1.0f;
             }
-            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), float(e.emit_layer + 1), e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
+            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), float(e.bloom ? -(e.emit_layer + 1) : e.emit_layer + 1), e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
                                float(e.gloss_layer), float(gloss), matte ? 1.0f : solid});
         }
         fill_buffer_texture(2, m.data(), m.size() * sizeof(float));
@@ -2765,9 +2821,145 @@ struct GlScene::Impl {
         if (ms_depth) gl::DeleteRenderbuffers(1, &ms_depth);
         fbo = color = depth = ms_fbo = ms_color = ms_depth = 0;
         free_blur();
+        free_bloom();
         w = h = samples = 0;
         drawn = false;
     }
+
+    // (ours) The bloom (_bloom glow maps, set_bloom): each pixel's glow drawn beside the picture
+    // (the track's and the moving objects' faces that have a glow map, again, where they are what
+    // shows), then made soft and wide (a chain of smaller pictures, down and up) and added on.
+    float bloom_strength = 1.0f;
+    bool bloom_any = false;  // some material has a glow map (else none of this is done)
+    bool bloom_ok = false;
+    GLuint bloom_tex = 0, bloom_fbo = 0, bloom_ms = 0, bloom_down = 0, bloom_up = 0;
+    GLint bloom_down_loc[2]{-1, -1}, bloom_up_loc[3]{-1, -1, -1};
+    GLint bloom_track_loc = -1, bloom_object_loc = -1;
+    static constexpr int kBloomLevels = 10;
+    GLuint bloom_chain[kBloomLevels]{}, bloom_chain_fbo[kBloomLevels]{};
+    int bloom_w[kBloomLevels]{}, bloom_h[kBloomLevels]{}, bloom_levels = 0;
+    void free_bloom() {
+        if (bloom_fbo) gl::DeleteFramebuffers(1, &bloom_fbo);
+        if (bloom_tex) glDeleteTextures(1, &bloom_tex);
+        if (bloom_ms) gl::DeleteRenderbuffers(1, &bloom_ms);
+        for (int i = 0; i < kBloomLevels; ++i) {
+            if (bloom_chain_fbo[i]) gl::DeleteFramebuffers(1, &bloom_chain_fbo[i]);
+            if (bloom_chain[i]) glDeleteTextures(1, &bloom_chain[i]);
+            bloom_chain_fbo[i] = bloom_chain[i] = 0;
+        }
+        bloom_fbo = bloom_tex = bloom_ms = 0;
+        bloom_levels = 0;
+        bloom_ok = false;
+    }
+    bool ensure_bloom() {
+        if (bloom_ok) return true;
+        if (!fbo) return false;
+        const auto linear = [](GLuint t) {
+            glBindTexture(GL_TEXTURE_2D, t);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        };
+        bloom_tex = make_texture_2d(GL_RGBA16F, w, h, GL_RGBA, GL_FLOAT, nullptr);
+        linear(bloom_tex);
+        gl::GenFramebuffers(1, &bloom_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, bloom_fbo);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloom_tex, 0);
+        bool ok = gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        // (the glow beside the picture: drawn into with glDrawBuffers)
+        if (samples) {
+            gl::GenRenderbuffers(1, &bloom_ms);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, bloom_ms);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA16F, w, h);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
+            gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_RENDERBUFFER, bloom_ms);
+        } else {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, bloom_tex, 0);
+        }
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        // the chain: halves down to about an 11th of the picture's height (as wide a halo, in parts
+        // of the picture, at any size)
+        bloom_levels = std::clamp(int(std::log2(double(h) / 11.0)), 2, kBloomLevels);
+        int cw = w, ch = h;
+        for (int i = 0; i < bloom_levels && ok; ++i) {
+            cw = std::max(1, (cw + 1) / 2);
+            ch = std::max(1, (ch + 1) / 2);
+            bloom_w[i] = cw;
+            bloom_h[i] = ch;
+            bloom_chain[i] = make_texture_2d(GL_RGBA16F, cw, ch, GL_RGBA, GL_FLOAT, nullptr);
+            linear(bloom_chain[i]);
+            gl::GenFramebuffers(1, &bloom_chain_fbo[i]);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, bloom_chain_fbo[i]);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloom_chain[i], 0);
+            ok = gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        }
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (ok && !bloom_down) {
+            bloom_down = gl::make_program("bloom down", vertex_source(kSkyVs, false).c_str(), kBloomDownFs);
+            bloom_up = gl::make_program("bloom up", vertex_source(kSkyVs, false).c_str(), kBloomUpFs);
+            if (bloom_down && bloom_up) {
+                gl::UseProgram(bloom_down);
+                gl::Uniform1i(gl::GetUniformLocation(bloom_down, "u_src"), 0);
+                bloom_down_loc[0] = gl::GetUniformLocation(bloom_down, "u_src_size");
+                bloom_down_loc[1] = gl::GetUniformLocation(bloom_down, "u_dst_size");
+                gl::UseProgram(bloom_up);
+                gl::Uniform1i(gl::GetUniformLocation(bloom_up, "u_src"), 0);
+                bloom_up_loc[0] = gl::GetUniformLocation(bloom_up, "u_src_size");
+                bloom_up_loc[1] = gl::GetUniformLocation(bloom_up, "u_dst_size");
+                bloom_up_loc[2] = gl::GetUniformLocation(bloom_up, "u_gain");
+            }
+        }
+        if (!ok || !bloom_down || !bloom_up) {
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no bloom");
+            free_bloom();
+            bloom_strength = 0;
+            return false;
+        }
+        bloom_ok = true;
+        return true;
+    }
+    // The glow made soft and wide and added onto the picture (fbo's, resolved).
+    void draw_bloom(const SceneFrame& f) {
+        const gl::GpuZone z("bloom");
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        gl::BindVertexArray(sky_vao);
+        gl::ActiveTexture(GL_TEXTURE0);
+        // down
+        glDisable(GL_BLEND);
+        gl::UseProgram(bloom_down);
+        for (int i = 0; i < bloom_levels; ++i) {
+            const int sw = i ? bloom_w[i - 1] : f.width, sh = i ? bloom_h[i - 1] : f.height;
+            gl::BindFramebuffer(GL_FRAMEBUFFER, bloom_chain_fbo[i]);
+            glViewport(0, 0, bloom_w[i], bloom_h[i]);
+            glBindTexture(GL_TEXTURE_2D, i ? bloom_chain[i - 1] : bloom_tex);
+            gl::Uniform2f(bloom_down_loc[0], float(sw), float(sh));
+            gl::Uniform2f(bloom_down_loc[1], float(bloom_w[i]), float(bloom_h[i]));
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        // up, each step added to the one above, and the largest onto the picture: as bright, all
+        // told, as the strength (each step's glow about as bright as the one it came from)
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        gl::UseProgram(bloom_up);
+        for (int i = bloom_levels - 1; i >= 0; --i) {
+            const bool last = i == 0;
+            gl::BindFramebuffer(GL_FRAMEBUFFER, last ? fbo : bloom_chain_fbo[i - 1]);
+            const int dw = last ? f.width : bloom_w[i - 1], dh = last ? f.height : bloom_h[i - 1];
+            glViewport(0, 0, dw, dh);
+            glBindTexture(GL_TEXTURE_2D, bloom_chain[i]);
+            gl::Uniform2f(bloom_up_loc[0], float(bloom_w[i]), float(bloom_h[i]));
+            gl::Uniform2f(bloom_up_loc[1], float(dw), float(dh));
+            gl::Uniform1f(bloom_up_loc[2], last ? kBloomGain * bloom_strength / float(bloom_levels) : kBloomSpread);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glDisable(GL_BLEND);
+        gl::BindVertexArray(0);
+        glViewport(0, 0, f.width, f.height);
+    }
+    static constexpr float kBloomGain = 1.6f;    // (the glow, all its steps told, against its maps)
+    static constexpr float kBloomSpread = 1.3f;  // (each smaller step's part of it, against the one above: the wide halo)
 
     // The motion blur (ours): the road's 1 / z and how much of a pixel it covers (the mask, drawn
     // with the picture's samples, then resolved), and a copy of the picture to blur from.
@@ -3424,6 +3616,7 @@ struct GlScene::Impl {
         entries.assign(mats.size(), Entry{});
         mades.assign(mats.size(), Made{});
         emit_cpu.assign(mats.size(), RgbaImage{});
+        bloom_any = false;
         emit_scale.assign(mats.size(), 1);
         lamps_stale = true;
         build_textures(t, t0);
@@ -3632,6 +3825,7 @@ struct GlScene::Impl {
         std::vector<std::vector<RgbaImage>> gloss(mats.size());  // (empty images: frames without one)
         std::vector<std::vector<RgbaImage>> emit(mats.size());   // (the same; their alpha: the full-brightness map)
         std::vector<char> emit_lights(mats.size(), 0);           // (an emission map of its own: it makes lamps)
+        std::vector<std::vector<RgbaImage>> bloom(mats.size());  // (the glow maps, premultiplied; empty images: none)
         if (pack && !pack->empty()) {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
@@ -3644,9 +3838,17 @@ struct GlScene::Impl {
                 std::vector<RgbaImage> imgs(static_cast<size_t>(frames));
                 std::vector<std::vector<std::pair<int, RgbaImage>>> lay(static_cast<size_t>(frames));
                 int s = 1;
-                bool any = false, any_layers = false, any_gloss = false, any_emit = false, any_fb = false;
+                bool any = false, any_layers = false, any_gloss = false, any_emit = false, any_fb = false, any_bloom = false;
                 std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames)), fb_imgs(static_cast<size_t>(frames));
+                std::vector<RgbaImage> bl_imgs(static_cast<size_t>(frames));
                 for (int f = 0; f < frames; ++f) {
+                    if (pack->has_bloom(h, f)) {
+                        if (auto img = pack->load_bloom(h, f); img && img->width > 0 && img->height > 0) {
+                            s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
+                            bl_imgs[size_t(f)] = std::move(*img);
+                            any_bloom = true;
+                        }
+                    }
                     if (pack->has_fullbright(h, f)) {
                         if (auto img = pack->load_fullbright(h, f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
@@ -3719,7 +3921,7 @@ struct GlScene::Impl {
                     imgs[size_t(f)] = std::move(*img);
                     any = true;
                 }
-                if (!any && !any_layers && !any_gloss && !any_emit && !any_fb) return;
+                if (!any && !any_layers && !any_gloss && !any_emit && !any_fb && !any_bloom) return;
                 const bool holes = texture_has_holes(m);
                 mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
@@ -3764,6 +3966,13 @@ struct GlScene::Impl {
                     }
                     emit[mi] = std::move(em_imgs);
                     emit_lights[mi] = any_emit;
+                }
+                if (any_bloom) {
+                    // (the glow maps' layers follow the emission maps', which they need: none, if there are none)
+                    for (RgbaImage& img : bl_imgs)
+                        if (!img.pixels.empty()) img = resample(img, m.width * s, m.height * s);
+                    bloom[mi] = std::move(bl_imgs);
+                    if (emit[mi].empty()) emit[mi].assign(size_t(frames), RgbaImage{});
                 }
                 repl[mi] = std::move(imgs);
                 if (any_layers) layers[mi] = std::move(lay);
@@ -3860,6 +4069,11 @@ struct GlScene::Impl {
                 entries[mi].emit_layer = g.layers;
                 g.layers += frames;
             }
+            if (!bloom[mi].empty()) {
+                entries[mi].bloom = true;
+                g.layers += frames;
+                bloom_any = true;
+            }
         }
         std::vector<std::vector<uint8_t>> pixels(groups.size());  // per group, all layers
         for (size_t gi = 0; gi < groups.size(); ++gi)
@@ -3937,6 +4151,11 @@ struct GlScene::Impl {
                     emit_cpu[mi] = img;
                     emit_scale[mi] = scale[mi];
                 }
+            }
+            for (size_t f = 0; f < bloom[mi].size() && int(f) < e.frames; ++f) {
+                const RgbaImage& img = bloom[mi][f];
+                if (img.pixels.empty()) continue;
+                tile(pixels[size_t(e.group)].data() + size_t(e.emit_layer + e.frames + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
             }
         });
         // the tinted frames, in the colours wanted
@@ -4401,6 +4620,7 @@ bool GlScene::init() {
             d.track_loc.find(d.track_prog);
             d.track_sky_loc.find(d.track_prog);
             d.track_mesh_loc.find(d.track_prog);
+            d.bloom_track_loc = gl::GetUniformLocation(d.track_prog, "u_bloom");
             d.mesh_ok = true;
             if (units >= kMeshUnit + 6) d.object_prog = gl::make_program("objects", Impl::vertex_source(kObjectVs, false).c_str(), (version + kSkyFunc + kSceneFs).c_str());
             if (d.object_prog) {
@@ -4408,6 +4628,7 @@ bool GlScene::init() {
                 d.object_loc.find(d.object_prog);
                 d.object_sky_loc.find(d.object_prog);
                 d.object_obj_loc.find(d.object_prog);
+                d.bloom_object_loc = gl::GetUniformLocation(d.object_prog, "u_bloom");
                 if (fs_units >= 17 && units > kShadowUnit) d.shadow_prog = gl::make_program("shadows", kShadowVs, kShadowFs);
                 if (d.shadow_prog) {
                     const GLuint sp = d.shadow_prog;
@@ -4535,6 +4756,7 @@ void GlScene::set_moon(bool on) {
     d_->moon = on;
 }
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
+void GlScene::set_bloom(float strength) { d_->bloom_strength = std::max(0.0f, strength); }
 void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
 void GlScene::set_fresnel(float head_on, float glancing) {
     d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
@@ -5383,6 +5605,49 @@ void GlScene::draw_picture(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
+    // (ours) the glow maps' glow where they show, again, beside the picture (none of it without them)
+    const bool bloom = !cube && !d.screen_pass && !f.backdrop && d.bloom_any && d.bloom_strength > 0 && (mesh || objects) && d.ensure_bloom();
+    if (bloom) {
+        const gl::GpuZone z("bloom glow");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        glViewport(0, 0, f.width, f.height);
+        const GLenum glow_buffer = GL_COLOR_ATTACHMENT2;
+        gl::DrawBuffers(1, &glow_buffer);
+        const float zero[4] = {0, 0, 0, 0};
+        gl::ClearBufferfv(GL_COLOR, 0, zero);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        d.bind_scene_textures();
+        gl::BindVertexArray(d.sky_vao);
+        if (mesh) {
+            gl::UseProgram(d.track_prog);
+            for (int i = 0; i < 3; ++i) {
+                gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+                glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
+            }
+            gl::ActiveTexture(GL_TEXTURE0);
+            gl::Uniform1i(d.bloom_track_loc, 1);
+            gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
+            gl::Uniform1i(d.bloom_track_loc, 0);
+        }
+        if (objects && d.list_plain.count) {
+            gl::UseProgram(d.object_prog);
+            d.bind_objects();
+            gl::Uniform1i(d.object_obj_loc.first, d.list_plain.first);
+            gl::Uniform1i(d.object_obj_loc.ground, 0);
+            gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
+            gl::Uniform1i(d.bloom_object_loc, 1);
+            glDrawArrays(GL_TRIANGLES, 0, d.list_plain.count * 3);
+            gl::Uniform1i(d.bloom_object_loc, 0);
+        }
+        const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
+        gl::DrawBuffers(1, &picture_buffer);
+        glDepthMask(GL_TRUE);
+    }
     if (!cube) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
         glViewport(0, 0, f.width, f.height);
@@ -5440,9 +5705,16 @@ void GlScene::draw_picture(const SceneFrame& f) {
             gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
         }
+        if (bloom) {
+            glReadBuffer(GL_COLOR_ATTACHMENT2);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.bloom_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
     }
     if (blur) d.draw_blur(f);
     else if (!d.screen_pass) d.blur_have_prev = false;
+    if (bloom) d.draw_bloom(f);
     if (flare) d.draw_flare(f);
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {

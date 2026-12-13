@@ -54,7 +54,7 @@ enum : int {
     kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
     kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
     kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure, kTxShadows, kTxShadowsSoft,
-    kTxLighting, kTxLightingOn, kTxLightingLamps,
+    kTxLighting, kTxLightingOn, kTxLightingLamps, kTxBloom, kTxBloomOn,
 };
 const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUSIC", "CD MUSIC", "MIDI MUSIC", "VIDEO",
                                  "FULLSCREEN OFF", "FULLSCREEN ON", "WIDESCREEN OFF", "WIDESCREEN ON", "RES",
@@ -67,7 +67,8 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
                                  "TEXTURES ORIGINAL", "TEXTURES CUSTOM", "REFLECTIONS OFF", "REFLECTIONS LOW",
                                  "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE",
-                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS ONLY"};
+                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS ONLY",
+                                 "BLOOM OFF", "BLOOM ON"};
 
 // The VIDEO page's steps: view distance (times the original's far clip; 0: no limit) and the
 // frame limit (0: none).
@@ -116,7 +117,8 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxSpec, 1234, 1, 1},      // the sun's highlights on them
          {kOwnText + kTxDepth, 1234, 0, 1},     // Renderer::set_pure_depth
          {kOwnText + kTxShadows, 1234, 1, 1},   // soft shadows (video::Quality)
-         {kOwnText + kTxLighting, 1234, 0, 2}},  // lit by the sun, the sky and lamps, with the track's own shadows (SceneSink::set_lighting)
+         {kOwnText + kTxLighting, 1234, 0, 2},  // lit by the sun, the sky and lamps, with the track's own shadows (SceneSink::set_lighting)
+         {kOwnText + kTxBloom, 1234, 1, 1}},    // the glow about the textures' glow maps (SceneSink::set_bloom)
         // 10 (ours) CONTROLS, 11 its KEYBOARD and 12 its CONTROLLER pages (one line per action,
         // the text from Menu::bind_text)
         {{kOwnText + kTxKeyboard, kActionKeyboard, 0, 0},
@@ -280,7 +282,7 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 5;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting
+constexpr size_t kExtValues = 22 + kPaintValues + 6;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, bloom
 // (the paint of tint groups 1-3 (kPaintOld) first, after it the five settings that came next, then
 // the wheels' (group 4), so the files from before the wheels still read the same)
 constexpr size_t kPaintOld = size_t(kTintCars * kTintSchemes * 3);
@@ -394,6 +396,7 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == 24 + kPaintOld) video.pure_depth = v != 0;
                 if (i == 25 + kPaintOld) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
                 if (i == 26 + kPaintOld) video.lighting = std::clamp(v, 0, 2);
+                if (i == 22 + kPaintValues + 5) video.bloom = v != 2;  // (2 off; 0: a file from before it)
                 break;
             }
         }
@@ -433,6 +436,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[24 + kPaintOld] = video.pure_depth;
     ext[25 + kPaintOld] = video.shadows ? 1 : 2;
     ext[26 + kPaintOld] = video.lighting;
+    ext[22 + kPaintValues + 5] = video.bloom ? 1 : 2;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -902,6 +906,7 @@ VideoSettings Menu::video() const {
     v.pure_depth = p(kDepthLine).value != 0;
     v.shadows = p(kShadowsLine).value != 0;
     v.lighting = p(kLightingLine).value;
+    v.bloom = p(kBloomLine).value != 0;
     return v;
 }
 
@@ -938,6 +943,7 @@ void Menu::set_video(const VideoSettings& v) {
     p(kDepthLine).value = v.pure_depth ? 1 : 0;
     p(kShadowsLine).value = v.shadows ? 1 : 0;
     p(kLightingLine).value = std::clamp(v.lighting, 0, 2);
+    p(kBloomLine).value = v.bloom ? 1 : 0;
 }
 
 void Menu::set_resolutions(bool widescreen, int w, int h) {

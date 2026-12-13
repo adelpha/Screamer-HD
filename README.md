@@ -356,7 +356,11 @@ With the lighting on, any texture (track, scenery, objects, moving ones too) may
 near; `_fullbright` (`MAP4_m40_<hash>_f0_fullbright.png`, per frame or one for all): a mask of the
 texels that show the texture's own colour at full brightness, whatever the light, and light nothing
 else: its alpha says how much (or, in a picture without transparent texels, its brightness: white
-fully, black not at all). A car's `_glow` marks its brake lights.
+fully, black not at all); `_bloom` (`MAP4_m129_<hash>_bloom.png`, per frame or one for all): a
+soft halo about the texels, as on a neon or lit sign, in the picture's colour (black: none), its
+alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
+is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
+`--bloom off|on|<strength>`). A car's `_glow` marks its brake lights.
 
 #### Paint: tintable cars
 
