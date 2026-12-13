@@ -156,6 +156,12 @@ TEST_CASE("textures: tint layers in replacement names") {
     CHECK(f == 1);
     CHECK(scr::parse_texture_name("rauto_16_paint1_f4a6531cc1f7_f0_glow.png", h, f, &layer));
     CHECK(layer == scr::kGlowLayer);
+    CHECK(scr::parse_texture_name("MAP4_m40_4ec334584b02_f1_fullbright.png", h, f, &layer));
+    CHECK(layer == scr::kFullbrightLayer);
+    CHECK(f == 1);
+    CHECK(scr::parse_texture_name("MAP4_m40_4ec334584b02_fullbright_sign.png", h, f, &layer));
+    CHECK(layer == scr::kFullbrightLayer);
+    CHECK(f == -1);
     CHECK(scr::parse_texture_name("MV_mauto_01_paint1_fadd85043b53_f0_tint1_gloss.png", h, f, &layer));
     CHECK(layer == scr::kGlossLayer);
     CHECK(scr::parse_texture_name("MV_mauto_01_paint1_fadd85043b53_f0_notint_gloss.png", h, f, &layer));

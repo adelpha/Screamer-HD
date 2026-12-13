@@ -351,6 +351,13 @@ A car's texture may come with a gloss map, a greyscale picture named like it wit
 frame (`MV_mauto_21_paint1_<hash>_f0_gloss.png`): white reflects the most, mid grey about what
 paint does without one, black not at all. It replaces nothing by itself.
 
+With the lighting on, any texture (track, scenery, objects, moving ones too) may also come with:
+`_emit` (`MAP1_m10_<hash>_emit.png`): its opaque texels glow in their own colour and light what is
+near; `_fullbright` (`MAP4_m40_<hash>_f0_fullbright.png`, per frame or one for all): a mask of the
+texels that show the texture's own colour at full brightness, whatever the light, and light nothing
+else: its alpha says how much (or, in a picture without transparent texels, its brightness: white
+fully, black not at all). A car's `_glow` marks its brake lights.
+
 #### Paint: tintable cars
 
 A car texture can also come as layers, so that the player's car can be repainted:

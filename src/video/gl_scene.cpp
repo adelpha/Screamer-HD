@@ -1371,9 +1371,11 @@ void main() {
     float gloss = (flags & 128) == 0 ? -1.0 : v_fill2.w < 0.0 ? 0.0 : sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r;  // (its layer, where a flat polygon has its colour)
     vec3 surface = car_surface(mix(c.rgb, vec3(0.75), u_lamps_only) * (screen ? vec3(1.0) : g_light), rc, iz, gloss);
     if (u_lighting > 0.0 && v_emit >= 0.0 && !screen) {
-        // (its emission map: those texels glow in their own colour, whatever the light)
-        vec3 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy).rgb;
-        surface = mix(surface, max(surface, e) + e * 0.25, u_lighting);
+        // (its emission map: those texels glow in their own colour, whatever the light; its alpha,
+        // the full-brightness map: those show the texture's own colour, unlit)
+        vec4 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy);
+        surface = mix(surface, max(surface, e.rgb) + e.rgb * 0.25, u_lighting);
+        surface = mix(surface, c.rgb, e.a * u_lighting);
     }
 #ifdef GLASS
     if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10 && !screen) surface = glass(surface, gloss, iz, -10 - v_shadow);
@@ -3628,7 +3630,8 @@ struct GlScene::Impl {
         };
         std::vector<std::vector<std::vector<std::pair<int, RgbaImage>>>> layers(mats.size());
         std::vector<std::vector<RgbaImage>> gloss(mats.size());  // (empty images: frames without one)
-        std::vector<std::vector<RgbaImage>> emit(mats.size());   // (the same)
+        std::vector<std::vector<RgbaImage>> emit(mats.size());   // (the same; their alpha: the full-brightness map)
+        std::vector<char> emit_lights(mats.size(), 0);           // (an emission map of its own: it makes lamps)
         if (pack && !pack->empty()) {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
@@ -3641,9 +3644,16 @@ struct GlScene::Impl {
                 std::vector<RgbaImage> imgs(static_cast<size_t>(frames));
                 std::vector<std::vector<std::pair<int, RgbaImage>>> lay(static_cast<size_t>(frames));
                 int s = 1;
-                bool any = false, any_layers = false, any_gloss = false, any_emit = false;
-                std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames));
+                bool any = false, any_layers = false, any_gloss = false, any_emit = false, any_fb = false;
+                std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames)), fb_imgs(static_cast<size_t>(frames));
                 for (int f = 0; f < frames; ++f) {
+                    if (pack->has_fullbright(h, f)) {
+                        if (auto img = pack->load_fullbright(h, f); img && img->width > 0 && img->height > 0) {
+                            s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
+                            fb_imgs[size_t(f)] = std::move(*img);
+                            any_fb = true;
+                        }
+                    }
                     if (pack->has_emit(h, f)) {
                         if (auto img = pack->load_emit(h, f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
@@ -3709,7 +3719,7 @@ struct GlScene::Impl {
                     imgs[size_t(f)] = std::move(*img);
                     any = true;
                 }
-                if (!any && !any_layers && !any_gloss && !any_emit) return;
+                if (!any && !any_layers && !any_gloss && !any_emit && !any_fb) return;
                 const bool holes = texture_has_holes(m);
                 mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
@@ -3733,7 +3743,27 @@ struct GlScene::Impl {
                         for (size_t i = 0; i + 3 < img.pixels.size(); i += 4)  // (premultiplied: black or clear gives no light)
                             for (int c = 0; c < 3; ++c) img.pixels[i + size_t(c)] = uint8_t((img.pixels[i + size_t(c)] * img.pixels[i + 3] + 127) / 255);
                     }
+                }
+                if (any_emit || any_fb) {
+                    // (the emission map's alpha: the full-brightness map, nothing where there is none)
+                    for (int f = 0; f < frames; ++f) {
+                        RgbaImage& img = em_imgs[size_t(f)];
+                        const RgbaImage& fb = fb_imgs[size_t(f)];
+                        if (img.pixels.empty() && fb.pixels.empty()) continue;
+                        if (img.pixels.empty()) {
+                            img.width = m.width * s;
+                            img.height = m.height * s;
+                            img.pixels.assign(size_t(img.width) * size_t(img.height) * 4, 0);
+                        }
+                        if (fb.pixels.empty()) {
+                            for (size_t i = 3; i < img.pixels.size(); i += 4) img.pixels[i] = 0;
+                            continue;
+                        }
+                        const RgbaImage mask = resample(fb, img.width, img.height);
+                        for (size_t i = 3; i < img.pixels.size(); i += 4) img.pixels[i] = mask.pixels[i];
+                    }
                     emit[mi] = std::move(em_imgs);
+                    emit_lights[mi] = any_emit;
                 }
                 repl[mi] = std::move(imgs);
                 if (any_layers) layers[mi] = std::move(lay);
@@ -3903,7 +3933,7 @@ struct GlScene::Impl {
                 const RgbaImage& img = emit[mi][f];
                 if (img.pixels.empty()) continue;
                 tile(pixels[size_t(e.group)].data() + size_t(e.emit_layer + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
-                if (emit_cpu[mi].pixels.empty()) {
+                if (emit_cpu[mi].pixels.empty() && emit_lights[mi]) {
                     emit_cpu[mi] = img;
                     emit_scale[mi] = scale[mi];
                 }

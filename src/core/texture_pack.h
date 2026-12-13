@@ -131,6 +131,12 @@ public:
     // colour and light what is near; black or transparent: nothing), or one for them all.
     bool has_emit(uint64_t hash, int frame) const;
     std::optional<RgbaImage> load_emit(uint64_t hash, int frame) const;
+    // (ours) A full-brightness map for the texture's frame (_fullbright: how much of each texel shows
+    // the texture's own colour unlit, by its alpha, or by its brightness if it has no transparent
+    // texels), or one for them all. Unlike _emit it lights nothing else.
+    bool has_fullbright(uint64_t hash, int frame) const;
+    // (the mask in the alpha of each texel, the colour white)
+    std::optional<RgbaImage> load_fullbright(uint64_t hash, int frame) const;
     // (ours) Where a car's brake lights are (_glow: its opaque texels), for the hardware renderer's
     // brake light glow; the frames whose maps there are (-1: one for them all).
     std::vector<int> glow_frames(uint64_t hash) const;
@@ -159,6 +165,8 @@ private:
     std::map<uint64_t, std::map<int, std::vector<std::string>>> gloss_;  // (a layer's part each, or one)
     // per hash and frame: the emission map
     std::map<uint64_t, std::map<int, std::string>> emit_;
+    // per hash and frame: the full-brightness map
+    std::map<uint64_t, std::map<int, std::string>> fullbright_;
     // per hash and frame: the brake lights' map
     std::map<uint64_t, std::map<int, std::string>> glow_;
     TintTable tints_;
@@ -170,11 +178,13 @@ private:
 // by box filtering, else bilinear.
 RgbaImage resample(const RgbaImage& img, int w, int h);
 
-// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit][_anything].png": the hash, the frame (-1: none)
-// and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer: _gloss, kEmitLayer: _emit).
+// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit|_glow|_fullbright][_anything].png": the hash, the
+// frame (-1: none) and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer: _gloss,
+// kEmitLayer: _emit, kGlowLayer: _glow, kFullbrightLayer: _fullbright).
 constexpr int kGlossLayer = 100;
 constexpr int kEmitLayer = 101;
 constexpr int kGlowLayer = 102;  // _glow
+constexpr int kFullbrightLayer = 103;  // _fullbright
 bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
 
 } // namespace scr
