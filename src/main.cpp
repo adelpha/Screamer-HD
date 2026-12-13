@@ -1363,7 +1363,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
                                     {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
                                     {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f}},
-                                    {"MAP4", {0.358565f, 0.883363f, -0.301828f, 0.25f, {255.0f, 245.0f, 224.0f}, true}},  // (the night track: a moon)
+                                    {"MAP4", {0.7483f, 0.2079f, -0.6299f, 0.25f, {255.0f, 245.0f, 224.0f}, true}},  // (the night track: a moon, 12 degrees up so the race camera sees it)
                                     {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f}},
                                     {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f}}};
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
