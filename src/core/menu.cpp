@@ -54,7 +54,7 @@ enum : int {
     kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
     kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
     kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure, kTxShadows, kTxShadowsSoft,
-    kTxLighting, kTxLightingOn, kTxLightingLamps,
+    kTxLighting, kTxLightingOn, kTxLightingLamps, kTxMirror, kTxMirrorOn,
 };
 const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUSIC", "CD MUSIC", "MIDI MUSIC", "VIDEO",
                                  "FULLSCREEN OFF", "FULLSCREEN ON", "WIDESCREEN OFF", "WIDESCREEN ON", "RES",
@@ -67,7 +67,8 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
                                  "TEXTURES ORIGINAL", "TEXTURES CUSTOM", "REFLECTIONS OFF", "REFLECTIONS LOW",
                                  "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE",
-                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS ONLY"};
+                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS ONLY",
+                                 "MIRROR OFF", "MIRROR ON"};
 
 // The VIDEO page's steps: view distance (times the original's far clip; 0: no limit) and the
 // frame limit (0: none).
@@ -79,9 +80,10 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
     return {
         {{0, 0, 0, 0}, {1, 1, 0, 0}, {2, 2, 0, 0}, {3, 3, 0, 0}, {4, 4, 0, 0}},
         // (ours: the original's DETAIL line went to VIDEO, and its SPEECH ON/OFF and MUSIC ON/OFF
-        // lines (texts 17, 19) gave way to SOUND, the volume page, where a volume of 0 does the same)
+        // lines (texts 17, 19) gave way to SOUND, the volume page, where a volume of 0 does the same;
+        // MIRROR is ours: the MIRRO cheat's mirror world as an option, Menu::kMirrorLine)
         {{8, 1234, 1, 2}, {13, 1234, 0, 3}, {kOwnText + kTxVideo, kActionVideo, 0, 0}, {kOwnText, kActionSound, 0, 0},
-         {kOwnText + kTxControls, kActionControls, 0, 0}, {21, 21, 0, 0}},
+         {kOwnText + kTxControls, kActionControls, 0, 0}, {kOwnText + kTxMirror, 1234, 0, 1}, {21, 21, 0, 0}},
         {{3, 3, 0, 0}, {23, 23, 0, 0}},
         {{24, 24, 0, 0}, {25, 25, 0, 0}},
         {{28, 28, 0, 0}, {29, 29, 0, 0}, {30, 30, 0, 0}},
@@ -280,10 +282,11 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 5;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting
+constexpr size_t kExtValues = 22 + kPaintValues + 6;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, mirror
 // (the paint of tint groups 1-3 (kPaintOld) first, after it the five settings that came next, then
 // the wheels' (group 4), so the files from before the wheels still read the same)
 constexpr size_t kPaintOld = size_t(kTintCars * kTintSchemes * 3);
+constexpr size_t kMirrorSlot = 22 + kPaintValues + 5;  // OPTIONS' MIRROR: last, after the wheels' paint
 size_t paint_slot(size_t p) {
     const size_t cs = p / size_t(kTintGroups), g = p % size_t(kTintGroups);
     return g < 3 ? 22 + cs * 3 + g : 22 + kPaintOld + 5 + cs;
@@ -358,6 +361,7 @@ bool ChoiceFile::load(const std::string& path) {
     // our settings after the original's bytes
     volume.fill(kVolumeMax);
     music_midi = 0;
+    mirror = 0;
     video = {};
     char magic[4]{};
     int32_t count = 0;
@@ -394,6 +398,7 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == 24 + kPaintOld) video.pure_depth = v != 0;
                 if (i == 25 + kPaintOld) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
                 if (i == 26 + kPaintOld) video.lighting = std::clamp(v, 0, 2);
+                if (i == kMirrorSlot) mirror = v ? 1 : 0;
                 break;
             }
         }
@@ -433,6 +438,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[24 + kPaintOld] = video.pure_depth;
     ext[25 + kPaintOld] = video.shadows ? 1 : 2;
     ext[26 + kPaintOld] = video.lighting;
+    ext[kMirrorSlot] = mirror;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -479,6 +485,7 @@ void Menu::load_choice(const ChoiceFile& c) {
     paint = c.paint;
     for (size_t i = 0; i < c.volume.size(); ++i) pages[kSoundPage][i].value = std::clamp(c.volume[i], 0, kVolumeMax);
     pages[kSoundPage][kMusicSourceLine].value = c.music_midi ? 1 : 0;
+    pages[1][kMirrorLine].value = c.mirror ? 1 : 0;
     cars_unlocked = std::clamp(c.get(0x42c), 0, 2);
     tracks_unlocked = std::clamp(c.get(0x454), 0, 9);
     tracks_seen_ = c.get(0x458);
@@ -507,6 +514,7 @@ ChoiceFile Menu::save_choice() const {
     const auto v = volumes();
     std::copy(v.begin(), v.end(), c.volume.begin());
     c.music_midi = music_midi() ? 1 : 0;
+    c.mirror = mirror() ? 1 : 0;
     c.set(0x45c, pages[1][0].max);  // (the difficulty's)
     c.set(0x42c, cars_unlocked);
     c.set(0x454, tracks_unlocked);
@@ -861,6 +869,8 @@ std::array<int, 4> Menu::volumes() const {
     return v;
 }
 
+bool Menu::mirror() const { return pages[1][kMirrorLine].value != 0; }
+void Menu::set_mirror(bool on) { pages[1][kMirrorLine].value = on ? 1 : 0; }
 bool Menu::music_midi() const { return pages[kSoundPage][kMusicSourceLine].value != 0; }
 void Menu::set_music_midi(bool midi) { pages[kSoundPage][kMusicSourceLine].value = midi ? 1 : 0; }
 
@@ -1424,7 +1434,8 @@ void Menu::start_race() {
         r.map -= 6;
         r.mirrored = true;
     }
-    r.race_options = race_options;
+    // (ours) the MIRROR option: the MIRRO cheat's bit, whichever of them is on
+    r.race_options = race_options | (mirror() ? 0x10 : 0);
     r.car = car;
     r.laps = kLaps[std::clamp(option(2), 0, 3)];
     r.level = option(1) == 3 ? 4 : option(1);

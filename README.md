@@ -256,6 +256,13 @@ Everything from the DOS game's menus works as it did:
 - **Replays**: every race is recorded; an instant replay is offered after a single race.
 - **Options**: detail (LOW / MID / HI), the original's options, plus new SOUND, VIDEO and
   CONTROLS pages.
+- **Mirror mode** (OPTIONS > MIRROR ON, new): every track driven as its mirror image, like
+  the mirror modes of other racers. It is the original's hidden MIRRO cheat made an option:
+  the 3D view is flipped left to right and the steering turned round, while the cars drive
+  the very same track underneath, so the driving and the replays stay exactly the original's.
+  The radar and the other cars' engine sounds are mirrored to match; the HUD stays readable.
+  Signs and other lettering on the track read backwards, as in a mirror. It takes effect from
+  the next race (a replay remembers whether its race was mirrored).
 - **Network game** shows a "not supported" notice; multiplayer is not supported yet.
 - **Cheats** typed in the menus work as in the original (unlock the secret car, all tracks,
   other obstacles, stop the clock, mirror and upside-down worlds).

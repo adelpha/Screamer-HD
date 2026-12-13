@@ -18,7 +18,7 @@
 // MENU.TXT[index + value]; action 1234 (0x4d2) cycles the value (options).
 //   0 main: NORMAL GAME, CHAMPIONSHIP, SPECIAL MODES, NETWORK GAME, OPTIONS
 //   1 options: detail, difficulty, laps, speech, music, VIEW RECORDS (ours: difficulty, laps, VIDEO,
-//     SOUND, VIEW RECORDS; the detail is on VIDEO, speech and music are volumes on SOUND)
+//     SOUND, CONTROLS, MIRROR, VIEW RECORDS; the detail is on VIDEO, speech and music are volumes on SOUND)
 //   2 network, 3 championship (new/resume), 4 special modes, 5 network (new/resume),
 //   6 records (the six tracks), 7 (ours) SOUND: the four volumes (Enter / left / right) and
 //   CD MUSIC / MIDI MUSIC, 8 (ours) VIDEO: fullscreen, widescreen, resolution, view distance,
@@ -84,7 +84,8 @@ private:
 // original's), or with fewer, gets the defaults for the rest.
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
 // view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
-// texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures.
+// texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
+// (after the paint) reflections, highlights, depth, shadows, lighting and OPTIONS' MIRROR.
 constexpr int kVolumeMax = 10;
 
 // The VIDEO page's settings (main applies them; the detail stays in CHOICE.DAT's own bytes).
@@ -124,6 +125,7 @@ struct ChoiceFile {
     std::array<uint8_t, 0x460> raw{};
     std::array<int32_t, 4> volume{kVolumeMax, kVolumeMax, kVolumeMax, kVolumeMax};
     int32_t music_midi = 0;  // 1: the MIDI tunes on the FM synth even with the CD image there
+    int32_t mirror = 0;      // 1: OPTIONS' MIRROR on (Menu::mirror)
     VideoSettings video;
     // (ours) the cars' paint (Menu::paint): a colour (tint_presets(), 0: stock) per car model,
     // paint scheme and tint group, in TintTable::at order
@@ -246,6 +248,12 @@ public:
     // and its CD MUSIC / MIDI MUSIC line: true plays the MIDI tunes even with the CD image there
     bool music_midi() const;
     void set_music_midi(bool midi);
+    // Ours: OPTIONS' MIRROR line. On, every race is the MIRRO cheat's mirror world (start_race
+    // sets g_race_options' 0x10): the 3D picture flipped left to right and the steering turned
+    // round, the cars driving the very same track, so the physics and replays stay the original's.
+    static constexpr int kMirrorLine = 5;
+    bool mirror() const;
+    void set_mirror(bool on);
     // Ours: the VIDEO page (OPTIONS > VIDEO) and its ADVANCED page (kVideoPage + 1).
     static constexpr int kVideoPage = 8;
     enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,

@@ -128,6 +128,7 @@ struct HudState {
     float player_yaw = 0;
     std::vector<std::array<int, 2>> cpu_cars;                       // positions for the radar
     std::vector<std::array<int, 4>> radar_lines;                    // track lines (x1, z1, x2, z2)
+    bool mirror = false;  // (ours) the radar left to right, like the 3D view in the mirror world (g_race_options & 0x10)
     // The end of the race (race_end_screen): 1 finished (won = first), 2 out of time.
     int end = 0;
     bool won = false;

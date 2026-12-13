@@ -126,13 +126,31 @@ TEST_CASE("menu: main page letters, options and the normal game flow") {
     run(m, 1, enter);
     run(m, 100);
     CHECK(m.mode == 2);
+    m.set_mirror(true);  // OPTIONS' MIRROR: the MIRRO cheat's bit
     run(m, 1, enter);
     REQUIRE(m.race.has_value());
+    CHECK(m.race->race_options == 0x10);
     CHECK(m.race->map == 2);
     CHECK(m.race->car == 0);
     CHECK(m.race->laps == 3);
     CHECK(!m.race->high_detail);
     CHECK(m.race->name == "BAA");
+}
+
+TEST_CASE("menu: OPTIONS' MIRROR is the MIRRO cheat's mirror world") {
+    if (!scr::find_game_dir()) SKIP("original game data not present");
+    auto a = load_menu();
+    REQUIRE(a.has_value());
+    scr::Menu m(*a);
+    scr::ChoiceFile c;
+    c.mirror = 1;
+    m.load_choice(c);
+    CHECK(m.mirror());
+    CHECK(m.pages[1][scr::Menu::kMirrorLine].action == 1234);  // (MIRROR OFF / ON)
+    CHECK(m.pages[1][scr::Menu::kMirrorLine].max == 1);
+    CHECK(m.save_choice().mirror == 1);
+    m.set_mirror(false);
+    CHECK(m.save_choice().mirror == 0);
 }
 
 TEST_CASE("menu: championship steps, standings and qualifying") {
@@ -237,6 +255,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     c.music_midi = 1;
     c.set(0x14, 2);
     c.video.lighting = 2;
+    c.mirror = 1;
     c.paint[scr::TintTable::at(3, 1, 2)] = 5;
     c.paint[scr::TintTable::at(3, 1, scr::kTintWheels)] = 7;
     REQUIRE(c.save(path.string()));
@@ -253,13 +272,14 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
         CHECK(v[0] == 5);
         CHECK(v[1] == 2);  // (lighting)
     }
-    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (27 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting
+    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (28 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting, mirror
     scr::ChoiceFile d;
     REQUIRE(d.load(path.string()));
     CHECK((d.volume == std::array<int32_t, 4>{3, 0, 7, 10}));
     CHECK(d.music_midi == 1);
     CHECK(d.get(0x14) == 2);
     CHECK(d.video.lighting == 2);
+    CHECK(d.mirror == 1);
     CHECK(d.paint[scr::TintTable::at(3, 1, 2)] == 5);
     CHECK(d.paint[scr::TintTable::at(3, 1, scr::kTintWheels)] == 7);
     // only the four volumes (as the first version wrote them): CD music
@@ -306,8 +326,8 @@ TEST_CASE("menu: OPTIONS > SOUND sets the four volumes and the music source") {
     press([](scr::MenuKeys& k) { k.enter = true; });  // OPTIONS
     REQUIRE(m.page == 1);
     // DIFFICULTY, LAPS, VIDEO (with the DETAIL), SOUND (in place of SPEECH and MUSIC), CONTROLS,
-    // VIEW RECORDS
-    CHECK(m.pages[1].size() == 6);
+    // MIRROR, VIEW RECORDS
+    CHECK(m.pages[1].size() == 7);
     for (int i = 0; i < 3; ++i) press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // SOUND
     REQUIRE(m.page == 7);
