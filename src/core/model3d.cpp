@@ -515,3 +515,54 @@ void compute_bounds(Model& model) {
 }
 
 } // namespace scr
+
+namespace scr {
+
+Model mirror_model(const Model& model) {
+    // which draw order the eye at (-x, y, z) uses for each the eye at (x, y, z) uses
+    std::array<int, 16> other{};
+    for (int i = 0; i < 16; ++i) other[size_t(i)] = i;
+    for (int deg = 0; deg < 360; ++deg)
+        for (const float y : {1.0f, -1.0f}) {
+            const double a = (double(deg) + 0.5) * 3.14159265358979 / 180.0;
+            const float x = float(std::cos(a)) * 1000.0f, z = float(std::sin(a)) * 1000.0f;
+            other[size_t(draw_order_index(x, y, z))] = draw_order_index(-x, y, z);
+        }
+    const auto flip = [](int v) { return int16_t(std::clamp(-v, -32767, 32767)); };
+    const auto mirror_part = [&](Part& p) {
+        for (Vec3i16& v : p.vertices) v.x = flip(v.x);
+        p.offset[0] = -p.offset[0];
+        p.angles[1] = -p.angles[1];  // (a turn about y or z goes the other way in the mirror)
+        p.angles[2] = -p.angles[2];
+        for (auto& n : p.vertex_normals) n[0] = -n[0];
+        p.center[0] = -p.center[0];
+        p.bound_x = flip(p.bound_x);
+        for (Face& f : p.faces) {
+            const int n = std::min<int>(f.count, 6);
+            std::reverse(f.vtx.begin(), f.vtx.begin() + n);
+            std::reverse(f.smooth.begin(), f.smooth.begin() + n);
+            f.normal[0] = -f.normal[0];
+            for (auto& c : f.smooth) c[0] = -c[0];
+            // open edges: edge i (corner i to i + 1) is now edge n - 2 - i
+            uint8_t open = 0;
+            for (int i = 0; i < n; ++i)
+                if (f.open_edges >> i & 1) open |= uint8_t(1u << ((2 * n - 2 - i) % n));
+            f.open_edges = open;
+            uint16_t lists = 0;
+            for (int i = 0; i < 16; ++i)
+                if (f.lists >> i & 1) lists |= uint16_t(1u << other[size_t(i)]);
+            f.lists = lists;
+        }
+        std::array<std::vector<uint16_t>, 16> orders;
+        for (int i = 0; i < 16; ++i) orders[size_t(other[size_t(i)])] = p.draw_order[size_t(i)];
+        p.draw_order = std::move(orders);
+    };
+    Model m = model;
+    for (Part& p : m.parts) mirror_part(p);
+    for (auto& lod : m.lods)
+        for (LodPart& lp : lod)
+            if (lp.present) mirror_part(lp.part);
+    return m;
+}
+
+} // namespace scr

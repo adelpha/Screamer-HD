@@ -289,6 +289,15 @@ int HudSurface::text(const HudFonts& f, int x, int y, const std::string& str, in
     for (const auto& g : fn.glyphs) maxw = std::max(maxw, g[0]);
     const int cell = maxw + 2;  // monospaced cells (control char 1)
     bool mono = false, pad = true;
+    // mirrored: each run of pixels drawn at its mirror place within [x0, x0 + total)
+    const int x0 = x, total = mirror_text_ ? measure(f, str, font) : 0;
+    const auto put = [&](int rx, int ry, uint8_t* c, int n) {
+        if (mirror_text_) {
+            std::reverse(c, c + n);
+            rx = 2 * x0 + total - rx - n;
+        }
+        run(rx, ry, c, n);
+    };
     for (unsigned char ch : str) {
         const int c = int(ch);
         if (c < fn.first || c >= fn.first + fn.count) {
@@ -315,11 +324,11 @@ int HudSurface::text(const HudFonts& f, int x, int y, const std::string& str, in
                     if (!len) from = px;
                     colors[len++] = uint8_t(v | (mode << 4));
                 } else if (len) {
-                    run(gx + from, y + r, colors, len);
+                    put(gx + from, y + r, colors, len);
                     len = 0;
                 }
             }
-            if (len) run(gx + from, y + r, colors, len);
+            if (len) put(gx + from, y + r, colors, len);
         }
         x += mono ? cell : w + 1 + (pad ? 1 : 0);
     }
