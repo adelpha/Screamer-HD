@@ -678,6 +678,7 @@ uniform vec4 u_sun_disc;     // (ours) towards the sun, how bright its disc (0: 
 uniform vec3 u_sun_shift;    // (ours) the sun's colour against the usual one, less 1 (0: the usual)
 uniform int u_moon_on;        // (ours) the sun is a moon: 1 its picture and a faint white glow, 2 the glow only
 uniform float u_moon_size;   // and its size: tan of half its width
+uniform float u_moon_show;   // and how much its picture shows (the SUN option, not the track's sun strength: a dim moon light still shows a solid moon)
 #ifdef MOON_SKY
 uniform sampler2D u_moon;    // (the sky's programs) its picture, the moon filling it
 #endif
@@ -702,7 +703,7 @@ vec3 with_sun(vec3 c, vec3 d) {
     vec3 up = cross(right, s);
     vec2 p = vec2(dot(n, right), dot(n, up)) / (max(k, 0.01) * u_moon_size);
     vec4 m = texture(u_moon, vec2(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y));
-    if (u_moon_on == 1 && k > 0.0 && max(abs(p.x), abs(p.y)) < 1.0) c = mix(c, m.rgb, m.a * min(u_sun_disc.w, 1.0));
+    if (u_moon_on == 1 && k > 0.0 && max(abs(p.x), abs(p.y)) < 1.0) c = mix(c, m.rgb, m.a * min(u_moon_show, 1.0));
 #endif
     // a faint white glow round it
     if (k > 0.0) c += vec3(0.85, 0.9, 1.0) * (pow(k, 6000.0) * 0.12 + pow(k, 1200.0) * 0.06 + pow(k, 150.0) * 0.025) * u_sun_disc.w;
@@ -2514,7 +2515,7 @@ struct GlScene::Impl {
     float sun_rgb[3] = {1.0f, 1.0f, 1.0f};  // its colour against the usual warm white (set_sun)
     // the sky's uniforms in each program (sky pass, scene)
     struct SkyLoc {
-        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1, sun_shift = -1, moon_on = -1, moon_size = -1;
+        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1, sun_shift = -1, moon_on = -1, moon_size = -1, moon_show = -1;
         void find(GLuint p) {
             has_pano = gl::GetUniformLocation(p, "u_has_pano");
             sky = gl::GetUniformLocation(p, "u_sky");
@@ -2532,7 +2533,8 @@ struct GlScene::Impl {
             sun_shift = gl::GetUniformLocation(p, "u_sun_shift");
             moon_on = gl::GetUniformLocation(p, "u_moon_on");
             moon_size = gl::GetUniformLocation(p, "u_moon_size");
-            if (const GLint moon = gl::GetUniformLocation(p, "u_moon"); moon >= 0) gl::Uniform1i(moon, kMoonUnit);
+            moon_show = gl::GetUniformLocation(p, "u_moon_show");
+            if (const GLint moon_tex_loc = gl::GetUniformLocation(p, "u_moon"); moon_tex_loc >= 0) gl::Uniform1i(moon_tex_loc, kMoonUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
@@ -4114,6 +4116,7 @@ struct GlScene::Impl {
             gl::Uniform3f(s_.sun_shift, sun_rgb[0] - 1.0f, sun_rgb[1] - 1.0f, sun_rgb[2] - 1.0f);
             gl::Uniform1i(s_.moon_on, moon ? (moon_tex ? 1 : 2) : 0);
             gl::Uniform1f(s_.moon_size, kMoonRadius);
+            gl::Uniform1f(s_.moon_show, f.backdrop ? 0.0f : sun_disc);
             if (count == 1) {
                 const Mat3 v = view_matrix(cams[0]);
                 gl::UniformMatrix3fv(s_.cam, 1, GL_FALSE, &v.m[0][0]);
