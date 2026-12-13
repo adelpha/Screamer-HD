@@ -144,6 +144,10 @@ public:
     // (premultiplied: each texel's colour times how strong, alpha 255)
     std::optional<RgbaImage> load_bloom(uint64_t hash, int frame) const;
     bool any_bloom() const { return !bloom_.empty(); }
+    // (whether the frame has an _emit, _fullbright or _bloom map of its own, not just the one for all frames)
+    bool own_emit(uint64_t hash, int frame) const { return own(emit_, hash, frame); }
+    bool own_fullbright(uint64_t hash, int frame) const { return own(fullbright_, hash, frame); }
+    bool own_bloom(uint64_t hash, int frame) const { return own(bloom_, hash, frame); }
     // (ours) Where a car's brake lights are (_glow: its opaque texels), for the hardware renderer's
     // brake light glow; the frames whose maps there are (-1: one for them all).
     std::vector<int> glow_frames(uint64_t hash) const;
@@ -163,6 +167,10 @@ public:
     std::string path(uint64_t hash, int frame = 0) const;
 
 private:
+    static bool own(const std::map<uint64_t, std::map<int, std::string>>& maps, uint64_t hash, int frame) {
+        const auto it = maps.find(hash);
+        return it != maps.end() && it->second.count(frame) > 0;
+    }
     std::string dir_;
     // per hash: the file for every frame (key -1: for all frames)
     std::map<uint64_t, std::map<int, std::string>> files_;

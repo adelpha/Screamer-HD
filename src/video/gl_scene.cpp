@@ -3919,23 +3919,35 @@ struct GlScene::Impl {
                 bool any = false, any_layers = false, any_gloss = false, any_emit = false, any_fb = false, any_bloom = false;
                 std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames)), fb_imgs(static_cast<size_t>(frames));
                 std::vector<RgbaImage> bl_imgs(static_cast<size_t>(frames));
+                // (a frame without an _emit, _fullbright or _bloom map of its own takes that of another
+                // frame showing the same picture before the one for all frames: the frame list often
+                // repeats pictures, which texextract writes once)
+                const auto same_picture = [&](int f, auto own) {
+                    if (own(h, f)) return f;
+                    for (int k = 0; k < frames; ++k)
+                        if (k != f && m.frame_pixels[size_t(k)] == m.frame_pixels[size_t(f)] && own(h, k)) return k;
+                    return f;
+                };
                 for (int f = 0; f < frames; ++f) {
-                    if (pack->has_bloom(h, f)) {
-                        if (auto img = pack->load_bloom(h, f); img && img->width > 0 && img->height > 0) {
+                    const int fb_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_fullbright(hh, k); });
+                    const int bl_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_bloom(hh, k); });
+                    const int em_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_emit(hh, k); });
+                    if (pack->has_bloom(h, bl_f)) {
+                        if (auto img = pack->load_bloom(h, bl_f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
                             bl_imgs[size_t(f)] = std::move(*img);
                             any_bloom = true;
                         }
                     }
-                    if (pack->has_fullbright(h, f)) {
-                        if (auto img = pack->load_fullbright(h, f); img && img->width > 0 && img->height > 0) {
+                    if (pack->has_fullbright(h, fb_f)) {
+                        if (auto img = pack->load_fullbright(h, fb_f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
                             fb_imgs[size_t(f)] = std::move(*img);
                             any_fb = true;
                         }
                     }
-                    if (pack->has_emit(h, f)) {
-                        if (auto img = pack->load_emit(h, f); img && img->width > 0 && img->height > 0) {
+                    if (pack->has_emit(h, em_f)) {
+                        if (auto img = pack->load_emit(h, em_f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
                             em_imgs[size_t(f)] = std::move(*img);
                             any_emit = true;
