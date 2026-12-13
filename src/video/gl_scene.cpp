@@ -35,6 +35,10 @@ constexpr float kAngle = 6.28318530718f / 2048.0f;
 constexpr unsigned char kStudioPng[] = {
 #include "studio_png.inc"
 };
+// assets/moon.png (StOo's), as it is
+constexpr unsigned char kMoonPng[] = {
+#include "moon_png.inc"
+};
 constexpr int kMaxGroups = 11;
 constexpr int kCubeUnit = 15;  // the reflections' cube (after the groups' units)
 constexpr int kFirstGroupUnit = 4;
@@ -52,6 +56,8 @@ constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  //
 constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
 constexpr int kScreenUnit = 32;  // (ours) the live screen's picture
+constexpr int kMoonUnit = 33;    // (ours) the moon's picture (the sky's programs only)
+constexpr float kMoonRadius = 0.0262f;  // (ours) the moon's size in the sky: tan of half its width (3 degrees across)
 constexpr int kBakeUnit = 30;
 // (ours) a texture with holes over less than this share of it is a solid surface (a wall's
 // battlements), lit on its side towards the sun only; more (a tree's, a fence's) a card, lit from either
@@ -670,6 +676,12 @@ uniform vec4 u_sky_proj;     // cx, cy, fx, fy
 uniform mat3 u_sky_cam;      // (the picture) its camera -> world
 uniform vec4 u_sun_disc;     // (ours) towards the sun, how bright its disc (0: none)
 uniform vec3 u_sun_shift;    // (ours) the sun's colour against the usual one, less 1 (0: the usual)
+uniform int u_moon_on;        // (ours) the sun is a moon: 1 its picture and a faint white glow, 2 the glow only
+uniform float u_moon_size;   // and its size: tan of half its width
+uniform float u_moon_show;   // and how much its picture shows (the SUN option, not the track's sun strength: a dim moon light still shows a solid moon)
+#ifdef MOON_SKY
+uniform sampler2D u_moon;    // (the sky's programs) its picture, the moon filling it
+#endif
 // the sun in the sky: a small bright disc, a glow round it and a wide faint halo
 vec3 sun_disc(vec3 d) {
     if (u_sun_disc.w <= 0.0) return vec3(0.0);
@@ -678,6 +690,30 @@ vec3 sun_disc(vec3 d) {
     float disc = smoothstep(0.99986, 0.99992, c);  // (about 0.9 degrees across)
     vec3 glow = vec3(1.0, 0.9, 0.7) * (1.0 + u_sun_shift) * (pow(c, 2000.0) * 0.6 + pow(c, 200.0) * 0.25 + pow(c, 24.0) * 0.12);
     return (vec3(1.0, 0.98, 0.92) * (1.0 + u_sun_shift) * disc * 1.5 + glow) * u_sun_disc.w;
+}
+// the sky's colour c towards d with the sun (or the moon) over it
+vec3 with_sun(vec3 c, vec3 d) {
+    if (u_moon_on == 0) return min(c + sun_disc(d), vec3(1.0));
+    if (u_sun_disc.w <= 0.0) return c;
+    vec3 n = normalize(d), s = u_sun_disc.xyz;
+    float k = dot(n, s);
+#ifdef MOON_SKY
+    // its picture, laid square to the way to it (the picture's top towards the sky's top)
+    vec3 right = abs(s.y) < 0.999 ? normalize(cross(s, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
+    vec3 up = cross(right, s);
+    vec2 p = vec2(dot(n, right), dot(n, up)) / (max(k, 0.01) * u_moon_size);
+    vec4 m = texture(u_moon, vec2(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y));
+    float inside = 0.0;
+    if (u_moon_on == 1 && k > 0.0 && max(abs(p.x), abs(p.y)) < 1.0) {
+        inside = m.a * min(u_moon_show, 1.0);
+        c = mix(c, m.rgb, inside);
+    }
+#else
+    float inside = 0.0;
+#endif
+    // a soft white glow round it (as the SUN option, not the moon's dim light; not over the moon)
+    if (k > 0.0) c += vec3(0.85, 0.9, 1.0) * (pow(k, 3000.0) * 0.4 + pow(k, 600.0) * 0.2 + pow(k, 120.0) * 0.07) * min(u_moon_show, 1.0) * (1.0 - inside);
+    return min(c, vec3(1.0));
 }
 vec3 sky_of(vec3 d) {
     vec2 size = vec2(textureSize(u_pano_rgb, 0));
@@ -698,14 +734,14 @@ vec3 sky_color(vec2 frag) {
     vec3 ray = vec3((u_sky_proj.x - frag.x) / u_sky_proj.z, (u_sky_proj.y - frag.y) / u_sky_proj.w, -1.0);
     if (u_sky_dir != 0) {
         vec3 d = u_sky_face[v_face] * ray;
-        if (u_has_pano != 0) return min(sky_of(d) + sun_disc(d), vec3(1.0));
-        return min(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb + sun_disc(d), vec3(1.0));
+        if (u_has_pano != 0) return with_sun(sky_of(d), d);
+        return with_sun(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb, d);
     }
-    vec3 sun = sun_disc(u_sky_cam * ray);
+    vec3 d = u_sky_cam * ray;
     vec2 p;
     if (u_has_pano != 0 && u_has_rgb != 0 && sky_pos(frag, p))
-        return min(texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb + sun, vec3(1.0));
-    return min(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb + sun, vec3(1.0));
+        return with_sun(texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb, d);
+    return with_sun(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb, d);
 }
 )";
 
@@ -759,6 +795,7 @@ uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z,
 flat in float v_emit;         // (ours) the emission map's layer (-1: none)
 uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
 uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
+uniform float u_lamp_dim;     // (ours) how much the open sky outshines the lamps (0.75 by day, less at night)
 uniform vec3 u_light_sun;     // the sun's light: its colour times how strong
 uniform vec3 u_light_sky, u_light_ground;  // the light from the sky above and the ground below
 uniform vec3 u_cam_world;     // the camera (world): the lamps are in world terms
@@ -1052,7 +1089,7 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, 
     vec3 amb = mix(u_light_ground, u_light_sky, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(0.5, 1.0, open);
     // (what moves keeps some of the sky's light off what is under it too)
     vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
-    l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - 0.75 * open);  // (in the open the day outshines them)
+    l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - u_lamp_dim * open);  // (in the open the day outshines them)
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
 }
@@ -1565,13 +1602,14 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
-        GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
+        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
             u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
             u_lighting = gl::GetUniformLocation(p, "u_lighting");
             u_lamps_only = gl::GetUniformLocation(p, "u_lamps_only");
+            u_lamp_dim = gl::GetUniformLocation(p, "u_lamp_dim");
             u_light_sun = gl::GetUniformLocation(p, "u_light_sun");
             u_sun_shift = gl::GetUniformLocation(p, "u_sun_shift");
             u_light_sky = gl::GetUniformLocation(p, "u_light_sky");
@@ -1746,6 +1784,7 @@ struct GlScene::Impl {
     // emission maps make.
     float lighting = 0;
     bool lamps_only = false;  // (to look at) only the lamps' light, on grey
+    float ambient[3] = {1.0f, 1.0f, 1.0f};  // (ours, set_ambient) the track's light from all round, times this
     GLuint csm_prog = 0, csm_fbo = 0, csm_tex = 0;
     GLint csm_mat_loc = -1, csm_cam_loc = -1, csm_anim_loc = -1;
     bool csm_ready = false;
@@ -2114,8 +2153,10 @@ struct GlScene::Impl {
         const float direct = (1.08f - amb) / std::max(sun[1], 0.35f) * strength;
         gl::Uniform3f(l.u_sun, sun[0], sun[1], sun[2]);
         gl::Uniform3f(l.u_light_sun, 1.0f * direct * sun_rgb[0], 0.96f * direct * sun_rgb[1], 0.88f * direct * sun_rgb[2]);
-        gl::Uniform3f(l.u_light_sky, 0.92f * amb, 0.98f * amb, 1.1f * amb);
-        gl::Uniform3f(l.u_light_ground, 0.82f * amb, 0.78f * amb, 0.72f * amb);
+        gl::Uniform3f(l.u_light_sky, 0.92f * amb * ambient[0], 0.98f * amb * ambient[1], 1.1f * amb * ambient[2]);
+        gl::Uniform3f(l.u_light_ground, 0.82f * amb * ambient[0], 0.78f * amb * ambient[1], 0.72f * amb * ambient[2]);
+        // (a darker sky outshines the lamps less)
+        gl::Uniform1f(l.u_lamp_dim, 0.75f * std::clamp((ambient[0] + ambient[1] + ambient[2]) / 3.0f, 0.0f, 1.0f));
         // the lamps (their grid)
         gl::Uniform3f(l.u_cam_world, float(cam.x), float(cam.y), float(cam.z));
         gl::Uniform4f(l.u_lgrid, lamp_grid_at[0], lamp_grid_at[1], lamp_grid_at[2], 0.0f);
@@ -2485,7 +2526,7 @@ struct GlScene::Impl {
     float sun_rgb[3] = {1.0f, 1.0f, 1.0f};  // its colour against the usual warm white (set_sun)
     // the sky's uniforms in each program (sky pass, scene)
     struct SkyLoc {
-        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1, sun_shift = -1;
+        GLint has_pano = -1, sky = -1, fill = -1, wide = -1, a = -1, b = -1, rot = -1, has_rgb = -1, dir = -1, face = -1, proj = -1, cam = -1, sun = -1, sun_shift = -1, moon_on = -1, moon_size = -1, moon_show = -1;
         void find(GLuint p) {
             has_pano = gl::GetUniformLocation(p, "u_has_pano");
             sky = gl::GetUniformLocation(p, "u_sky");
@@ -2501,6 +2542,10 @@ struct GlScene::Impl {
             cam = gl::GetUniformLocation(p, "u_sky_cam");
             sun = gl::GetUniformLocation(p, "u_sun_disc");
             sun_shift = gl::GetUniformLocation(p, "u_sun_shift");
+            moon_on = gl::GetUniformLocation(p, "u_moon_on");
+            moon_size = gl::GetUniformLocation(p, "u_moon_size");
+            moon_show = gl::GetUniformLocation(p, "u_moon_show");
+            if (const GLint moon_tex_loc = gl::GetUniformLocation(p, "u_moon"); moon_tex_loc >= 0) gl::Uniform1i(moon_tex_loc, kMoonUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano_rgb"), 2);
         }
     };
@@ -2627,6 +2672,7 @@ struct GlScene::Impl {
         if (pano_tex) glDeleteTextures(1, &pano_tex);
         if (pano_rgb_tex) glDeleteTextures(1, &pano_rgb_tex);
         if (backdrop_tex) glDeleteTextures(1, &backdrop_tex);
+        if (moon_tex) glDeleteTextures(1, &moon_tex);
         if (backdrop_prog) gl::DeleteProgram(backdrop_prog);
         free_target();
         swap_screen();
@@ -2726,6 +2772,34 @@ struct GlScene::Impl {
     float blur_strength = 0;
     float sheen = 0;  // the road's sheen (set_road_sheen)
     float sun_disc = 0;  // the sun in the sky (set_sun_disc)
+    // (ours) the sun as a moon (set_moon), and its picture (the texture folder's moon.png, else
+    // assets/moon.png), made at its first frame after either changes
+    bool moon = false, moon_made = false;
+    GLuint moon_tex = 0;
+    void ensure_moon() {
+        if (!moon || moon_made) return;
+        moon_made = true;
+        if (moon_tex) glDeleteTextures(1, &moon_tex);
+        moon_tex = 0;
+        const std::string file = pack ? pack->moon() : std::string();
+        SurfacePtr s = file.empty() ? nullptr : load_image_rgba(file);
+        if (!file.empty() && !s) SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
+        if (!s) {
+            SurfacePtr raw(SDL_LoadSurface_IO(SDL_IOFromConstMem(kMoonPng, sizeof kMoonPng), true));
+            if (raw) s.reset(SDL_ConvertSurface(raw.get(), SDL_PIXELFORMAT_RGBA32));
+        }
+        if (!s) return;
+        std::vector<uint8_t> px(size_t(s->w) * size_t(s->h) * 4);
+        for (int y = 0; y < s->h; ++y)
+            std::memcpy(px.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch), size_t(s->w) * 4);
+        moon_tex = make_texture_2d(GL_RGBA8, s->w, s->h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl::GenerateMipmap(GL_TEXTURE_2D);
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMoonUnit));
+        glBindTexture(GL_TEXTURE_2D, moon_tex);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
     // its flare: the last picture's query of how much of it shows
     // (ours) The brake lights' glow (set_brake_glow): where each car's are (found in its textures:
     // the texels that light up red when it brakes), and the program that draws their halos.
@@ -3034,7 +3108,7 @@ struct GlScene::Impl {
     // over the picture (its colour texture's framebuffer)
     void draw_flare(const SceneFrame& f) {
         float x, y, radius;
-        const float amount = flare_shows * sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
+        const float amount = moon ? 0.0f : flare_shows * sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
         if (!flare_prog || amount <= 0.002f || !sun_on_screen(f, x, y, radius)) return;
         const gl::GpuZone z("sun flare");
         gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -4051,6 +4125,9 @@ struct GlScene::Impl {
             const float strength = f.backdrop ? 0.0f : sun_disc * std::clamp(sun_strength, 0.0f, 1.0f);
             gl::Uniform4f(s_.sun, sun[0], sun[1], sun[2], strength);
             gl::Uniform3f(s_.sun_shift, sun_rgb[0] - 1.0f, sun_rgb[1] - 1.0f, sun_rgb[2] - 1.0f);
+            gl::Uniform1i(s_.moon_on, moon ? (moon_tex ? 1 : 2) : 0);
+            gl::Uniform1f(s_.moon_size, kMoonRadius);
+            gl::Uniform1f(s_.moon_show, f.backdrop ? 0.0f : sun_disc);
             if (count == 1) {
                 const Mat3 v = view_matrix(cams[0]);
                 gl::UniformMatrix3fv(s_.cam, 1, GL_FALSE, &v.m[0][0]);
@@ -4160,6 +4237,7 @@ struct GlScene::Impl {
             glDrawArrays(GL_TRIANGLES, 0, 3);
             return;
         }
+        ensure_moon();
         gl::UseProgram(sky_prog);
         gl::ActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, palette_tex);
@@ -4269,7 +4347,9 @@ bool GlScene::init() {
                                 (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "");
     d.glass_ok = fs_units >= 19;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
-    d.sky_prog = gl::make_program("sky", Impl::vertex_source(kSkyVs, false).c_str(), (version + kSkyFunc + kSkyFs).c_str());
+    // (the sky's programs draw the moon's picture; the others, whose fog is the sky, its glow only)
+    const std::string sky_version = version + (all_units > kMoonUnit ? "#define MOON_SKY\n" : "");
+    d.sky_prog = gl::make_program("sky", Impl::vertex_source(kSkyVs, false).c_str(), (sky_version + kSkyFunc + kSkyFs).c_str());
     d.backdrop_prog = gl::make_program("backdrop", Impl::vertex_source(kSkyVs, false).c_str(), kBackdropFs);
     if (d.backdrop_prog) {
         gl::UseProgram(d.backdrop_prog);
@@ -4335,7 +4415,7 @@ bool GlScene::init() {
                     layers = layers || std::strcmp(e, "GL_ARB_shader_viewport_layer_array") == 0;
             if (layers) {
                 d.layer_track_prog = gl::make_program("track (layers)", Impl::vertex_source(kTrackVs, true).c_str(), (version + kSkyFunc + kSceneFs).c_str());
-                d.layer_sky_prog = gl::make_program("sky (layers)", Impl::vertex_source(kSkyVs, true).c_str(), (version + kSkyFunc + kSkyFs).c_str());
+                d.layer_sky_prog = gl::make_program("sky (layers)", Impl::vertex_source(kSkyVs, true).c_str(), (sky_version + kSkyFunc + kSkyFs).c_str());
                 if (d.object_prog) d.layer_object_prog = gl::make_program("objects (layers)", Impl::vertex_source(kObjectVs, true).c_str(), (version + kSkyFunc + kSceneFs).c_str());
                 if (d.layer_object_prog) {
                     gl::UseProgram(d.layer_object_prog);
@@ -4420,11 +4500,19 @@ void GlScene::set_live_screen(int material, bool into) {
 void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
 
 void GlScene::set_sun_disc(float strength) { d_->sun_disc = std::max(0.0f, strength); }
+void GlScene::set_moon(bool on) {
+    if (on != d_->moon) d_->moon_made = false;
+    d_->moon = on;
+}
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
 void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
 void GlScene::set_fresnel(float head_on, float glancing) {
     d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
     d_->fresnel[1] = std::clamp(glancing, 0.0f, 1.0f);
+}
+
+void GlScene::set_ambient(const float rgb[3]) {
+    for (int i = 0; i < 3; ++i) d_->ambient[i] = std::max(0.0f, rgb[i]);
 }
 
 void GlScene::set_lighting(float strength, bool lamps_only) {
@@ -4597,7 +4685,7 @@ void GlScene::set_textures(std::shared_ptr<const TexturePack> pack) {
     if (pack == d_->pack) return;
     d_->pack = std::move(pack);
     d_->pack_changed = d_->pano_pack_changed = true;
-    d_->studio_made = false;
+    d_->studio_made = d_->moon_made = false;
 }
 
 void GlScene::set_quality(const Quality& q) { d_->quality = q; }
@@ -4645,6 +4733,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     glDepthMask(GL_TRUE);
     glClearDepth(0.0);
     glClear(GL_DEPTH_BUFFER_BIT);
+    d.ensure_moon();
     d.bind_scene_textures();
     gl::BindVertexArray(d.sky_vao);
     gl::UseProgram(d.layer_sky_prog);
@@ -5297,7 +5386,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
         gl::DrawBuffers(1, &picture_buffer);
     }
-    const bool flare = !cube && !d.screen_pass && !f.backdrop && d.sun_disc > 0;
+    const bool flare = !cube && !d.screen_pass && !f.backdrop && d.sun_disc > 0 && !d.moon;
     if (flare) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
         d.test_sun(f, samples);

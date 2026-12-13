@@ -269,6 +269,9 @@ public:
     virtual void set_road_sheen(float /* strength */) {}
     // (ours) The sun drawn in the sky where set_sun puts it: a disc and a soft halo; 0 off.
     virtual void set_sun_disc(float /* strength */) {}
+    // (ours) The sun is a moon (the night track): drawn as a picture (moon.png) with a faint white
+    // glow, and no lens flare.
+    virtual void set_moon(bool /* on */) {}
     // (ours) A glow about the cars' brake lights while they brake: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
     // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)
@@ -279,6 +282,9 @@ public:
     // and lamps where the emission maps glow; the original's painted shadow faces go. 0 off.
     // lamps_only (to look at): only the lamps' light, on grey.
     virtual void set_lighting(float /* strength */, bool /* lamps_only */) {}
+    // (ours) The lighting's light from all round (sky and ground) times this colour (1 1 1: as it is;
+    // the night track's darker and bluer).
+    virtual void set_ambient(const float /* rgb */[3]) {}
     // (ours) The lighting's baked light (core/light_bake.h): kept in dir ("": not kept); wait: made
     // at once, before the frame that needs it (else on a thread, the live lamps until it is done).
     virtual void set_bake(const std::string& /* dir */, bool /* wait */) {}
