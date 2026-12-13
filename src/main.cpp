@@ -1354,16 +1354,18 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // strong. No sky shows its sun, so these were set by eye against the painted shadows; photo
     // mode's N puts it where the camera looks, kept in SUNS.TXT beside CHOICE.DAT. A line of it:
     // the track, towards the sun (x y z), how strong, then its colour (red green blue, 0-255) if wanted,
-    // then "moon" or "sun" if wanted (what the sky shows there; the night track's is a moon).
+    // then "moon" or "sun" if wanted (what the sky shows there; the night track's is a moon), then
+    // "ambient" and a colour (red green blue, 1 1 1 as it is) for the light from all round if wanted.
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
         float rgb[3] = {255.0f, 245.0f, 224.0f};  // (the usual warm white)
         bool moon = false;
+        float ambient[3] = {1.0f, 1.0f, 1.0f};  // (the hardware renderer's lighting: sky and ground light times this)
     };
     std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
                                     {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
                                     {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f}},
-                                    {"MAP4", {0.7483f, 0.2079f, -0.6299f, 0.25f, {255.0f, 245.0f, 224.0f}, true}},  // (the night track: a moon, 12 degrees up so the race camera sees it)
+                                    {"MAP4", {0.7483f, 0.2079f, -0.6299f, 0.25f, {255.0f, 245.0f, 224.0f}, true, {0.5f, 0.55f, 0.7f}}},  // (the night track: a moon, 12 degrees up so the race camera sees it)
                                     {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f}},
                                     {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f}}};
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
@@ -1374,20 +1376,30 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             std::string name;
             Sun s;
             if (!(words >> name >> s.x >> s.y >> s.z >> s.strength)) continue;
-            if (const auto known = suns.find(name); known != suns.end()) s.moon = known->second.moon;
+            if (const auto known = suns.find(name); known != suns.end()) {
+                s.moon = known->second.moon;
+                std::copy(std::begin(known->second.ambient), std::end(known->second.ambient), s.ambient);
+            }
             float rgb[3];
             if (words >> rgb[0] >> rgb[1] >> rgb[2])
                 for (int i = 0; i < 3; ++i) s.rgb[i] = std::clamp(rgb[i], 0.0f, 1000.0f);
-            std::string kind;
-            if (words >> kind) s.moon = kind == "moon" ? true : kind == "sun" ? false : s.moon;
+            for (std::string kind; words >> kind;) {
+                if (kind == "moon" || kind == "sun") s.moon = kind == "moon";
+                float a[3];
+                if (kind == "ambient" && words >> a[0] >> a[1] >> a[2])
+                    for (int i = 0; i < 3; ++i) s.ambient[i] = std::clamp(a[i], 0.0f, 4.0f);
+            }
             suns[name] = s;
         }
     }
     const auto save_suns = [&]() {
         if (suns_path.empty()) return;
         std::ofstream out(suns_path);
-        for (const auto& [name, s] : suns)
-            out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << ' ' << s.rgb[0] << ' ' << s.rgb[1] << ' ' << s.rgb[2] << (s.moon ? " moon" : "") << '\n';
+        for (const auto& [name, s] : suns) {
+            out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << ' ' << s.rgb[0] << ' ' << s.rgb[1] << ' ' << s.rgb[2] << (s.moon ? " moon" : "");
+            if (s.ambient[0] != 1.0f || s.ambient[1] != 1.0f || s.ambient[2] != 1.0f) out << " ambient " << s.ambient[0] << ' ' << s.ambient[1] << ' ' << s.ambient[2];
+            out << '\n';
+        }
     };
     const auto update_textures = [&]() {
         if (opt.textures && !texture_pack) {
@@ -2756,6 +2768,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
                     hw_sink->set_moon(s.moon);
+                    hw_sink->set_ambient(s.ambient);
                     hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_self_shadow(opt.self_shadow);
                     hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);

@@ -282,6 +282,9 @@ public:
     // and lamps where the emission maps glow; the original's painted shadow faces go. 0 off.
     // lamps_only (to look at): only the lamps' light, on grey.
     virtual void set_lighting(float /* strength */, bool /* lamps_only */) {}
+    // (ours) The lighting's light from all round (sky and ground) times this colour (1 1 1: as it is;
+    // the night track's darker and bluer).
+    virtual void set_ambient(const float /* rgb */[3]) {}
     // (ours) The lighting's baked light (core/light_bake.h): kept in dir ("": not kept); wait: made
     // at once, before the frame that needs it (else on a thread, the live lamps until it is done).
     virtual void set_bake(const std::string& /* dir */, bool /* wait */) {}

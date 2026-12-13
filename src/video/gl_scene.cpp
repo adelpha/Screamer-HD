@@ -703,10 +703,16 @@ vec3 with_sun(vec3 c, vec3 d) {
     vec3 up = cross(right, s);
     vec2 p = vec2(dot(n, right), dot(n, up)) / (max(k, 0.01) * u_moon_size);
     vec4 m = texture(u_moon, vec2(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y));
-    if (u_moon_on == 1 && k > 0.0 && max(abs(p.x), abs(p.y)) < 1.0) c = mix(c, m.rgb, m.a * min(u_moon_show, 1.0));
+    float inside = 0.0;
+    if (u_moon_on == 1 && k > 0.0 && max(abs(p.x), abs(p.y)) < 1.0) {
+        inside = m.a * min(u_moon_show, 1.0);
+        c = mix(c, m.rgb, inside);
+    }
+#else
+    float inside = 0.0;
 #endif
-    // a faint white glow round it
-    if (k > 0.0) c += vec3(0.85, 0.9, 1.0) * (pow(k, 6000.0) * 0.12 + pow(k, 1200.0) * 0.06 + pow(k, 150.0) * 0.025) * u_sun_disc.w;
+    // a soft white glow round it (as the SUN option, not the moon's dim light; not over the moon)
+    if (k > 0.0) c += vec3(0.85, 0.9, 1.0) * (pow(k, 3000.0) * 0.4 + pow(k, 600.0) * 0.2 + pow(k, 120.0) * 0.07) * min(u_moon_show, 1.0) * (1.0 - inside);
     return min(c, vec3(1.0));
 }
 vec3 sky_of(vec3 d) {
@@ -789,6 +795,7 @@ uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z,
 flat in float v_emit;         // (ours) the emission map's layer (-1: none)
 uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
 uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
+uniform float u_lamp_dim;     // (ours) how much the open sky outshines the lamps (0.75 by day, less at night)
 uniform vec3 u_light_sun;     // the sun's light: its colour times how strong
 uniform vec3 u_light_sky, u_light_ground;  // the light from the sky above and the ground below
 uniform vec3 u_cam_world;     // the camera (world): the lamps are in world terms
@@ -1082,7 +1089,7 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, 
     vec3 amb = mix(u_light_ground, u_light_sky, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(0.5, 1.0, open);
     // (what moves keeps some of the sky's light off what is under it too)
     vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
-    l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - 0.75 * open);  // (in the open the day outshines them)
+    l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - u_lamp_dim * open);  // (in the open the day outshines them)
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
 }
@@ -1595,13 +1602,14 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
-        GLint u_lamps_only = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
+        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
             u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
             u_lighting = gl::GetUniformLocation(p, "u_lighting");
             u_lamps_only = gl::GetUniformLocation(p, "u_lamps_only");
+            u_lamp_dim = gl::GetUniformLocation(p, "u_lamp_dim");
             u_light_sun = gl::GetUniformLocation(p, "u_light_sun");
             u_sun_shift = gl::GetUniformLocation(p, "u_sun_shift");
             u_light_sky = gl::GetUniformLocation(p, "u_light_sky");
@@ -1776,6 +1784,7 @@ struct GlScene::Impl {
     // emission maps make.
     float lighting = 0;
     bool lamps_only = false;  // (to look at) only the lamps' light, on grey
+    float ambient[3] = {1.0f, 1.0f, 1.0f};  // (ours, set_ambient) the track's light from all round, times this
     GLuint csm_prog = 0, csm_fbo = 0, csm_tex = 0;
     GLint csm_mat_loc = -1, csm_cam_loc = -1, csm_anim_loc = -1;
     bool csm_ready = false;
@@ -2144,8 +2153,10 @@ struct GlScene::Impl {
         const float direct = (1.08f - amb) / std::max(sun[1], 0.35f) * strength;
         gl::Uniform3f(l.u_sun, sun[0], sun[1], sun[2]);
         gl::Uniform3f(l.u_light_sun, 1.0f * direct * sun_rgb[0], 0.96f * direct * sun_rgb[1], 0.88f * direct * sun_rgb[2]);
-        gl::Uniform3f(l.u_light_sky, 0.92f * amb, 0.98f * amb, 1.1f * amb);
-        gl::Uniform3f(l.u_light_ground, 0.82f * amb, 0.78f * amb, 0.72f * amb);
+        gl::Uniform3f(l.u_light_sky, 0.92f * amb * ambient[0], 0.98f * amb * ambient[1], 1.1f * amb * ambient[2]);
+        gl::Uniform3f(l.u_light_ground, 0.82f * amb * ambient[0], 0.78f * amb * ambient[1], 0.72f * amb * ambient[2]);
+        // (a darker sky outshines the lamps less)
+        gl::Uniform1f(l.u_lamp_dim, 0.75f * std::clamp((ambient[0] + ambient[1] + ambient[2]) / 3.0f, 0.0f, 1.0f));
         // the lamps (their grid)
         gl::Uniform3f(l.u_cam_world, float(cam.x), float(cam.y), float(cam.z));
         gl::Uniform4f(l.u_lgrid, lamp_grid_at[0], lamp_grid_at[1], lamp_grid_at[2], 0.0f);
@@ -4498,6 +4509,10 @@ void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, o
 void GlScene::set_fresnel(float head_on, float glancing) {
     d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
     d_->fresnel[1] = std::clamp(glancing, 0.0f, 1.0f);
+}
+
+void GlScene::set_ambient(const float rgb[3]) {
+    for (int i = 0; i < 3; ++i) d_->ambient[i] = std::max(0.0f, rgb[i]);
 }
 
 void GlScene::set_lighting(float strength, bool lamps_only) {
