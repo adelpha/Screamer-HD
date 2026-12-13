@@ -18,7 +18,7 @@
 // MENU.TXT[index + value]; action 1234 (0x4d2) cycles the value (options).
 //   0 main: NORMAL GAME, CHAMPIONSHIP, SPECIAL MODES, NETWORK GAME, OPTIONS
 //   1 options: detail, difficulty, laps, speech, music, VIEW RECORDS (ours: difficulty, laps, VIDEO,
-//     SOUND, VIEW RECORDS; the detail is on VIDEO, speech and music are volumes on SOUND)
+//     SOUND, CONTROLS, VIEW RECORDS; the detail is on VIDEO, speech and music are volumes on SOUND)
 //   2 network, 3 championship (new/resume), 4 special modes, 5 network (new/resume),
 //   6 records (the six tracks), 7 (ours) SOUND: the four volumes (Enter / left / right) and
 //   CD MUSIC / MIDI MUSIC, 8 (ours) VIDEO: fullscreen, widescreen, resolution, view distance,
@@ -56,6 +56,7 @@ struct MenuAssets {
     Model letter;          // ALETTER.3DX
     std::vector<Model> cars;   // AAUTO00..06
     std::vector<Model> maps;   // AMAP1..6
+    std::vector<Model> maps_mirrored;  // (ours) their mirror images, for the mirrored tracks
     HudFonts fonts;        // MENUL.FNT
     HudSprites sprites;    // MENUL.SPR
     std::vector<std::string> texts;  // MENU.TXT
@@ -84,7 +85,8 @@ private:
 // original's), or with fewer, gets the defaults for the rest.
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
 // view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
-// texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures.
+// texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
+// (after the paint) reflections, highlights, depth, shadows, lighting and whether the chosen track is mirrored.
 constexpr int kVolumeMax = 10;
 
 // The VIDEO page's settings (main applies them; the detail stays in CHOICE.DAT's own bytes).
@@ -124,6 +126,7 @@ struct ChoiceFile {
     std::array<uint8_t, 0x460> raw{};
     std::array<int32_t, 4> volume{kVolumeMax, kVolumeMax, kVolumeMax, kVolumeMax};
     int32_t music_midi = 0;  // 1: the MIDI tunes on the FM synth even with the CD image there
+    int32_t mirror = 0;      // 1: the chosen track (+0x004) mirrored (Menu::track 12 on)
     VideoSettings video;
     // (ours) the cars' paint (Menu::paint): a colour (tint_presets(), 0: stock) per car model,
     // paint scheme and tint group, in TintTable::at order
@@ -160,6 +163,7 @@ public:
     }
     void sprite(const HudSprites& sp, int index, int x, int y) { s_.sprite(sp, index, x * k_, y * k_); }
     void darken(int x, int y, int w, int h, const std::array<uint8_t, 256>& t) { s_.darken(x * k_, y * k_, w * k_, h * k_, t); }
+    void set_mirror_text(bool on) { s_.set_mirror_text(on); }
 
 private:
     HudSurface& s_;
@@ -291,7 +295,10 @@ public:
     std::vector<int> page_stack;     // DAT_0012034c
     int mode = 0;                    // DAT_0011fac0
     int car = 0;                     // DAT_001203c0
-    int track = 0;                   // DAT_001203c4
+    int track = 0;                   // DAT_001203c4 (ours: 12..23 the mirrored tracks, the MIRRO cheat's world)
+    static constexpr int kTracks = 12;  // the original's tracks: 6 maps, forwards and reversed
+    // The last track the track page goes to: the mirrored version of the last unlocked one.
+    int last_track() const { return kTracks + tracks_unlocked + 2; }
     int cars_unlocked = 0;           // DAT_001207ec: the last car is 0xb + this
     int tracks_unlocked = 0;         // DAT_00120814: the last track is 2 + this
     std::string name = "AAA";        // DAT_001203c8
@@ -340,7 +347,8 @@ public:
         bool visible = false;
     };
     std::array<Shown, 14> car_models{};
-    std::array<Shown, 12> map_models{};
+    // (ours: 24, the last 12 the mirrored tracks)
+    std::array<Shown, 24> map_models{};
 
 private:
     void build_page_items(float dt);
@@ -435,7 +443,7 @@ private:
         Camera cam;
         std::array<Item, 320> items{};
         std::array<Shown, 14> car_models{};
-        std::array<Shown, 12> map_models{};
+        std::array<Shown, 24> map_models{};
         float logo1_x = 0, logo2_x = 0, brightness = 0;
         const PcxImage* backdrop = nullptr;
         int draw_mode = -1;

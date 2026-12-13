@@ -189,3 +189,47 @@ TEST_CASE("track: car objects, part placements and paint frames") {
     // Track placements (-1) follow the global counter; 16 frames over 0x4000.
     CHECK(scr::material_frame(16, -1, 0x4000 + 0x2000) == 8);
 }
+
+TEST_CASE("model: the mirror image of a model") {
+    scr::Model m;
+    scr::Part p;
+    p.vertices = {{100, 0, 0}, {0, 0, 200}, {-50, 10, 0}};
+    p.uvs = {{0, 0}, {255, 0}, {0, 255}};
+    scr::Face f;
+    f.count = 3;
+    f.vtx = {0, 1, 2, 0, 0, 0};
+    f.normal = {1000, 2000, 3000};
+    f.open_edges = 0x1;  // edge 0 (corners 0 to 1)
+    f.lists = 1u << 1;   // draw order 1: the eye at +x, nearer +x than +z
+    p.faces.push_back(f);
+    p.draw_order[1] = {0};
+    p.offset = {7, 8, 9};
+    p.angles = {1, 2, 3};
+    m.parts.push_back(p);
+    const scr::Model r = scr::mirror_model(m);
+    const scr::Part& q = r.parts[0];
+    CHECK(q.vertices[0].x == -100);
+    CHECK(q.vertices[2].x == 50);
+    CHECK(q.vertices[2].y == 10);
+    CHECK((q.offset == std::array<int32_t, 3>{-7, 8, 9}));
+    CHECK((q.angles == std::array<int32_t, 3>{1, -2, -3}));
+    const scr::Face& g = q.faces[0];
+    CHECK((g.normal == std::array<int32_t, 3>{-1000, 2000, 3000}));
+    // the corners the other way round: the same face, still facing the way its normal says
+    CHECK(g.vtx[0] == 2);
+    CHECK(g.vtx[1] == 1);
+    CHECK(g.vtx[2] == 0);
+    // the old edge 0 to 1 is now from corner 1 to 2
+    CHECK(g.open_edges == 0x2);
+    // seen from -x where the original was seen from +x
+    const int mirrored = scr::draw_order_index(-5, 1, 1);
+    CHECK(g.lists == (1u << mirrored));
+    CHECK(q.draw_order[size_t(mirrored)].size() == 1);
+    CHECK(q.draw_order[1].empty());
+    // twice: the model again
+    const scr::Model back = scr::mirror_model(r);
+    CHECK(back.parts[0].vertices[0].x == 100);
+    CHECK(back.parts[0].faces[0].vtx[0] == 0);
+    CHECK(back.parts[0].faces[0].open_edges == 0x1);
+    CHECK(back.parts[0].faces[0].lists == (1u << 1));
+}

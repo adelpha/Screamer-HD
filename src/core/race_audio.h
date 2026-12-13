@@ -40,6 +40,9 @@ public:
     // sfx_update_positional for the moving scenery (after TrackAnimations::update, same frame).
     void animations(const TrackAnimations& anims);
     void stop();
+    // (ours) the mirror world (g_race_options & 0x10): the picture is flipped left to right, so
+    // the other cars and the moving scenery are heard from the side they are seen on
+    bool mirror = false;
 
     // Announcer state (for tests).
     int speech_current() const { return queue_.empty() ? -1 : queue_.front().event; }

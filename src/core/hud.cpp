@@ -289,6 +289,15 @@ int HudSurface::text(const HudFonts& f, int x, int y, const std::string& str, in
     for (const auto& g : fn.glyphs) maxw = std::max(maxw, g[0]);
     const int cell = maxw + 2;  // monospaced cells (control char 1)
     bool mono = false, pad = true;
+    // mirrored: each run of pixels drawn at its mirror place within [x0, x0 + total)
+    const int x0 = x, total = mirror_text_ ? measure(f, str, font) : 0;
+    const auto put = [&](int rx, int ry, uint8_t* c, int n) {
+        if (mirror_text_) {
+            std::reverse(c, c + n);
+            rx = 2 * x0 + total - rx - n;
+        }
+        run(rx, ry, c, n);
+    };
     for (unsigned char ch : str) {
         const int c = int(ch);
         if (c < fn.first || c >= fn.first + fn.count) {
@@ -315,11 +324,11 @@ int HudSurface::text(const HudFonts& f, int x, int y, const std::string& str, in
                     if (!len) from = px;
                     colors[len++] = uint8_t(v | (mode << 4));
                 } else if (len) {
-                    run(gx + from, y + r, colors, len);
+                    put(gx + from, y + r, colors, len);
                     len = 0;
                 }
             }
-            if (len) run(gx + from, y + r, colors, len);
+            if (len) put(gx + from, y + r, colors, len);
         }
         x += mono ? cell : w + 1 + (pad ? 1 : 0);
     }
@@ -573,11 +582,14 @@ void Hud::draw(Framebuffer& fb, const HudState& st, const std::array<uint8_t, 25
         // the track lines at zoom / 32768 per unit (>> 2, then 1.15 sin/cos, then zoom >> 14),
         // the same scale as the CPU cars' dots below
         const int sn = sin15(yaw), cs = cos15(yaw);
+        // (ours) in the mirror world the radar turns round about its middle with the 3D view
+        // (the original's MIRRO left it as it was)
+        const int side = st.mirror ? -1 : 1;
         auto map = [&](int x, int z, int& ox, int& oy) {
             const int dx = (x - st.player_x) >> 2, dz = (z - st.player_z) >> 2;
             const int a = shr14(int64_t(dx) * cs), b = shr14(int64_t(dz) * sn);
             const int c = shr14(int64_t(dz) * cs - int64_t(dx) * sn);
-            ox = 0x28 * k - shr14(int64_t(zoom) * (a + b));
+            ox = 0x28 * k - side * shr14(int64_t(zoom) * (a + b));
             oy = shr14(int64_t(zoom) * c) + 0xa0 * k;
         };
         for (const auto& l : st.radar_lines) {
@@ -592,7 +604,7 @@ void Hud::draw(Framebuffer& fb, const HudState& st, const std::array<uint8_t, 25
         for (const auto& p : st.cpu_cars) {
             const int dx = p[0] - st.player_x, dz = p[1] - st.player_z;
             const int rx = int(double(dz) * sv + double(dx) * c), rz = int(double(dz) * c - double(dx) * sv);
-            s.sprite(sprites, 5, int((39.0f - float(rx) * dk) * float(k)), int((float(rz) * dk + 159.0f) * float(k)));
+            s.sprite(sprites, 5, int((39.0f - float(side * rx) * dk) * float(k)), int((float(rz) * dk + 159.0f) * float(k)));
         }
         s.sprite(sprites, 4, 0x26 * k, 0x9e * k);
     }

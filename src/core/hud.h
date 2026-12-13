@@ -84,6 +84,8 @@ public:
     // font_draw_string: returns the x after the text.
     int text(const HudFonts& f, int x, int y, const std::string& s, int font, int mode);
     int measure(const HudFonts& f, const std::string& s, int font) const;
+    // (ours) text() as seen in a mirror: the same place, left and right turned round
+    void set_mirror_text(bool on) { mirror_text_ = on; }
     void darken(int x, int y, int w, int h, const std::array<uint8_t, 256>& table);  // draw_darkened_rect
     void darken_all(const std::array<uint8_t, 256>& table);  // the whole picture, whatever its shape
 
@@ -100,6 +102,7 @@ private:
     int pad_ = 0;    // and as many of ours as fit in them
     HudAnchor anchor_ = HudAnchor::Centre;
     bool extend_ = false;
+    bool mirror_text_ = false;
     std::vector<int> xs_;  // int(x * sx_): the framebuffer column where pixel x + pad_ starts
     std::vector<int> ys_;
     std::vector<uint8_t> row_;  // run(): a row of the framebuffer
@@ -128,6 +131,7 @@ struct HudState {
     float player_yaw = 0;
     std::vector<std::array<int, 2>> cpu_cars;                       // positions for the radar
     std::vector<std::array<int, 4>> radar_lines;                    // track lines (x1, z1, x2, z2)
+    bool mirror = false;  // (ours) the radar left to right, like the 3D view in the mirror world (g_race_options & 0x10)
     // The end of the race (race_end_screen): 1 finished (won = first), 2 out of time.
     int end = 0;
     bool won = false;

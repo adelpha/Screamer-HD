@@ -256,7 +256,8 @@ void RaceAudio::cpu_engines(const Race& race) {
         pitch = std::max(std::abs(pitch), 1);
         const float closeness = (35000.0f - o.viewer_distance) / 35000.0f;
         const int volume = int(std::trunc(closeness * closeness * 23552.0f));
-        const int pan = int(std::trunc(std::sqrt(std::fabs(double(lx) / d)) * 32767.0 * (lx < 0 ? -1.0 : 1.0))) + 0x8000;
+        int pan = int(std::trunc(std::sqrt(std::fabs(double(lx) / d)) * 32767.0 * (lx < 0 ? -1.0 : 1.0))) + 0x8000;
+        if (mirror) pan = 0x10000 - pan;
         cpu_prev_dist_[i] = int(std::trunc(o.viewer_distance));
         mixer_->set_pitch(handle, pitch);
         mixer_->set_volume(handle, volume);
@@ -292,7 +293,8 @@ void RaceAudio::animations(const TrackAnimations& anims) {
         const int pitch = int(std::trunc((float(anim_prev_dist_[i]) - d) * 9.0f + 65536.0f));
         const int volume = int(std::trunc(closeness * closeness * 32767.0f));
         const float dd = std::max(d, 1.0f);
-        const int pan = int(std::trunc(std::sqrt(std::fabs(double(lx) / dd)) * 32767.0 * (lx < 0 ? -1.0 : 1.0))) + 0x8000;
+        int pan = int(std::trunc(std::sqrt(std::fabs(double(lx) / dd)) * 32767.0 * (lx < 0 ? -1.0 : 1.0))) + 0x8000;
+        if (mirror) pan = 0x10000 - pan;
         anim_prev_dist_[i] = int(std::trunc(d));
         mixer_->set_pitch(handle, std::max(pitch, 1));
         mixer_->set_volume(handle, volume);
