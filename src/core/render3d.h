@@ -21,6 +21,7 @@
 
 #include <array>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <vector>
 
@@ -222,6 +223,10 @@ struct SceneFrame {
     static constexpr int kObjectTexels = 6;
     const std::vector<SceneObject>* objects = nullptr;
     const std::vector<float>* object_parts = nullptr;
+    // (ours, Renderer::set_headlights) the cars' headlights, kHeadlightFloats each: where (from
+    // the camera, world axes), the way they shine (world, unit)
+    static constexpr int kHeadlightFloats = 6;
+    const std::vector<float>* headlights = nullptr;
     std::vector<SceneBatch> batches;
 };
 class SceneSink {
@@ -388,6 +393,9 @@ public:
     // (ours) The street lamps' see-through light cones (light_cone_face); off where the hardware
     // renderer's lamps light the road instead.
     void set_light_cones(bool on) { light_cones_ = on; }
+    // (ours) The cars' headlights as lights (SceneFrame::headlights) in place of their see-through
+    // beams (the night track's cars' material type 14 faces), for a sink that lights the scene.
+    void set_headlights(bool on) { headlights_on_ = on; }
     // Shares the mesh of another renderer (the cube's the main view's).
     void share_mesh(const Renderer& from) {
         mesh_ = from.mesh_;
@@ -403,6 +411,7 @@ public:
         clamp_edges_ = from.clamp_edges_;
         static_mesh_ = from.static_mesh_;
         light_cones_ = from.light_cones_;
+        headlights_on_ = from.headlights_on_;
     }
 
     // (ours) The rest of another renderer's settings (cars, mipmaps, detail, the sky's tilt), for
@@ -595,6 +604,16 @@ private:
     bool trace_ = false;
     bool static_mesh_ = true;
     bool light_cones_ = true;
+    bool headlights_on_ = false;
+    std::vector<float> headlights_;
+    // a car model's headlights, from its beams' faces: the part, and per light where it is and the
+    // way it shines (the part's own axes)
+    struct HeadlightModel {
+        int part = -1;
+        std::vector<std::array<float, 6>> lights;
+    };
+    std::unordered_map<const Model*, HeadlightModel> headlight_models_;
+    const HeadlightModel& headlight_model(const Model& model);
     bool use_mesh_ = false;  // this frame: the placements from mesh_
     std::shared_ptr<TrackMesh> mesh_;
     const Track* mesh_of_ = nullptr;

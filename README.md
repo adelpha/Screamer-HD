@@ -361,7 +361,9 @@ soft halo about the texels, as on a neon or lit sign, in the picture's colour (b
 alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
 is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
 `--bloom off|on|<strength>`). A car's `_glow` marks its brake lights. With the lighting on,
-MAP4's street lamps light the road with a beam each in place of their see-through light cones.
+MAP4's street lamps light the road with a beam each in place of their see-through light cones,
+and its cars' headlights light the road and the cars ahead in place of their beams
+(`--headlights off`: the beams).
 
 #### Paint: tintable cars
 

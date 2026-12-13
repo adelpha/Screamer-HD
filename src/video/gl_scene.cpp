@@ -1095,6 +1095,29 @@ vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
 // shadow (sun: how much of it gets here) and the lamps', with a gentle knee for the brightest.
 // cards: transparent texels (leaves, fences): lit from either side.
 // (baked: the lamps' light and the sky seen from the lightmap; a < 0: none)
+// (ours) The cars' headlights (SceneFrame::headlights): spotlights, a soft edge between 12 and 28
+// degrees off their way, as bright as a point's light (falling off softly near it), to nothing well
+// past the beams' length; a little of it whichever way the surface faces.
+uniform int u_hl_n;
+uniform vec4 u_hl[32];  // two each: where (from the camera), how bright; the way it shines
+vec3 headlights_at(vec3 p, vec3 n, bool cards) {
+    float sum = 0.0;
+    for (int i = 0; i < u_hl_n; ++i) {
+        vec4 at = u_hl[i * 2];
+        vec3 d = at.xyz - p;
+        float dd = dot(d, d);
+        if (dd >= 81000000.0) continue;  // (9000: as far as they reach)
+        vec3 l = d * inversesqrt(max(dd, 1.0));
+        float spot = smoothstep(0.883, 0.978, -dot(l, u_hl[i * 2 + 1].xyz));  // (cos 28, cos 12 degrees)
+        if (spot <= 0.0) continue;
+        float ndl = dot(n, l);
+        if (cards) ndl = abs(ndl);
+        float lambert = clamp(ndl, 0.0, 1.0) * 0.75 + 0.25 * smoothstep(-0.2, 0.0, ndl);
+        float x = dd / 81000000.0, win = 1.0 - x * x;
+        sum += spot * lambert * win * win * at.w / (dd + 250000.0);
+    }
+    return sum * vec3(1.0, 0.94, 0.84);
+}
 vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, vec4 baked, bool car) {
     float ndl = dot(n, u_sun);
     // (a car's side turned away from the sun is in its own body's shadow: as dark as its shadow on the
@@ -1106,6 +1129,7 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, 
     // (what moves keeps some of the sky's light off what is under it too)
     vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
     l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - u_lamp_dim * open);  // (in the open the day outshines them)
+    if (u_hl_n > 0) l += headlights_at(p, n, cards) * (1.0 - u_lamp_dim * open);
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
 }
@@ -1662,8 +1686,11 @@ struct GlScene::Impl {
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
         GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
+        GLint u_hl_n = -1, u_hl = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
+            u_hl_n = gl::GetUniformLocation(p, "u_hl_n");
+            u_hl = gl::GetUniformLocation(p, "u_hl");
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
             u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
             u_lighting = gl::GetUniformLocation(p, "u_lighting");
@@ -2239,6 +2266,11 @@ struct GlScene::Impl {
         lamp_grid_at[2] = float(1.0 / cell);
         SDL_Log("hardware renderer: %zu lamps from %zu glowing faces; a grid of %dx%d cells of %.0f, up to %zu lamps in one", lamps.size(), raw.size(), gw, gh, cell, most);
     }
+    // (ours) the cars' headlights this picture (SceneFrame::headlights; none in the cube's faces)
+    static constexpr int kMaxHeadlights = 16;
+    static constexpr float kHeadlightPower = 1.2e7f;
+    int hl_now = 0;
+    float hl_data[kMaxHeadlights * 8]{};
     // the lighting's uniforms for the program in use, seen from cam (csm: the cascades too)
     void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm) {
         if (l.u_lighting < 0) return;
@@ -2261,6 +2293,10 @@ struct GlScene::Impl {
         gl::Uniform4f(l.u_lgrid, lamp_grid_at[0], lamp_grid_at[1], lamp_grid_at[2], 0.0f);
         gl::Uniform2i(l.u_lgrid_n, lamp_grid[0], lamp_grid[1]);
         gl::Uniform1i(l.u_baked, baked ? 1 : 0);
+        if (l.u_hl_n >= 0) {
+            gl::Uniform1i(l.u_hl_n, hl_now);
+            if (hl_now > 0) gl::Uniform4fv(l.u_hl, hl_now * 2, hl_data);
+        }
         if (l.u_csm_end < 0) return;
         const bool on = csm && csm_ready;
         gl::Uniform4f(l.u_csm_end, kCsmEnd[0], kCsmEnd[1], kCsmEnd[2], kCsmEnd[3]);
@@ -5056,6 +5092,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     }
     d.bind_lamps();
     if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh);
+    d.hl_now = 0;  // (no headlights in the cube)
     d.light_uniforms(l, cams[0], !d.probing);
     float views[6 * 9];
     for (int i = 0; i < 6; ++i) {
@@ -5151,6 +5188,25 @@ void GlScene::draw_picture(const SceneFrame& f) {
     const gl::GpuZone gpu_zone(d.cube_face >= 0 ? "cube face" : "scene");
     const int ns = d.quality.msaa > 0 && !d.screen_pass ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
     const bool cube = d.cube_face >= 0;  // (a face of the reflections' cube: set_cube_face)
+    // (ours) the headlights: the nearest first, as many as the shader takes
+    d.hl_now = 0;
+    if (!cube && !d.screen_pass && f.headlights && d.lighting > 0) {
+        const std::vector<float>& h = *f.headlights;
+        const size_t n = h.size() / size_t(SceneFrame::kHeadlightFloats);
+        std::vector<std::pair<float, size_t>> order;
+        for (size_t i = 0; i < n; ++i) {
+            const float* q = h.data() + i * size_t(SceneFrame::kHeadlightFloats);
+            order.push_back({q[0] * q[0] + q[1] * q[1] + q[2] * q[2], i});
+        }
+        std::sort(order.begin(), order.end());
+        for (size_t k = 0; k < order.size() && d.hl_now < Impl::kMaxHeadlights; ++k) {
+            const float* q = h.data() + order[k].second * size_t(SceneFrame::kHeadlightFloats);
+            float* o = d.hl_data + d.hl_now * 8;
+            o[0] = q[0], o[1] = q[1], o[2] = q[2], o[3] = Impl::kHeadlightPower;
+            o[4] = q[3], o[5] = q[4], o[6] = q[5], o[7] = 0.0f;
+            ++d.hl_now;
+        }
+    }
     if (!f.track || !f.cam || f.width <= 0 || f.height <= 0) return;
     if (cube ? !d.ensure_cube(f.width, f.height) : !d.ensure_target(f.width, f.height, ns)) return;
     const int samples = cube ? 0 : d.samples;

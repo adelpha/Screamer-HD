@@ -83,6 +83,7 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    bool headlights = true;         // --headlights on|off: the night track's cars' headlights as lights, with the lighting (hardware renderer)
     float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
     float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
     float fresnel[2] = {0.4f, 0.7f};  // --fresnel <head-on>[,<glancing>]|off: the paint's reflection head on (times its amount) and at a glancing angle
@@ -258,6 +259,7 @@ void print_usage() {
         "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
         "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
+        "  --headlights on|off  the night track's cars' headlights light the road, in place of their beams (hardware renderer, lighting on; default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
         "                       textures have _emit maps; for textures without painted shadows (default on);\n"
@@ -464,6 +466,8 @@ bool parse_args(int argc, char** argv, Options& o) {
             // every other model; 0: flat faces)
             const std::string v = next("--car-smoothing");
             scr::set_car_smoothing(v == "off" ? 0.0f : float(std::atof(v.c_str())));
+        } else if (a == "--headlights") {
+            o.headlights = std::string(next("--headlights")) != "off";
         } else if (a == "--bloom") {
             const std::string v = next("--bloom");
             o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -2768,6 +2772,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 fb.set_layered(hw_sink != nullptr);
                 // (the street lamps' light cones: lamps instead, where the lighting is on)
                 renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
+                renderer3d.set_headlights(hw_sink && opt.lighting > 0.0f && opt.headlights);
                 // (soft shadows take the place of the original's)
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
                 if (hw_sink) {

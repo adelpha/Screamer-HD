@@ -418,11 +418,13 @@ void Renderer::flush_geometry() {
     // the models the sink draws from meshes: nothing of them to work out here
     objects_.clear();
     object_parts_.clear();
+    headlights_.clear();
     {
         const std::array<bool, 4> options{folded_faces_, face_lists_, textures_, clamp_edges_};
         if (object_meshes_of_ != track_ || object_meshes_version_ != track_->geometry_version || object_options_ != options || object_meshes_.size() > 64 || animated_meshes_.size() > 256) {
             object_meshes_.clear();
             animated_meshes_.clear();
+            headlight_models_.clear();
             object_meshes_of_ = track_;
             object_meshes_version_ = track_->geometry_version;
             object_options_ = options;
@@ -694,10 +696,83 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
                                   float(pose.reflection), pose.paint ? 1.0f : 0.0f, ground[0], ground[1], ground[2], float(job.env[0]), float(job.env[1]),
                                   model.car ? -car_lining_bias_ : 0.0f, 0.0f, 0.0f});
         }
+        if (model.car && headlights_on_ && !pose.shadow_only) {
+            // (ours) its headlights, where its beams were
+            const HeadlightModel& hm = headlight_model(model);
+            if (hm.part >= 0 && size_t(hm.part) < model.parts.size()) {
+                Mat3 m{};
+                float ox, oy, oz;
+                part_frame(model, pose, rot, size_t(hm.part), m, ox, oy, oz);
+                for (const auto& l : hm.lights) {
+                    float px, py, pz, dx, dy, dz;
+                    apply(m, l[0], l[1], l[2], px, py, pz);
+                    apply(m, l[3], l[4], l[5], dx, dy, dz);
+                    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (len < 1e-6f) continue;
+                    headlights_.insert(headlights_.end(), {px + ox, py + oy, pz + oz, dx / len, dy / len, dz / len});
+                }
+            }
+        }
         objects_.push_back(ob);
         ++geo_.stats.objects;
     }
     return pose.shadow_only || (drawn && !mesh->left);
+}
+
+// The headlights of a car with beams (MAP4's cars: a part's faces of material type 14, two
+// beams): one each side, at the front of the beams' near end there (the car's own nose behind it),
+// shining straight ahead and down as the beams do, from their near end's middle to their far end's
+// (the beams' far ends cross over: only their height and length are taken).
+const Renderer::HeadlightModel& Renderer::headlight_model(const Model& model) {
+    auto it = headlight_models_.find(&model);
+    if (it != headlight_models_.end()) return it->second;
+    HeadlightModel hm;
+    const MaterialLibrary* lib = track_ && track_->materials ? &*track_->materials : nullptr;
+    for (size_t pi = 0; pi < model.parts.size() && lib && hm.part < 0; ++pi) {
+        const Part& part = model.parts[pi];
+        std::vector<size_t> vs;
+        for (const Face& f : part.faces) {
+            const Material* mat = lib->find(f.material);
+            if (!mat || mat->type != 14) continue;
+            for (size_t i = 0; i < f.count; ++i)
+                if (f.vtx[i] < part.vertices.size()) vs.push_back(f.vtx[i]);
+        }
+        if (vs.empty()) continue;
+        std::sort(vs.begin(), vs.end());
+        vs.erase(std::unique(vs.begin(), vs.end()), vs.end());
+        float zlo = 1e30f, zhi = -1e30f;
+        for (const size_t v : vs) zlo = std::min(zlo, float(part.vertices[v].z)), zhi = std::max(zhi, float(part.vertices[v].z));
+        const float zmid = 0.5f * (zlo + zhi);
+        for (const int side : {-1, 1}) {
+            float near_sum[3]{}, far_sum[3]{}, front = 0.0f;
+            int nn = 0, nf = 0;
+            for (const size_t v : vs) {
+                const Vec3i16& p = part.vertices[v];
+                const bool is_near = (float(p.z) > zmid) == (zhi + zlo < 0.0f);  // (the end nearer the car's middle)
+                if (is_near && (p.x < 0 ? -1 : 1) != side) continue;
+                float* s = is_near ? near_sum : far_sum;
+                s[0] += p.x, s[1] += p.y, s[2] += p.z;
+                if (is_near) {
+                    ++nn;
+                    front = std::max(front, std::fabs(float(p.z)));
+                } else {
+                    ++nf;
+                }
+            }
+            if (!nn || !nf) continue;
+            std::array<float, 6> l{};
+            for (int c = 0; c < 3; ++c) {
+                l[size_t(c)] = near_sum[c] / float(nn);
+                l[size_t(c) + 3] = far_sum[c] / float(nf) - l[size_t(c)];
+            }
+            l[3] = 0.0f;
+            // (at the front of it: the nose behind)
+            l[2] = zhi + zlo < 0.0f ? -front : front;
+            hm.lights.push_back(l);
+        }
+        if (!hm.lights.empty()) hm.part = int(pi);
+    }
+    return headlight_models_.emplace(&model, std::move(hm)).first->second;
 }
 
 void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
@@ -875,6 +950,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
             if (g.meshed && mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
+            if (headlights_on_ && model.car && lib && lib->find(f.material) && lib->find(f.material)->type == 14) continue;  // (their headlights instead)
             if (g.meshed && !light_cones_ && light_cone_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.animated && !part.frames.empty() && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.object && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
@@ -995,6 +1071,7 @@ RenderStats Renderer::finish() {
         SceneFrame f = scene_frame();
         f.objects = &objects_;
         f.object_parts = &object_parts_;
+        f.headlights = headlights_on_ ? &headlights_ : nullptr;
         backdrop_ = nullptr;
         for (size_t k = 0; k < job_count_; ++k) {
             const Geo& o = job_geo_[k];
