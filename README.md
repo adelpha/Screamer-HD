@@ -361,10 +361,16 @@ covers its own texels (the rest transparent); tint layers take their group's col
 average grey shows exactly the chosen colour; darker greys come out darker, lighter ones
 towards white, so the shading and highlights stay.
 
+An area with more than one colour of its own (a number running from yellow to dark orange) can be a
+`_hue1`, `_hue2` or `_hue3` layer instead, in its full colours. It goes on the same paint line as
+the tint layer with its number; its colours are turned round the colour wheel by as much as the
+chosen colour is from their average, with their saturation and brightness scaled the same way, so
+they keep their differences. On STOCK it shows as it is.
+
 On the car select (RENDER HARDWARE), **Up** opens the selected car's paint (shown for a car and
 paint scheme with tint layers, one line per tint group they have): Up/Down picks a TINT, Left/Right steps through the colours (STOCK, then RED ... BLACK), Esc or Enter
 closes and saves. The car on the screen shows it as you go, and in a race only your car wears
-it; the other cars keep the stock paint. STOCK is the original's colour, or the colour a
+it; the other cars keep the stock paint. STOCK is the texture as it is under the layers, or the colour a
 `tints.txt` in the `textures` folder gives, e.g. `AUTO00 1=#1040e0 2=#ffd000` (first paint
 scheme) and `AUTO00/2 3=#c81010` (second).
 

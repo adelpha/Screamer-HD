@@ -38,6 +38,7 @@ struct TrackMesh {
         kPureDepth = 4096,   // Fill::cap_iz
         kRoad = 8192,        // (ours) the road and its painted lines, facing up: the motion blur's
         kSheltered = 16384,  // (ours) in a tunnel or the like (Placement::reflection): no sun
+        kUpLit = 32768,      // (ours) Face::up_lit: lit as its upper side, whichever side is seen
     };
     std::vector<float> tris, parts;
     struct Range {

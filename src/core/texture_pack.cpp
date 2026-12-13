@@ -140,7 +140,16 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
             const std::string& w = words[next];
             if (w == "notint") *layer = 0;
             else if (w == "gloss") *layer = kGlossLayer;
+            else if (w == "emit") *layer = kEmitLayer;
+            else if (w == "glow") *layer = kGlowLayer;
+            else if (w == "tintwheel") *layer = kTintWheels;
             else if (w.size() == 5 && w.compare(0, 4, "tint") == 0 && w[4] >= '1' && w[4] < char('1' + kTintGroups)) *layer = w[4] - '0';
+            else if (w.size() == 4 && w.compare(0, 3, "hue") == 0 && w[3] >= '1' && w[3] < char('1' + kTintGroups)) *layer = kHueLayer + w[3] - '0';
+            // (a layer's own part of the gloss map, _tint1_gloss, _notint_gloss: put together
+            // with the frame's other parts into its gloss map)
+            if (((*layer >= 0 && *layer <= kTintGroups) || (*layer > kHueLayer && *layer <= kHueLayer + kTintGroups)) && next + 1 < words.size() &&
+                words[next + 1] == "gloss")
+                *layer = kGlossLayer;
         }
         return true;
     }
@@ -174,7 +183,15 @@ TexturePack TexturePack::scan(const std::string& dir) {
         int frame, layer;
         if (!parse_texture_name(f.filename().string(), hash, frame, &layer)) continue;
         if (layer == kGlossLayer) {
-            p.gloss_[hash].emplace(frame, f.string());
+            p.gloss_[hash][frame].push_back(f.string());
+            continue;
+        }
+        if (layer == kEmitLayer) {
+            p.emit_[hash].emplace(frame, f.string());
+            continue;
+        }
+        if (layer == kGlowLayer) {
+            p.glow_[hash].emplace(frame, f.string());
             continue;
         }
         if (layer >= 0) {
@@ -201,6 +218,8 @@ TexturePack TexturePack::scan(const std::string& dir) {
     }
     for (const auto& l : p.layers_) p.files_.try_emplace(l.first);  // (has(): there is something)
     for (const auto& l : p.gloss_) p.files_.try_emplace(l.first);
+    for (const auto& l : p.emit_) p.files_.try_emplace(l.first);
+    for (const auto& l : p.glow_) p.files_.try_emplace(l.first);
     return p;
 }
 
@@ -214,9 +233,41 @@ bool TexturePack::has_gloss(uint64_t hash, int frame) const {
     return it != gloss_.end() && (it->second.count(frame) || it->second.count(-1));
 }
 
-std::optional<RgbaImage> TexturePack::load_gloss(uint64_t hash, int frame) const {
-    const auto it = gloss_.find(hash);
-    if (it == gloss_.end()) return std::nullopt;
+bool TexturePack::has_emit(uint64_t hash, int frame) const {
+    const auto it = emit_.find(hash);
+    return it != emit_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+std::vector<int> TexturePack::glow_frames(uint64_t hash) const {
+    std::vector<int> out;
+    if (const auto it = glow_.find(hash); it != glow_.end())
+        for (const auto& kv : it->second) out.push_back(kv.first);
+    return out;
+}
+
+std::optional<RgbaImage> TexturePack::load_glow(uint64_t hash, int frame) const {
+    const auto it = glow_.find(hash);
+    if (it == glow_.end()) return std::nullopt;
+    const auto f = it->second.find(frame);
+    if (f == it->second.end()) return std::nullopt;
+    SurfacePtr s = load_image_rgba(f->second);
+    if (!s) {
+        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
+        return std::nullopt;
+    }
+    RgbaImage img;
+    img.width = s->w;
+    img.height = s->h;
+    img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
+    for (int y = 0; y < s->h; ++y)
+        std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
+                    size_t(s->w) * 4);
+    return img;
+}
+
+std::optional<RgbaImage> TexturePack::load_emit(uint64_t hash, int frame) const {
+    const auto it = emit_.find(hash);
+    if (it == emit_.end()) return std::nullopt;
     auto f = it->second.find(frame);
     if (f == it->second.end()) f = it->second.find(-1);
     if (f == it->second.end()) return std::nullopt;
@@ -232,6 +283,42 @@ std::optional<RgbaImage> TexturePack::load_gloss(uint64_t hash, int frame) const
     for (int y = 0; y < s->h; ++y)
         std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
                     size_t(s->w) * 4);
+    return img;
+}
+
+std::optional<RgbaImage> TexturePack::load_gloss(uint64_t hash, int frame) const {
+    const auto it = gloss_.find(hash);
+    if (it == gloss_.end()) return std::nullopt;
+    auto f = it->second.find(frame);
+    if (f == it->second.end()) f = it->second.find(-1);
+    if (f == it->second.end()) return std::nullopt;
+    // (several files, a layer's part each: one over the other, each where it covers (alpha),
+    // in name order; the first's size)
+    std::vector<std::string> files = f->second;
+    std::sort(files.begin(), files.end());
+    RgbaImage img;
+    for (const std::string& file : files) {
+        SurfacePtr s = load_image_rgba(file);
+        if (!s) {
+            SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
+            continue;
+        }
+        if (img.pixels.empty()) {
+            img.width = s->w;
+            img.height = s->h;
+            img.pixels.assign(size_t(s->w) * size_t(s->h) * 4, 0);
+        }
+        for (int y = 0; y < img.height; ++y)
+            for (int x = 0; x < img.width; ++x) {
+                const int sx = x * s->w / img.width, sy = y * s->h / img.height;
+                const uint8_t* src = static_cast<const uint8_t*>(s->pixels) + size_t(sy) * size_t(s->pitch) + size_t(sx) * 4;
+                uint8_t* dst = img.pixels.data() + (size_t(y) * size_t(img.width) + size_t(x)) * 4;
+                const int a = src[3];
+                for (int c = 0; c < 3; ++c) dst[c] = uint8_t((src[c] * a + dst[c] * (255 - a) + 127) / 255);
+                dst[3] = uint8_t(std::max<int>(dst[3], a));
+            }
+    }
+    if (img.pixels.empty()) return std::nullopt;
     return img;
 }
 
@@ -266,7 +353,8 @@ std::vector<std::pair<int, int>> TexturePack::layer_groups(uint64_t hash) const 
     if (it == layers_.end()) return out;
     for (const auto& [frame, files] : it->second)
         for (const auto& [group, file] : files)
-            if (group >= 1) out.emplace_back(frame, group);
+            if (group >= 1 && group <= kTintGroups) out.emplace_back(frame, group);
+            else if (group > kHueLayer && group <= kHueLayer + kTintGroups) out.emplace_back(frame, group - kHueLayer);  // (the same paint line)
     return out;
 }
 
@@ -306,6 +394,7 @@ TintTable parse_tints(const std::string& text) {
         std::string car = words[0];
         for (char& c : car) c = char(std::toupper(static_cast<unsigned char>(c)));
         int scheme = 0;
+        const bool both = car.size() == 6;  // (no /1 or /2: the wheels' colour is for both cars)
         if (car.size() == 8 && car[6] == '/' && (car[7] == '1' || car[7] == '2')) {
             scheme = car[7] - '1';
             car.resize(6);
@@ -314,11 +403,16 @@ TintTable parse_tints(const std::string& text) {
         const int ci = car[5] - '0';
         for (size_t w = 1; w < words.size(); ++w) {
             const std::string& s = words[w];
-            if (s.size() != 9 || s[1] != '=' || s[2] != '#' || s[0] < '1' || s[0] >= char('1' + kTintGroups)) continue;
+            // (W=: the wheels, group 4)
+            const bool wheel = !s.empty() && (s[0] == 'W' || s[0] == 'w');
+            if (s.size() != 9 || s[1] != '=' || s[2] != '#' || (!wheel && (s[0] < '1' || s[0] >= char('1' + kTintGroups)))) continue;
             char* end = nullptr;
             const unsigned long v = std::strtoul(s.c_str() + 3, &end, 16);
             if (end != s.c_str() + 9) continue;
-            t.set(ci, scheme, s[0] - '0', Rgb8{uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)});
+            const Rgb8 c{uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
+            const int g = wheel ? kTintWheels : s[0] - '0';
+            t.set(ci, scheme, g, c);
+            if (g == kTintWheels && both) t.set(ci, 1, g, c);
         }
     }
     return t;
@@ -343,14 +437,71 @@ const std::vector<TintPreset>& tint_presets() {
 Rgb8 tint_texel(int grey, double mean, Rgb8 c) {
     mean = std::clamp(mean, 1.0, 254.0);
     const double k = grey / mean;
+    // brighter than the mean: the colour scaled up until its brightest channel is full (keeps
+    // its saturation, as lit paint does), then towards white (white at grey 255)
+    const double top = std::max({c.r, c.g, c.b, uint8_t(1)}) / 255.0;
+    const double first = std::min(k, std::max(1.0, 1.0 / top));
+    const double whiten = k > first ? std::min(1.0, (k - first) / std::max(1e-6, 255.0 / mean - first)) : 0.0;
     const auto ch = [&](uint8_t v) {
-        const double cv = v / 255.0;
-        double o;
-        if (k <= 1.0) o = cv * k;
-        else o = cv + (1.0 - cv) * std::min(1.0, (k - 1.0) / (255.0 / mean - 1.0));
-        return uint8_t(std::clamp(std::lround(o * 255.0), 0l, 255l));
+        const double o = std::min(1.0, v / 255.0 * first);
+        return uint8_t(std::clamp(std::lround((o + (1.0 - o) * whiten) * 255.0), 0l, 255l));
     };
     return {ch(c.r), ch(c.g), ch(c.b)};
+}
+
+namespace {
+void to_hsv(Rgb8 c, double& h, double& s, double& v) {
+    const double r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
+    const double hi = std::max({r, g, b}), lo = std::min({r, g, b}), d = hi - lo;
+    v = hi;
+    s = hi > 0 ? d / hi : 0.0;
+    h = 0.0;
+    if (d > 0) {
+        if (hi == r) h = (g - b) / d;
+        else if (hi == g) h = 2.0 + (b - r) / d;
+        else h = 4.0 + (r - g) / d;
+        h /= 6.0;
+        if (h < 0) h += 1.0;
+    }
+}
+Rgb8 from_hsv(double h, double s, double v) {
+    h = (h - std::floor(h)) * 6.0;
+    const int i = int(h) % 6;
+    const double f = h - std::floor(h), p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    double r = v, g = t, b = p;
+    switch (i) {
+    case 1: r = q, g = v, b = p; break;
+    case 2: r = p, g = v, b = t; break;
+    case 3: r = p, g = q, b = v; break;
+    case 4: r = t, g = p, b = v; break;
+    case 5: r = v, g = p, b = q; break;
+    default: break;
+    }
+    const auto ch = [](double x) { return uint8_t(std::clamp(std::lround(x * 255.0), 0l, 255l)); };
+    return {ch(r), ch(g), ch(b)};
+}
+} // namespace
+
+void HueStat::add(Rgb8 c) {
+    double h, sat, val;
+    to_hsv(c, h, sat, val);
+    x += sat * std::cos(h * 6.283185307179586);
+    y += sat * std::sin(h * 6.283185307179586);
+    s += sat;
+    v += val;
+    n += 1;
+}
+
+Rgb8 hue_texel(Rgb8 c, const HueStat& st, Rgb8 want) {
+    double h, s, v, wh, ws, wv;
+    to_hsv(c, h, s, v);
+    to_hsv(want, wh, ws, wv);
+    const double mean_h = st.x == 0 && st.y == 0 ? 0.0 : std::atan2(st.y, st.x) / 6.283185307179586;
+    const double mean_s = st.n > 0 ? st.s / st.n : 0.0, mean_v = st.n > 0 ? st.v / st.n : 0.0;
+    // (a group with hardly any colour of its own: the picked colour's saturation)
+    const double sat = mean_s > 0.05 ? std::min(1.0, s * ws / mean_s) : ws;
+    const double val = mean_v > 0.02 ? std::min(1.0, v * wv / mean_v) : wv;
+    return from_hsv(h + wh - mean_h, sat, val);
 }
 
 std::string TexturePack::path(uint64_t hash, int frame) const {

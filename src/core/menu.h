@@ -111,6 +111,7 @@ struct VideoSettings {
     bool specular = true;        // the sun's highlights on them
     bool pure_depth = false;     // depth alone decides what covers what on the tracks
     bool shadows = true;         // soft shadows from the sun (hardware renderer); off: the original's
+    int lighting = 1;            // lit by the sun, the sky and lamps, with the track's own shadows (hardware renderer); 2: only the lamps' light, on grey
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's
@@ -249,7 +250,7 @@ public:
     static constexpr int kVideoPage = 8;
     enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,
                            kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
-                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine };
+                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine, kLightingLine };
     VideoSettings video() const;
     void set_video(const VideoSettings& v);
     // Set when Esc leaves the VIDEO page (main applies every change at once and clears it).
@@ -276,7 +277,7 @@ public:
     void refresh() { if (flipping_ == 0) flipping_ = 1; }
     int page = 0;                    // DAT_0011fb5c
     // (ours) Paint, on the car select (hardware renderer, with tint layers: core/texture_pack.h):
-    // Up opens the selected car's three tint groups, Up / Down picks one, Left / Right its colour
+    // Up opens the selected car's tint groups (and wheels), Up / Down picks one, Left / Right its colour
     // (tint_presets(); 0: stock), Esc or Enter closes. Main shows the car in it (Pose::paint).
     bool paint_enabled = false;
     std::array<int32_t, kPaintValues> paint{};

@@ -38,9 +38,16 @@ public:
     void store_probe(int i, const std::array<float, 6>& at) override;
     void end_probes() override;
     void set_glass(bool on) override;
+    void set_live_screen(int material, bool into) override;
+    bool read_live_screen(std::vector<uint8_t>& rgba, int& w, int& h) override;
     void set_motion_blur(float strength, double time) override;
     void set_road_sheen(float strength) override;
     void set_sun_disc(float strength) override;
+    void set_brake_glow(float strength) override;
+    void set_self_shadow(float offset) override;
+    void set_fresnel(float head_on, float glancing) override;
+    void set_lighting(float strength, bool lamps_only) override;
+    void set_bake(const std::string& dir, bool wait) override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;
     // FILTER, ANISO, AA and FADE (Quality), from the next scene on.
     void set_quality(const Quality& q);
@@ -51,7 +58,7 @@ public:
     // The next draw_scene()s go into this face (0..5) of the reflections' cube, -1 the picture.
     void set_cube_face(int face) override;
     GLuint cube_texture() const;  // (2D array, 6 layers; 0: none yet)
-    void set_sun(float x, float y, float z, float strength) override;
+    void set_sun(float x, float y, float z, float strength, const float rgb[3]) override;
     bool read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& h) override;
     // The last scene drawn (RGBA, width x height, top row first), or 0.
     GLuint texture() const;
@@ -59,6 +66,7 @@ public:
     int height() const;
 
 private:
+    void draw_picture(const SceneFrame& frame);
     struct Impl;
     std::unique_ptr<Impl> d_;
 };

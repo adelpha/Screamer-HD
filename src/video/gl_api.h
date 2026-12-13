@@ -47,6 +47,7 @@ namespace scr::gl {
     X(PFNGLUNIFORM4FPROC, Uniform4f)                                           \
     X(PFNGLUNIFORM1FVPROC, Uniform1fv)                                         \
     X(PFNGLUNIFORM2IPROC, Uniform2i)                                           \
+    X(PFNGLUNIFORM3IPROC, Uniform3i)                                           \
     X(PFNGLUNIFORMMATRIX4FVPROC, UniformMatrix4fv)                             \
     X(PFNGLUNIFORMMATRIX3FVPROC, UniformMatrix3fv)                             \
     X(PFNGLUSEPROGRAMPROC, UseProgram)                                         \
@@ -60,7 +61,7 @@ namespace scr::gl {
     X(PFNGLRENDERBUFFERSTORAGEPROC, RenderbufferStorage)                       \
     X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, RenderbufferStorageMultisample) \
     X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, FramebufferRenderbuffer)               \
-    X(PFNGLDELETERENDERBUFFERSPROC, DeleteRenderbuffers)                           X(PFNGLUNIFORM4FVPROC, Uniform4fv)                                         \
+    X(PFNGLDELETERENDERBUFFERSPROC, DeleteRenderbuffers)                           X(PFNGLUNIFORM3FVPROC, Uniform3fv) X(PFNGLUNIFORM4FVPROC, Uniform4fv)                                         \
     X(PFNGLUNIFORM2FVPROC, Uniform2fv)                                         \
     X(PFNGLFRAMEBUFFERTEXTUREPROC, FramebufferTexture)                         \
     X(PFNGLDRAWARRAYSINSTANCEDPROC, DrawArraysInstanced)                       \

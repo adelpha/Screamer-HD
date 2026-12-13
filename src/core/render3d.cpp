@@ -1,6 +1,7 @@
 #include "core/render3d.h"
 
 #include "core/profiler.h"
+#include "core/texture_pack.h"
 #include "core/track_mesh.h"
 
 #include "core/mipmaps.h"
@@ -288,6 +289,18 @@ void Renderer::draw_placements() {
 void Renderer::draw_model(const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
     if (skip_ || (pose.shadow_only && !(sink_ && sink_->takes_objects() && static_mesh_ && !lod_ && !trace_))) return;
     model_jobs_.push_back({&model, pose, part_mask});
+}
+
+void Renderer::copy_draws(Renderer& to) const {
+    for (size_t k = 0; k <= model_jobs_.size(); ++k) {
+        if (placements_pending_ && k == placements_at_) to.draw_placements();
+        if (k == model_jobs_.size()) break;
+        const ModelJob& m = model_jobs_[k];
+        Pose pose = m.pose;
+        pose.env = nullptr;
+        pose.shadow_only = false;
+        to.draw_model(*m.model, pose, m.part_mask);
+    }
 }
 
 // The mesh of the track as it is drawn now (made again when that changes).
@@ -640,7 +653,7 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
         ob.shadow_only = pose.shadow_only;
         ob.sheltered = pose.reflection != 0;
         ob.at = {pose.x - cam_->x, pose.y - cam_->y, pose.z - cam_->z};
-        ob.radius = animated_only ? -1.0f : model.radius;  // (the scenery casts no shadow)
+        ob.radius = model.radius;  // (the scenery's moving parts too: the static ones are in the sun's shadow map)
         ob.in_view = drawn;
         if (model.radius >= 0) {
             float cx, cy, cz;
@@ -648,13 +661,34 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
             ob.in_view = drawn && sphere_visible(cx, cy, cz, model.radius);
         }
         const std::array<float, 3> ground = model.car ? ground_under(pose, rot) : std::array<float, 3>{};
+        // (ours) a car's bodywork: each part a little nearer for each other part further from the eye,
+        // as the original draws them far to near (by their centres) and so the nearer over the
+        // further where they meet: the Bullet's body keeps an old rear panel inside its rear
+        // section, its top edge a few units out through the deck
+        std::vector<float> body_dist(model.parts.size(), -1.0f);
+        if (model.car)
+            for (size_t pi = 0; pi < model.parts.size(); ++pi) {
+                const Part& part = model.parts[pi];
+                if (part.wheel || !mesh->parts[pi].count) continue;
+                Mat3 m{};
+                float ox, oy, oz, cx, cy, cz;
+                part_frame(model, pose, rot, pi, m, ox, oy, oz);
+                apply(m, float(part.bound_x), float(part.bound_y), float(part.bound_z), cx, cy, cz);
+                cx += ox;
+                cy += oy;
+                cz += oz;
+                body_dist[pi] = std::sqrt(cx * cx + cy * cy + cz * cz);
+            }
         for (size_t pi = 0; pi < model.parts.size(); ++pi) {
             Mat3 m{};
             float ox = 0, oy = 0, oz = 0;
             if (mesh->parts[pi].count) part_frame(model, pose, rot, pi, m, ox, oy, oz);
             const Part& part = model.parts[pi];
             const float wheel = !model.car ? kWheelBias : car_wheel_bias_;
-            const float bias = pose.depth_bias + (part.wheel ? wheel + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+            float bias = pose.depth_bias + (part.wheel ? wheel + (part.name.back() == 'x' ? 16.0f : 0.0f) : 0.0f);
+            if (body_dist[pi] >= 0.0f)
+                for (const float d : body_dist)
+                    if (d > body_dist[pi]) bias += kCarPartOrderBias;
             object_parts_.insert(object_parts_.end(),
                                  {m.m[0][0], m.m[1][0], m.m[2][0], ox, m.m[0][1], m.m[1][1], m.m[2][1], oy, m.m[0][2], m.m[1][2], m.m[2][2], oz, bias, float(pose.animation),
                                   float(pose.reflection), pose.paint ? 1.0f : 0.0f, ground[0], ground[1], ground[2], float(job.env[0]), float(job.env[1]),
@@ -915,7 +949,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             // (its underside too: that is only in front of a wheel where it is nearer)
             if (g.car_by_depth) {
                 const float len = std::sqrt(float(f.normal[0]) * f.normal[0] + float(f.normal[1]) * f.normal[1] + float(f.normal[2]) * f.normal[2]);
-                g.part = part.wheel || lining != 0.0f || float(f.normal[1]) > 0.5f * len ? 1 : 0;
+                g.part = part.wheel || lining != 0.0f || (float(f.normal[1]) > 0.5f * len && !(mat && texture_has_holes(*mat))) ? 1 : 0;
             }
             const Mode mode = material_mode(mat);
             if (split && n == size_t(f.count)) {

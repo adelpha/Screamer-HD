@@ -60,6 +60,9 @@ struct Face {
     // One side of a card: another face of the part has the same corners, facing the other
     // way (thin fins and supports, a face per side). compute_bounds works it out.
     bool card = false;
+    // (ours) A flat made in the track editor that stands for the ground: both its sides lit as
+    // its upper one (seen from low down, the sheet's underside showed, unlit, past its crests).
+    bool up_lit = false;
     // (ours) Each corner's smooth normal, pointing out (Face::normal points in): the faces at
     // that corner's position within 45 degrees of this one averaged (compute_bounds). For the
     // hardware renderer's reflections and highlights.
@@ -179,8 +182,19 @@ struct CarParts {
 };
 CarParts find_car_parts(const Model& car);
 
-// Fills in Part::center/radius and Model::radius (parse_model does this).
+// Fills in Part::center/radius and Model::radius (parse_model does this), and the smooth
+// normals within 45 degrees.
 void compute_bounds(Model& model);
+// (ours) Face::smooth again: each corner's normal the average of the faces at that corner's
+// position within `degrees` of the face's own (0: flat faces).
+void smooth_normals(Model& model, float degrees, bool across_parts);
+// (ours) a car's faces whose stored normal is 2 to 30 degrees off their corners' plane: the
+// plane's instead (smooth_normals does this for across_parts)
+void fit_car_normals(Model& model);
+// (ours, --car-smoothing) the cars' angle for smooth_normals (60 unless set; the other models 45);
+// load_object and the menu apply it to the cars' models (AUTO*, AAUTO*)
+void set_car_smoothing(float degrees);
+float car_smoothing();
 
 // Parses one object starting at `data` (size bytes available).
 std::optional<Model> parse_model(const uint8_t* data, size_t size);

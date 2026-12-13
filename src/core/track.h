@@ -72,6 +72,7 @@ struct Placement {
     int reflection = 0;          // +0x3c: see Pose::reflection
     int slot = 0;
     int cell_row = 0, cell_col = 0;  // the MMP cell it is listed in (8192 units, offset 0x100000)
+    int made = -1;  // (ours) a flat the track edits made (Track::made_objects), drawn instead of `object`
 };
 
 class MaterialLibrary {
@@ -109,6 +110,7 @@ struct Track {
     std::vector<Placement> placements;
     uint64_t geometry_version = 0;  // (ours) counts up when what is drawn of it changes (track edits)
     size_t own_placements = 0;  // (ours) how many of them are the file's, the rest copies to draw (track edits); 0: all
+    std::vector<Model> made_objects;  // (ours) the flats the track edits made (Placement::made)
     // Slot-0 placements of each MMP cell in file order (collision_query_cell_objects), by
     // row * 256 + col.
     std::unordered_map<int, std::vector<int>> cells;
