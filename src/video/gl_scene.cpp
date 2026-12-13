@@ -907,18 +907,24 @@ float sky_open(vec3 p, vec3 n) {
     return mix(sum / 8.0, 1.0, smoothstep(0.4, 0.5, max(off.x, off.y)));
 }
 float csm_at(int i, vec3 q, vec3 n) {
-    vec4 c = u_csm_mat[i] * vec4(q + n * u_csm_texel[i] * 1.5, 1.0);
+    // (looked up from off the surface, the further the more the sun grazes it, so that it does not
+    // shade itself; in place of a slope-scaled offset in the shadow map, which pushed the walls the
+    // sun grazes back past the walls they meet: a lit strip along the join)
+    float ndl = abs(dot(n, u_sun));
+    float slope = sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05);
+    vec4 c = u_csm_mat[i] * vec4(q + n * u_csm_texel[i] * (1.0 + min(1.5 * slope, 10.0)), 1.0);
     vec3 t = c.xyz * 0.5 + 0.5;
     if (any(lessThan(t.xy, vec2(0.0))) || any(greaterThan(t.xy, vec2(1.0)))) return 1.0;
     float texel = 1.0 / float(textureSize(u_csm, 0).x);
-    float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    // (the same taps for every pixel, and more of them: turned per pixel, 8 left a fine diagonal
+    // hatching over the penumbras, crawling as the mill wheel's shadow moved)
     float sum = 0.0;
-    for (int k = 0; k < 8; ++k) {
-        float r = sqrt((float(k) + 0.5) / 8.0) * 1.5;
-        float b = a + float(k) * 2.3999632;
+    for (int k = 0; k < 16; ++k) {
+        float r = sqrt((float(k) + 0.5) / 16.0) * 1.5;
+        float b = float(k) * 2.3999632;
         sum += texture(u_csm, vec4(t.xy + r * texel * vec2(cos(b), sin(b)), float(i), t.z));
     }
-    return sum / 8.0;
+    return sum / 16.0;
 }
 float sun_shadow(vec3 p, vec3 n, float dist) {
     if (u_csm_on <= 0.0) return 1.0;
@@ -2184,7 +2190,7 @@ struct GlScene::Impl {
         glEnable(GL_DEPTH_TEST);
         glEnable(0x864F /* GL_DEPTH_CLAMP */);
         glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(1.5f, 2.0f);
+        glPolygonOffset(0.0f, 2.0f);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
         glClearDepth(1.0);
