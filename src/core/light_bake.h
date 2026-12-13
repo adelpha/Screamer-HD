@@ -18,6 +18,7 @@ struct BakeLamp {
     double c[3], a1[3], a2[3];  // its middle (world), its half sides (a1 x a2: its front)
     float rgb[3];               // its light (radiance)
     double reach;               // (from its middle) where it gives next to nothing
+    double focus = 0;           // (ours) a beam: its light times the cosine off its front to this power (0: none)
 };
 
 struct LightBake {

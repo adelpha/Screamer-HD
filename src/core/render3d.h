@@ -385,6 +385,9 @@ public:
     // (with a sink that takes it) The placements as a mesh kept on the graphics card; off: as triangles
     // made on the CPU every frame.
     void set_static_mesh(bool on) { static_mesh_ = on; }
+    // (ours) The street lamps' see-through light cones (light_cone_face); off where the hardware
+    // renderer's lamps light the road instead.
+    void set_light_cones(bool on) { light_cones_ = on; }
     // Shares the mesh of another renderer (the cube's the main view's).
     void share_mesh(const Renderer& from) {
         mesh_ = from.mesh_;
@@ -399,6 +402,7 @@ public:
         textures_ = from.textures_;
         clamp_edges_ = from.clamp_edges_;
         static_mesh_ = from.static_mesh_;
+        light_cones_ = from.light_cones_;
     }
 
     // (ours) The rest of another renderer's settings (cars, mipmaps, detail, the sky's tilt), for
@@ -590,6 +594,7 @@ private:
     SceneSink* sink_ = nullptr;
     bool trace_ = false;
     bool static_mesh_ = true;
+    bool light_cones_ = true;
     bool use_mesh_ = false;  // this frame: the placements from mesh_
     std::shared_ptr<TrackMesh> mesh_;
     const Track* mesh_of_ = nullptr;

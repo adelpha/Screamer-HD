@@ -875,6 +875,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
             if (g.meshed && mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
+            if (g.meshed && !light_cones_ && light_cone_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.animated && !part.frames.empty() && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.object && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (face_lists_ && list_index >= 0 && !((f.lists >> list_index) & 1)) continue;

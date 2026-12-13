@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -321,7 +322,12 @@ double rect_light(V3 p, V3 n, const BakeLamp& l) {
     const double dd = dot(d, d), x = dd / (l.reach * l.reach);
     if (x >= 1.0) return 0.0;
     const double win = (1.0 - x * x) * (1.0 - x * x);
-    return std::abs(sum) / (2.0 * kPi) * win;
+    double beam = 1.0;
+    if (l.focus > 0.0) {
+        const V3 front = cross(a1, a2);
+        beam = std::pow(std::max(-dot(front, d), 0.0) / std::max(len(front) * std::sqrt(dd), 1e-9), l.focus);
+    }
+    return std::abs(sum) / (2.0 * kPi) * win * beam;
 }
 
 // the nearest point of the triangle to p (Ericson)
@@ -389,7 +395,10 @@ uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamp
     mix(&version, sizeof version);
     mix(mesh.tris.data(), mesh.tris.size() * sizeof(float));
     mix(mesh.parts.data(), mesh.parts.size() * sizeof(float));
-    for (const BakeLamp& l : lamps) mix(&l, sizeof l);
+    for (const BakeLamp& l : lamps) {
+        mix(&l, offsetof(BakeLamp, focus));  // (as before there was a focus: bakes kept stay good)
+        if (l.focus != 0.0) mix(&l.focus, sizeof l.focus);
+    }
     return h;
 }
 

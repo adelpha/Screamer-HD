@@ -48,11 +48,20 @@ struct TrackMesh {
     std::vector<uint8_t> left;      // per placement: something of it is left to the CPU
     std::vector<uint32_t> left_list;  // those placements
     uint64_t serial = 0;            // a new one each time
+    // (ours) The light cones' lamps (light_cone_face), kConeFloats each: the middle of the cone's
+    // top edge (world), the way across the cone's face (its normal) and the way along that edge
+    // (world, unit). For the hardware renderer's lamps in place of the cones.
+    static constexpr int kConeFloats = 9;
+    std::vector<float> cones;
     size_t tri_count() const { return tris.size() / (size_t(kTriTexels) * 4); }
 };
 
 // Whether the face is in the mesh (else the CPU draws it).
 bool mesh_face(const Model& m, const Part& part, const Face& f, const Material* mat);
+// (ours) A street lamp's light cone: a see-through light face (material type 14) of a part of the
+// track's placements that stays where it is placed (MAP4's lamps; not the smoke and the like, which
+// are no placements). The hardware renderer, lit, puts a lamp there instead.
+bool light_cone_face(const Model& m, const Part& part, const Face& f, const Material* mat);
 
 struct TrackMeshOptions {
     bool pure_depth = false, seal_all = false, weld_joints = true, folded = true, face_lists = true, textures = true, clamp_edges = true;

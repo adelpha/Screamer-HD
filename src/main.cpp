@@ -2766,6 +2766,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (not in track edit mode: picking and its markers need the software renderer's depths)
                 scr::SceneSink* const hw_sink = opt.hardware && !(freecam && (editing || wire)) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
+                // (the street lamps' light cones: lamps instead, where the lighting is on)
+                renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
                 // (soft shadows take the place of the original's)
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
                 if (hw_sink) {

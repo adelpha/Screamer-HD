@@ -1059,7 +1059,9 @@ vec3 lamps_at(vec3 p, vec3 n, bool cards) {
         }
         // (to nothing at its reach, where it gives next to nothing)
         float x = dd / rr, win = clamp(1.0 - x * x, 0.0, 1.0);
-        sum += lamp_texel(i + 3).rgb * ((direct + fill) * win * win);
+        vec4 rgb = lamp_texel(i + 3);
+        if (rgb.w > 0.0) win *= sqrt(pow(out_of, rgb.w));  // (ours) a beam (Lamp::focus; win is squared)
+        sum += rgb.rgb * ((direct + fill) * win * win);
     }
     return sum;
 }
@@ -1853,8 +1855,16 @@ struct GlScene::Impl {
         double c[3], a1[3], a2[3];  // its middle, its half sides (a1 x a2: its front)
         float rgb[3];               // its light: as bright as the emission map, times kLampGain
         double reach;               // (from its middle) where it gives next to nothing
+        double focus = 0;           // a beam (BakeLamp::focus; 0: none)
     };
     static constexpr double kLampGain = 13.0;  // (the emission maps hold lamps far brighter than white)
+    // (ours) the street lamps in place of their light cones: half its width (across the cone's
+    // face) and length (along its top), how far under the cone's top; its colour (a warm white,
+    // as the sodium lamps of a city at night), how bright
+    static constexpr double kStreetLampSize[3] = {60.0, 110.0, 20.0};
+    static constexpr float kStreetLampRgb[3] = {1.0f, 0.82f, 0.59f};
+    static constexpr float kStreetLampGain = 4000.0f;
+    static constexpr double kStreetLampFocus = 16.0;  // (a beam down: half as bright 17 degrees off)
     std::vector<Lamp> lamps;
     bool lamps_ok = false;  // (the shader has them)
     bool lamps_stale = true;
@@ -1924,6 +1934,7 @@ struct GlScene::Impl {
             BakeLamp b{};
             for (int c = 0; c < 3; ++c) b.c[c] = l.c[c], b.a1[c] = l.a1[c], b.a2[c] = l.a2[c], b.rgb[c] = l.rgb[c];
             b.reach = l.reach;
+            b.focus = l.focus;
             bl.push_back(b);
         }
         const uint64_t key = light_bake_key(mesh, bl);
@@ -2132,6 +2143,36 @@ struct GlScene::Impl {
             l.reach = std::clamp(dim, 500.0, 6000.0) + h1 + h2;
             lamps.push_back(l);
         }
+        // the street lamps (their light cones, which are not drawn): a lamp facing down at each
+        // cone's top, as large as the lamp's head; not where an emission map has one already
+        const size_t emit_lamps = lamps.size();
+        size_t cone_lamps = 0;
+        for (size_t ci = 0; ci + TrackMesh::kConeFloats <= mesh.cones.size(); ci += TrackMesh::kConeFloats) {
+            const float* q = mesh.cones.data() + ci;
+            bool taken = false;
+            for (size_t i = 0; i < emit_lamps && !taken; ++i) {
+                const double dx = lamps[i].c[0] - q[0], dy = lamps[i].c[1] - q[1], dz = lamps[i].c[2] - q[2];
+                taken = dx * dx + dy * dy + dz * dz < 300.0 * 300.0;
+            }
+            if (taken) continue;
+            Lamp l{};
+            for (int c = 0; c < 3; ++c) {
+                l.a1[c] = q[3 + c] * kStreetLampSize[0];
+                l.a2[c] = q[6 + c] * kStreetLampSize[1];
+                l.c[c] = q[c];
+            }
+            l.c[1] -= kStreetLampSize[2];  // (under the head)
+            const double front = l.a1[2] * l.a2[0] - l.a1[0] * l.a2[2];  // (its y)
+            if (front > 0)
+                for (double& c : l.a2) c = -c;
+            for (int c = 0; c < 3; ++c) l.rgb[c] = kStreetLampRgb[c] * kStreetLampGain;
+            l.focus = kStreetLampFocus;
+            const double power = 4.0 * kStreetLampSize[0] * kStreetLampSize[1] * kStreetLampGain * (0.3 * kStreetLampRgb[0] + 0.59 * kStreetLampRgb[1] + 0.11 * kStreetLampRgb[2]);
+            l.reach = std::clamp(std::sqrt(power / (3.14159265 * 0.0016)), 500.0, 6000.0) + kStreetLampSize[0] + kStreetLampSize[1];
+            lamps.push_back(l);
+            ++cone_lamps;
+        }
+        if (cone_lamps) SDL_Log("hardware renderer: %zu street lamps in place of their light cones", cone_lamps);
         if (baked_ok) start_bake(mesh);
         if (lamps.empty()) return;
         // the grid
@@ -2175,6 +2216,7 @@ struct GlScene::Impl {
                 q[12 + c] = l.rgb[c];
             }
             q[3] = float(l.reach);
+            q[15] = float(l.focus);
         }
         list.resize(((list.size() + kRow - 1) / kRow) * kRow + (list.empty() ? kRow : 0), 0);
         if (!lamp_tex[0]) glGenTextures(3, lamp_tex);
