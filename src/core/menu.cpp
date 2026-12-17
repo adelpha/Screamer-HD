@@ -607,6 +607,7 @@ void Menu::draw_loading(Framebuffer& fb, int map, int progress) {
             hs.pixel(x, y, border ? edge : x < fill ? full : empty);
         }
     s.centre(a_.fonts, "LIGHTING TRACK", 0x7a, 1, 0);
+    s.centre(a_.fonts, "PRESS ESC TO SKIP", 0xb4, 1, 0);
 }
 
 void Menu::setup_records_page() {

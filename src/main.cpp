@@ -2010,6 +2010,26 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             const int fill = x0 + int(int64_t(x1 - x0) * std::clamp(progress, 0, 1000) / 1000);
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x) fb.at(x, y) = y >= y0 && y < y1 && x >= x0 && x < x1 ? (x < fill ? full : empty) : black;
+            if (hud) {
+                // what it is, in the HUD's letters: above the bar, and how to skip it below
+                scr::HudSurface hs(fb, hud->scale);
+                const auto centre = [&](const char* t, int y, int font) {
+                    hs.text(hud->fonts, (hs.width() - hs.measure(hud->fonts, t, font)) / 2, y * hud->scale, t, font, 0);
+                };
+                centre("LIGHTING TRACK", 0x38, 0);
+                centre("PRESS ESC TO SKIP", 0x74, 5);
+                // (the letters' colours are the track's palette's first: made greys, as bright,
+                // the same on every track)
+                std::array<uint8_t, 256> grey{};
+                for (int i = 0; i < 256; ++i) {
+                    const auto& c = pal[size_t(i)];
+                    const int l = std::min(255, (int(c.r) * 3 + int(c.g) * 6 + int(c.b)) * 13 / 100);
+                    grey[size_t(i)] = nearest(l, l, l);
+                }
+                for (int y = 0; y < h; ++y)
+                    if (y < y0 || y >= y1)
+                        for (int x = 0; x < w; ++x) fb.at(x, y) = grey[fb.at(x, y)];
+            }
         }
         presenter().upload(fb, renderer3d.pool());
         int ow, oh;
