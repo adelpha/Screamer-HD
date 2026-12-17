@@ -263,3 +263,49 @@ TEST_CASE("textures: tint layers win over a plain file for their frame") {
     CHECK((p.tints().get(2, 0, 1) == scr::Rgb8{255, 0, 0}));
     fs::remove_all(dir);
 }
+
+TEST_CASE("textures: _light maps, read as _emit's, apart from them") {
+    namespace fs = std::filesystem;
+    uint64_t h = 0;
+    int f = 0, layer = -1;
+    CHECK(scr::parse_texture_name("MAP4_m40_0123456789ab_f2_light.png", h, f, &layer));
+    CHECK(h == 0x0123456789abull);
+    CHECK(f == 2);
+    CHECK(layer == scr::kLightLayer);
+    CHECK(scr::parse_texture_name("MAP4_m40_0123456789ab_emit.png", h, f, &layer));
+    CHECK(layer == scr::kEmitLayer);
+    const fs::path dir = fs::temp_directory_path() / "scr_texture_light_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto write = [&](const fs::path& p, uint8_t r) {
+        scr::SurfacePtr s(SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32));
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) {
+                uint8_t* o = static_cast<uint8_t*>(s->pixels) + y * s->pitch + x * 4;
+                o[0] = r;
+                o[1] = o[2] = 0;
+                o[3] = 255;
+            }
+        REQUIRE(scr::save_image(s.get(), p.string()));
+    };
+    write(dir / "a_00000000000a_light.png", 200);      // one for every frame
+    write(dir / "b_00000000000b_f1_light.png", 90);    // frame 1's
+    write(dir / "b_00000000000b_f1_emit.png", 30);
+    const scr::TexturePack p = scr::TexturePack::scan(dir.string());
+    CHECK(p.has(0xa));
+    CHECK(p.has_light(0xa, 5));
+    CHECK(!p.has_emit(0xa, 5));
+    CHECK(p.has_light(0xb, 1));
+    CHECK(!p.has_light(0xb, 0));
+    CHECK(p.own_light(0xb, 1));
+    auto a = p.load_light(0xa, 3);
+    REQUIRE(a.has_value());
+    CHECK(a->pixels[0] == 200);
+    auto bl = p.load_light(0xb, 1);
+    auto be = p.load_emit(0xb, 1);
+    REQUIRE(bl.has_value());
+    REQUIRE(be.has_value());
+    CHECK(bl->pixels[0] == 90);
+    CHECK(be->pixels[0] == 30);
+    fs::remove_all(dir);
+}

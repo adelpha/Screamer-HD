@@ -141,6 +141,7 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
             if (w == "notint") *layer = 0;
             else if (w == "gloss") *layer = kGlossLayer;
             else if (w == "emit") *layer = kEmitLayer;
+            else if (w == "light") *layer = kLightLayer;
             else if (w == "glow") *layer = kGlowLayer;
             else if (w == "fullbright") *layer = kFullbrightLayer;
             else if (w == "bloom") *layer = kBloomLayer;
@@ -196,6 +197,10 @@ TexturePack TexturePack::scan(const std::string& dir) {
             p.emit_[hash].emplace(frame, f.string());
             continue;
         }
+        if (layer == kLightLayer) {
+            p.light_[hash].emplace(frame, f.string());
+            continue;
+        }
         if (layer == kGlowLayer) {
             p.glow_[hash].emplace(frame, f.string());
             continue;
@@ -233,6 +238,7 @@ TexturePack TexturePack::scan(const std::string& dir) {
     for (const auto& l : p.layers_) p.files_.try_emplace(l.first);  // (has(): there is something)
     for (const auto& l : p.gloss_) p.files_.try_emplace(l.first);
     for (const auto& l : p.emit_) p.files_.try_emplace(l.first);
+    for (const auto& l : p.light_) p.files_.try_emplace(l.first);
     for (const auto& l : p.glow_) p.files_.try_emplace(l.first);
     for (const auto& l : p.fullbright_) p.files_.try_emplace(l.first);
     for (const auto& l : p.bloom_) p.files_.try_emplace(l.first);
@@ -355,6 +361,18 @@ std::optional<RgbaImage> TexturePack::load_glow(uint64_t hash, int frame) const 
         std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
                     size_t(s->w) * 4);
     return img;
+}
+
+bool TexturePack::has_light(uint64_t hash, int frame) const {
+    const auto it = light_.find(hash);
+    return it != light_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+std::optional<RgbaImage> TexturePack::load_light(uint64_t hash, int frame) const {
+    // (read as an emission map is)
+    TexturePack p;
+    if (const auto it = light_.find(hash); it != light_.end()) p.emit_[hash] = it->second;
+    return p.load_emit(hash, frame);
 }
 
 std::optional<RgbaImage> TexturePack::load_emit(uint64_t hash, int frame) const {

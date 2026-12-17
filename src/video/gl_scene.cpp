@@ -4165,6 +4165,7 @@ struct GlScene::Impl {
         std::vector<std::vector<RgbaImage>> gloss(mats.size());  // (empty images: frames without one)
         std::vector<std::vector<RgbaImage>> emit(mats.size());   // (the same; their alpha: the full-brightness map)
         std::vector<char> emit_lights(mats.size(), 0);           // (an emission map of its own: it makes lamps)
+        std::vector<std::vector<RgbaImage>> lamp_maps(mats.size());  // (with _light maps: what makes the lamps, emission and light maps added; else the emission maps)
         std::vector<std::vector<RgbaImage>> bloom(mats.size());  // (the glow maps, premultiplied; empty images: none)
         if (pack && !pack->empty()) {
             parallel(mats.size(), [&](size_t mi) {
@@ -4180,7 +4181,8 @@ struct GlScene::Impl {
                 int s = 1;
                 bool any = false, any_layers = false, any_gloss = false, any_emit = false, any_fb = false, any_bloom = false;
                 std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames)), fb_imgs(static_cast<size_t>(frames));
-                std::vector<RgbaImage> bl_imgs(static_cast<size_t>(frames));
+                std::vector<RgbaImage> bl_imgs(static_cast<size_t>(frames)), li_imgs(static_cast<size_t>(frames));
+                bool any_light = false;
                 // (a frame without an _emit, _fullbright or _bloom map of its own takes that of another
                 // frame showing the same picture before the one for all frames: the frame list often
                 // repeats pictures, which texextract writes once)
@@ -4194,6 +4196,13 @@ struct GlScene::Impl {
                     const int fb_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_fullbright(hh, k); });
                     const int bl_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_bloom(hh, k); });
                     const int em_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_emit(hh, k); });
+                    const int li_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_light(hh, k); });
+                    if (pack->has_light(h, li_f)) {
+                        if (auto img = pack->load_light(h, li_f); img && img->width > 0 && img->height > 0) {
+                            li_imgs[size_t(f)] = std::move(*img);
+                            any_light = true;
+                        }
+                    }
                     if (pack->has_bloom(h, bl_f)) {
                         if (auto img = pack->load_bloom(h, bl_f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
@@ -4273,7 +4282,7 @@ struct GlScene::Impl {
                     imgs[size_t(f)] = std::move(*img);
                     any = true;
                 }
-                if (!any && !any_layers && !any_gloss && !any_emit && !any_fb && !any_bloom) return;
+                if (!any && !any_layers && !any_gloss && !any_emit && !any_fb && !any_bloom && !any_light) return;
                 const bool holes = texture_has_holes(m);
                 mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
@@ -4298,6 +4307,28 @@ struct GlScene::Impl {
                             for (int c = 0; c < 3; ++c) img.pixels[i + size_t(c)] = uint8_t((img.pixels[i + size_t(c)] * img.pixels[i + 3] + 127) / 255);
                     }
                 }
+                if (any_light) {
+                    // (ours) the light maps: lamps alone, the emission maps' light added to theirs
+                    std::vector<RgbaImage> lm(static_cast<size_t>(frames));
+                    for (int f = 0; f < frames; ++f) {
+                        RgbaImage li = li_imgs[size_t(f)];
+                        const RgbaImage& em = em_imgs[size_t(f)];
+                        if (!li.pixels.empty()) {
+                            li = resample(li, m.width * s, m.height * s);
+                            for (size_t i = 0; i + 3 < li.pixels.size(); i += 4)  // (premultiplied, as the emission maps)
+                                for (int c = 0; c < 3; ++c) li.pixels[i + size_t(c)] = uint8_t((li.pixels[i + size_t(c)] * li.pixels[i + 3] + 127) / 255);
+                        }
+                        if (li.pixels.empty()) lm[size_t(f)] = em;
+                        else {
+                            if (!em.pixels.empty())
+                                for (size_t i = 0; i + 3 < li.pixels.size() && i + 3 < em.pixels.size(); i += 4)
+                                    for (int c = 0; c < 3; ++c) li.pixels[i + size_t(c)] = uint8_t(std::min(255, li.pixels[i + size_t(c)] + em.pixels[i + size_t(c)]));
+                            lm[size_t(f)] = std::move(li);
+                        }
+                    }
+                    lamp_maps[mi] = std::move(lm);
+                    emit_lights[mi] = 1;
+                }
                 if (any_emit || any_fb) {
                     // (the emission map's alpha: the full-brightness map, nothing where there is none)
                     for (int f = 0; f < frames; ++f) {
@@ -4317,7 +4348,7 @@ struct GlScene::Impl {
                         for (size_t i = 3; i < img.pixels.size(); i += 4) img.pixels[i] = mask.pixels[i];
                     }
                     emit[mi] = std::move(em_imgs);
-                    emit_lights[mi] = any_emit;
+                    emit_lights[mi] = any_emit || any_light;
                 }
                 if (any_bloom) {
                     // (the glow maps' layers follow the emission maps', which they need: none, if there are none)
@@ -4492,20 +4523,23 @@ struct GlScene::Impl {
         }
         // the emission maps (frames without one: nothing)
         parallel(mats.size(), [&](size_t mi) {
-            if (emit[mi].empty()) return;
+            if (emit[mi].empty() && lamp_maps[mi].empty()) return;
             const Entry& e = entries[mi];
             const Group& g = groups[size_t(e.group)];
             for (size_t f = 0; f < emit[mi].size(); ++f) {
                 const RgbaImage& img = emit[mi][f];
                 if (img.pixels.empty()) continue;
                 tile(pixels[size_t(e.group)].data() + size_t(e.emit_layer + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
-                if (emit_cpu[mi].pixels.empty() && emit_lights[mi]) {
+            }
+            // what makes its lamps: the emission maps, or with light maps those added to them
+            const std::vector<RgbaImage>& lit = lamp_maps[mi].empty() ? emit[mi] : lamp_maps[mi];
+            for (const RgbaImage& img : lit)
+                if (!img.pixels.empty() && emit_cpu[mi].pixels.empty() && emit_lights[mi]) {
                     emit_cpu[mi] = img;
                     emit_scale[mi] = scale[mi];
                 }
-            }
             // (ours) a glow that changes from frame to frame: each picture's lamps of their own
-            if (emit_lights[mi] && emit[mi].size() > 1) {
+            if (emit_lights[mi] && lit.size() > 1) {
                 const auto none = [](const RgbaImage& i) {
                     for (size_t k = 0; k + 3 < i.pixels.size(); k += 4)
                         if (i.pixels[k] | i.pixels[k + 1] | i.pixels[k + 2]) return false;
@@ -4520,17 +4554,17 @@ struct GlScene::Impl {
                         if (a.pixels[k] != b.pixels[k] || a.pixels[k + 1] != b.pixels[k + 1] || a.pixels[k + 2] != b.pixels[k + 2]) return false;
                     return true;
                 };
-                std::vector<int> pic(emit[mi].size(), -1), first;
-                for (size_t f = 0; f < emit[mi].size(); ++f) {
+                std::vector<int> pic(lit.size(), -1), first;
+                for (size_t f = 0; f < lit.size(); ++f) {
                     for (size_t q = 0; q < first.size() && pic[f] < 0; ++q)
-                        if (glow(emit[mi][size_t(first[q])], emit[mi][f])) pic[f] = int(q);
+                        if (glow(lit[size_t(first[q])], lit[f])) pic[f] = int(q);
                     if (pic[f] < 0) {
                         pic[f] = int(first.size());
                         first.push_back(int(f));
                     }
                 }
                 if (first.size() > 1) {
-                    emit_cpu_frames[mi] = emit[mi];
+                    emit_cpu_frames[mi] = lit;
                     emit_pic[mi] = std::move(pic);
                     emit_pic_frame[mi] = std::move(first);
                     emit_scale[mi] = scale[mi];

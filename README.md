@@ -354,7 +354,10 @@ paint does without one, black not at all. It replaces nothing by itself.
 
 With the lighting on, any texture (track, scenery, objects, moving ones too) may also come with:
 `_emit` (`MAP1_m10_<hash>_emit.png`): its opaque texels glow in their own colour and light what is
-near; `_fullbright` (`MAP4_m40_<hash>_f0_fullbright.png`, per frame or one for all): a mask of the
+near; `_light` (`MAP4_m82_<hash>_light.png`, the same kind of picture, per frame or one for all):
+its texels light what is near in their colour as `_emit`'s do (baked, with shadows; one that changes
+between frames switching its lamps as they show), but the texture is drawn as it is (with both, their
+light adds up and only `_emit` glows). Neither lights anything from a moving object; `_fullbright` (`MAP4_m40_<hash>_f0_fullbright.png`, per frame or one for all): a mask of the
 texels that show the texture's own colour at full brightness, whatever the light, and light nothing
 else: its alpha says how much (or, in a picture without transparent texels, its brightness: white
 fully, black not at all); `_bloom` (`MAP4_m129_<hash>_bloom.png`, per frame or one for all): a

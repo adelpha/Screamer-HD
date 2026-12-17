@@ -131,6 +131,10 @@ public:
     // colour and light what is near; black or transparent: nothing), or one for them all.
     bool has_emit(uint64_t hash, int frame) const;
     std::optional<RgbaImage> load_emit(uint64_t hash, int frame) const;
+    // (ours) A light map for the texture's frame (_light: as _emit, its opaque texels light what is
+    // near in their colour, but the texture is drawn as it is), or one for them all.
+    bool has_light(uint64_t hash, int frame) const;
+    std::optional<RgbaImage> load_light(uint64_t hash, int frame) const;
     // (ours) A full-brightness map for the texture's frame (_fullbright: how much of each texel shows
     // the texture's own colour unlit, by its alpha, or by its brightness if it has no transparent
     // texels), or one for them all. Unlike _emit it lights nothing else.
@@ -146,6 +150,7 @@ public:
     bool any_bloom() const { return !bloom_.empty(); }
     // (whether the frame has an _emit, _fullbright or _bloom map of its own, not just the one for all frames)
     bool own_emit(uint64_t hash, int frame) const { return own(emit_, hash, frame); }
+    bool own_light(uint64_t hash, int frame) const { return own(light_, hash, frame); }
     bool own_fullbright(uint64_t hash, int frame) const { return own(fullbright_, hash, frame); }
     bool own_bloom(uint64_t hash, int frame) const { return own(bloom_, hash, frame); }
     // (ours) Where a car's brake lights are (_glow: its opaque texels), for the hardware renderer's
@@ -180,6 +185,7 @@ private:
     std::map<uint64_t, std::map<int, std::vector<std::string>>> gloss_;  // (a layer's part each, or one)
     // per hash and frame: the emission map
     std::map<uint64_t, std::map<int, std::string>> emit_;
+    std::map<uint64_t, std::map<int, std::string>> light_;  // (_light)
     // per hash and frame: the full-brightness map
     std::map<uint64_t, std::map<int, std::string>> fullbright_;
     // per hash and frame: the glow map
@@ -195,14 +201,16 @@ private:
 // by box filtering, else bilinear.
 RgbaImage resample(const RgbaImage& img, int w, int h);
 
-// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit|_glow|_fullbright|_bloom][_anything].png": the
+// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit|_light|_glow|_fullbright|_bloom][_anything].png": the
 // hash, the frame (-1: none) and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer:
-// _gloss, kEmitLayer: _emit, kGlowLayer: _glow, kFullbrightLayer: _fullbright, kBloomLayer: _bloom).
+// _gloss, kEmitLayer: _emit, kGlowLayer: _glow, kFullbrightLayer: _fullbright, kBloomLayer: _bloom,
+// kLightLayer: _light).
 constexpr int kGlossLayer = 100;
 constexpr int kEmitLayer = 101;
 constexpr int kGlowLayer = 102;  // _glow
 constexpr int kFullbrightLayer = 103;  // _fullbright
 constexpr int kBloomLayer = 104;       // _bloom
+constexpr int kLightLayer = 105;       // _light
 bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
 
 } // namespace scr
