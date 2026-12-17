@@ -15,6 +15,7 @@
 //   12-13 mat12_draw  flat darken: new = darken[old] (build_darken_tables, x0.6)
 //   14-15 mat14_draw  translucent: new = shade_table[texel * 256 + old] (MAPn.SMG)
 
+#include "core/flood_lights.h"
 #include "core/framebuffer.h"
 #include "core/render3d_fill.h"
 #include "core/track.h"
@@ -400,12 +401,22 @@ public:
     // (ours) The cars' headlights as lights (SceneFrame::headlights) in place of their see-through
     // beams (the night track's cars' material type 14 faces), for a sink that lights the scene.
     void set_headlights(bool on) { headlights_on_ = on; }
+    // (ours) The floodlights of the track (core/flood_lights.h): their rig is in the mesh, drawn
+    // whatever is in view; the mesh is made again when they change.
+    void set_flood_lights(const std::vector<FloodLight>& lights) {
+        if (lights == floods_) return;
+        floods_ = lights;
+        ++floods_version_;
+    }
     // Shares the mesh of another renderer (the cube's the main view's).
     void share_mesh(const Renderer& from) {
         mesh_ = from.mesh_;
         mesh_of_ = from.mesh_of_;
         mesh_version_ = from.mesh_version_;
         mesh_options_ = from.mesh_options_;
+        mesh_floods_ = from.mesh_floods_;
+        floods_ = from.floods_;
+        floods_version_ = from.floods_version_;
         pure_depth_ = from.pure_depth_;
         seal_all_edges_ = from.seal_all_edges_;
         weld_joints_ = from.weld_joints_;
@@ -623,6 +634,8 @@ private:
     const Track* mesh_of_ = nullptr;
     uint64_t mesh_version_ = 0;
     std::array<bool, 7> mesh_options_{};
+    std::vector<FloodLight> floods_;
+    uint64_t floods_version_ = 0, mesh_floods_ = 0;
     std::vector<std::array<int, 2>> mesh_ranges_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> object_meshes_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> animated_meshes_;  // (animated_only)

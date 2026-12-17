@@ -19,6 +19,7 @@
 #include "core/obstacles.h"
 #include "core/opponent.h"
 #include "core/fm_synth.h"
+#include "core/flood_lights.h"
 #include "core/framebuffer.h"
 #include "core/gamedata.h"
 #include "core/hud.h"
@@ -1422,6 +1423,31 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             out << '\n';
         }
     };
+    // (ours) The floodlights (core/flood_lights.h): LIGHTS.TXT in the textures folder (it goes
+    // with them) and beside SUNS.TXT (the player's own: where it has a track's, the pack's of that
+    // track are left out). Photo mode's K and J add and take away the player's own.
+    const std::string lights_path = suns_path.empty() ? std::string() : (std::filesystem::path(suns_path).parent_path() / "LIGHTS.TXT").string();
+    const auto read_lights = [](const std::string& path) {
+        std::ifstream in(path);
+        if (!in) return std::vector<scr::FloodLight>{};
+        int bad = 0;
+        auto lights = scr::parse_flood_lights(in, &bad);
+        SDL_Log("floodlights: %zu in %s%s", lights.size(), path.c_str(), bad ? " (some lines not understood)" : "");
+        return lights;
+    };
+    std::vector<scr::FloodLight> own_lights = lights_path.empty() ? std::vector<scr::FloodLight>{} : read_lights(lights_path), pack_lights;
+    std::vector<scr::FloodLight> floods_now;  // this track's
+    const auto pick_floods = [&]() {
+        floods_now = scr::flood_lights_of(own_lights, opt.track);
+        if (floods_now.empty()) floods_now = scr::flood_lights_of(pack_lights, opt.track);
+    };
+    pick_floods();
+    const auto save_lights = [&]() {
+        if (lights_path.empty()) return;
+        std::ofstream out(lights_path);
+        out << "# floodlights: TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  (see the README)\n";
+        for (const scr::FloodLight& l : own_lights) out << scr::format_flood_light(l) << '\n';
+    };
     const auto update_textures = [&]() {
         if (opt.textures && !texture_pack) {
             std::string dir = opt.textures_dir;
@@ -1431,9 +1457,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             }
             texture_pack = std::make_shared<const scr::TexturePack>(scr::TexturePack::scan(dir));
             SDL_Log("textures: %zu replacements in %s", texture_pack->size(), dir.c_str());
+            pack_lights = read_lights((std::filesystem::path(dir) / "LIGHTS.TXT").string());
         } else if (!opt.textures) {
             texture_pack.reset();
+            pack_lights.clear();
         }
+        pick_floods();
         presenter().set_textures(texture_pack && !texture_pack->empty() ? texture_pack : nullptr);
         // the player's car's paint: the car select's colours (CHOICE.DAT's without the menu), else the pack's
         scr::TintTable tints = texture_pack ? texture_pack->tints() : scr::TintTable{};
@@ -2300,6 +2329,40 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     wire = (wire + 1) % 4;
                     break;
                 }
+                if (freecam && !editing && (ev.key.key == SDLK_K || ev.key.key == SDLK_J) && !ev.key.repeat && !lights_path.empty()) {
+                    // photo mode: K a floodlight where the camera is, shining where it looks, on the
+                    // row of the last (Shift: a new row); J takes away the nearest (see floodlights)
+                    if (scr::flood_lights_of(own_lights, opt.track).empty())
+                        for (const scr::FloodLight& l : scr::flood_lights_of(pack_lights, opt.track)) own_lights.push_back(l);  // (the pack's to begin with)
+                    if (ev.key.key == SDLK_K) {
+                        const float ya = cam.yaw * 6.28318530718f / 2048.0f, pi = fc_pitch * 6.28318530718f / 2048.0f;
+                        scr::FloodLight l;
+                        l.track = opt.track;
+                        l.pos[0] = std::round(cam.x), l.pos[1] = std::round(cam.y), l.pos[2] = std::round(cam.z);
+                        l.aim[0] = std::cos(pi) * std::sin(ya), l.aim[1] = std::sin(pi), l.aim[2] = -std::cos(pi) * std::cos(ya);
+                        int last_row = -1, most = -1;
+                        for (const scr::FloodLight& o : own_lights)
+                            if (o.track == opt.track) last_row = o.row, most = std::max(most, o.row);
+                        l.row = (SDL_GetModState() & SDL_KMOD_SHIFT) || last_row < 0 ? most + 1 : last_row;
+                        own_lights.push_back(l);
+                        SDL_Log("floodlight: %s (saved)", scr::format_flood_light(l).c_str());
+                    } else {
+                        size_t best = own_lights.size();
+                        float bd = 4000.0f * 4000.0f;
+                        for (size_t i = 0; i < own_lights.size(); ++i) {
+                            const scr::FloodLight& o = own_lights[i];
+                            const float dx = o.pos[0] - cam.x, dy = o.pos[1] - cam.y, dz = o.pos[2] - cam.z, d = dx * dx + dy * dy + dz * dz;
+                            if (o.track == opt.track && d < bd) bd = d, best = i;
+                        }
+                        if (best < own_lights.size()) {
+                            SDL_Log("floodlight taken away: %s (saved)", scr::format_flood_light(own_lights[best]).c_str());
+                            own_lights.erase(own_lights.begin() + std::ptrdiff_t(best));
+                        }
+                    }
+                    save_lights();
+                    pick_floods();
+                    break;
+                }
                 if (freecam && !editing && ev.key.key == SDLK_N && !ev.key.repeat) {
                     // photo mode: the sun where the camera looks (see suns)
                     const float ya = cam.yaw * 6.28318530718f / 2048.0f, pi = fc_pitch * 6.28318530718f / 2048.0f;
@@ -2867,6 +2930,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (the street lamps' light cones: lamps instead, where the lighting is on)
                 renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
                 renderer3d.set_headlights(hw_sink && opt.lighting > 0.0f && opt.headlights);
+                renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{});
                 // (soft shadows take the place of the original's)
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
                 if (hw_sink) {

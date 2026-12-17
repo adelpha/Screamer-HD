@@ -193,7 +193,8 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 
 Photo mode (F8): W/S forward and back, A/D sideways, E or Space up, Q or C down, arrow keys
 to look around, Shift moves 5x faster, Ctrl 5x slower. F12 takes the picture; F8 or Esc goes
-back to the race.
+back to the race. N puts the track's sun where the camera looks; K adds a floodlight there
+(Shift+K on a new row), J takes away the nearest (see Floodlights).
 
 **Track edit mode** (Tab in photo mode): fix gaps and misaligned corners of the track by hand.
 The mouse points (hold the right button to look around); WASD and the rest still fly.
@@ -374,6 +375,24 @@ screen (LIGHTING TRACK, a bar; about 20 seconds); Esc, Enter, Space or a pad's b
 once, the light baking on behind it (the lamps without shadows until it is done).
 `screamer --bake-all` bakes every track (both details, mirrored too) ahead, with OPTIONS >
 VIDEO's settings and textures, and quits.
+
+**Floodlights**: spotlights placed by hand, with the lighting on, from a `LIGHTS.TXT` in the
+textures folder (it goes with the textures) and one beside CHOICE.DAT (your own; where it has a
+track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
+shadows (baked with the other lamps), and the cars as they pass. A line a light, `#` for a comment:
+
+    TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
+
+where it is (y up), the way it shines, its colour (0-255), how bright (1: about one of MAP4's
+street lamps; across a track takes a hundred or so), the cone's width in degrees; lights of one
+`row` hang under a dark bar drawn along them (without: a disc alone); `size` is the glowing
+disc's width (140); `to` makes COUNT lights evenly from the first place to the second. In photo
+mode (F8) **K** puts a light where the camera is, shining where it looks, on the row of the last
+one (**Shift+K**: a new row), and **J** takes away the nearest; both are saved at once to your own
+LIGHTS.TXT. For example, over the grandstands left of MAP4's start straight:
+
+    MAP4 -9000 5830 -30200 aim 0.86 -0.5 0 255 245 220 120 45 row 1 size 360 to -9000 5830 -23000 6
+    MAP4 -9000 5830 -14200 aim 0.86 -0.5 0 255 245 220 120 45 row 2 size 360 to -9000 5830 -7000 6
 
 #### Paint: tintable cars
 

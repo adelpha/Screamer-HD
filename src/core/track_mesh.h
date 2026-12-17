@@ -39,6 +39,8 @@ struct TrackMesh {
         kRoad = 8192,        // (ours) the road and its painted lines, facing up: the motion blur's
         kSheltered = 16384,  // (ours) in a tunnel or the like (Placement::reflection): no sun
         kUpLit = 32768,      // (ours) Face::up_lit: lit as its upper side, whichever side is seen
+        kRgbFlat = 65536,    // (ours) a flat face's colour is red << 16 | green << 8 | blue, not the palette's (the floodlights' rig)
+        kGlow = 131072,      // (ours) unlit, at full brightness, and glowing (bloom): a floodlight's disc
     };
     std::vector<float> tris, parts;
     struct Range {
@@ -53,6 +55,12 @@ struct TrackMesh {
     // (world, unit). For the hardware renderer's lamps in place of the cones.
     static constexpr int kConeFloats = 9;
     std::vector<float> cones;
+    // (ours) The floodlights (core/flood_lights.h), kFloodFloats each: where (world), the way they
+    // shine (unit), colour (0-255), strength, cone (degrees), row, disc width; and their rig's
+    // triangles, at the end, drawn whatever is in view.
+    static constexpr int kFloodFloats = 13;
+    std::vector<float> floods;
+    Range rig;
     size_t tri_count() const { return tris.size() / (size_t(kTriTexels) * 4); }
 };
 

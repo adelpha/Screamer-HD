@@ -20,6 +20,7 @@ struct BakeLamp {
     double reach;               // (from its middle) where it gives next to nothing
     double focus = 0;           // (ours) a beam: its light times the cosine off its front to this power (0: none)
     int anim = -1;              // (ours) an animated lamp's number (its own patches, switched on and off), -1: in the lightmap
+    double lift = 0;            // (ours) its shadow rays start this far off the face: a lamp low over a bumpy road (a floodlight)
 };
 
 struct LightBake {

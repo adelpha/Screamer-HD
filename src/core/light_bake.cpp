@@ -398,9 +398,15 @@ uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamp
     mix(mesh.tris.data(), mesh.tris.size() * sizeof(float));
     mix(mesh.parts.data(), mesh.parts.size() * sizeof(float));
     for (const BakeLamp& l : lamps) {
-        mix(&l, offsetof(BakeLamp, focus));  // (as before there was a focus: bakes kept stay good)
+        // (field by field: not the padding between them, which need not be the same each time)
+        mix(l.c, sizeof l.c);
+        mix(l.a1, sizeof l.a1);
+        mix(l.a2, sizeof l.a2);
+        mix(l.rgb, sizeof l.rgb);
+        mix(&l.reach, sizeof l.reach);
         if (l.focus != 0.0) mix(&l.focus, sizeof l.focus);
         if (l.anim >= 0) mix(&l.anim, sizeof l.anim);
+        if (l.lift != 0) mix(&l.lift, sizeof l.lift);
     }
     return h;
 }
@@ -659,15 +665,16 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                         // (fewer shadow rays for those that give little here)
                         const int n = lum > 0.05 ? kLampRays : lum > 0.01 ? kLampRays / 2 : kLampRays / 4, nx = n >= 8 ? 4 : 2, ny = n / nx;
                         int seen = 0;
+                        const V3 from = l.lift > 0 ? p + f.n * l.lift : p;
                         for (int r = 0; r < n; ++r) {
                             const double a = (r % nx + rand01(hash32(seed + 17u * uint32_t(r) + 3))) / nx * 2.0 - 1.0;
                             const double b = (r / nx + rand01(hash32(seed + 17u * uint32_t(r) + 4))) / ny * 2.0 - 1.0;
                             const V3 q = v3(l.c) + v3(l.a1) * a + v3(l.a2) * b;
-                            const V3 d = q - p;
+                            const V3 d = q - from;
                             const double dl = len(d);
                             // (not the face itself, nor what is right by it: faces leant a little
                             // differently, the lamp at a low angle)
-                            if (dl < 1.0 || !rays.blocked(p, d * (1.0 / dl), dl - 1.0, face_occ[k], 8.0)) ++seen;
+                            if (dl < 1.0 || !rays.blocked(from, d * (1.0 / dl), dl - 1.0, face_occ[k], 8.0)) ++seen;
                         }
                         const double s = e * seen / n;
                         if (l.anim >= 0) {

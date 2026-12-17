@@ -271,6 +271,7 @@ bool Renderer::draw_cube(const Track& track, float x, float y, float z, float fa
         if (!mesh_ranges_.empty() && int(r.first) - (mesh_ranges_.back()[0] + mesh_ranges_.back()[1]) <= 512) mesh_ranges_.back()[1] = int(r.first + r.count) - mesh_ranges_.back()[0];
         else mesh_ranges_.push_back({int(r.first), int(r.count)});
     }
+    if (mesh_->rig.count) mesh_ranges_.push_back({int(mesh_->rig.first), int(mesh_->rig.count)});  // (the floodlights' rig)
     return sink_->draw_cube(scene_frame(), cams.data());
 }
 
@@ -308,10 +309,12 @@ void Renderer::find_mesh() {
     use_mesh_ = static_mesh_ && sink_ && sink_->takes_mesh() && !lod_ && !trace_ && track_;
     if (!use_mesh_) return;
     const std::array<bool, 7> o{pure_depth_, seal_all_edges_, weld_joints_, folded_faces_, face_lists_, textures_, clamp_edges_};
-    if (mesh_ && mesh_of_ == track_ && mesh_version_ == track_->geometry_version && mesh_options_ == o) return;
+    if (mesh_ && mesh_of_ == track_ && mesh_version_ == track_->geometry_version && mesh_options_ == o && mesh_floods_ == floods_version_) return;
     const prof::Zone zone("track mesh");
     mesh_ = std::make_shared<TrackMesh>();
     build_track_mesh(*track_, {pure_depth_, seal_all_edges_, weld_joints_, folded_faces_, face_lists_, textures_, clamp_edges_}, *mesh_);
+    add_flood_rig(floods_, *mesh_);
+    mesh_floods_ = floods_version_;
     mesh_of_ = track_;
     mesh_version_ = track_->geometry_version;
     mesh_options_ = o;
@@ -338,6 +341,7 @@ void Renderer::mesh_visible() {
         if (!mesh_ranges_.empty() && int(r.first) - (mesh_ranges_.back()[0] + mesh_ranges_.back()[1]) <= 256) mesh_ranges_.back()[1] = int(r.first + r.count) - mesh_ranges_.back()[0];
         else mesh_ranges_.push_back({int(r.first), int(r.count)});
     }
+    if (mesh_->rig.count) mesh_ranges_.push_back({int(mesh_->rig.first), int(mesh_->rig.count)});  // (the floodlights' rig)
 }
 
 Pose Renderer::placement_pose(size_t i, const Model*& model) const {

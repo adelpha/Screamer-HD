@@ -8,6 +8,7 @@
 #include "core/profiler.h"
 #include "core/texture_pack.h"
 #include "core/track.h"
+#include "core/flood_lights.h"
 #include "core/track_mesh.h"
 
 #include <SDL3/SDL.h>
@@ -248,7 +249,7 @@ void main() {
         m1 = texelFetch(u_mats, mi * 3 + 1);      // layer size, material size
     }
     int group = int(m0.x), layer = 0;
-    if (u_bloom != 0 && (group < 0 || m0.w >= 0.0)) { hide(); return; }  // (the bloom's pass: what has a glow map alone)
+    if (u_bloom != 0 && (bits & 131072) == 0 && (group < 0 || m0.w >= 0.0)) { hide(); return; }  // (the bloom's pass: what has a glow map alone, or glows: a floodlight's disc)
     float flat_color = t6.z;
     if (group >= 0) {
         int frames = int(t5.w), anim = int(t5.z), have = int(m0.z);
@@ -347,6 +348,8 @@ void main() {
     if ((bits & 16384) != 0) flags |= 1024;  // sheltered (a tunnel): little light from the sky
     if ((bits & 32768) != 0) flags |= 2048;  // lit as its upper side (a flat of the track editor's)
     flags |= 4096;                           // the side seen: v_nz's
+    if ((bits & 65536) != 0) flags |= 32768;   // (ours) its flat colour as red, green, blue (the floodlights' rig)
+    if ((bits & 131072) != 0) flags |= 65536;  // (ours) glowing, unlit: a floodlight's disc
     v_fill = ivec4(max(group, 0), layer, mode, flags);
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
     // (the way out, for the glass, the road's sheen and the lighting)
@@ -1351,6 +1354,12 @@ void main() {
     }
     if (u_bloom != 0) {  // (ours, drawn again: its glow map where it is what shows, as the mask)
         gl_FragDepth += 0.5 / 131072.0;
+        if ((flags & 65536) != 0) {  // (ours) a floodlight's disc: its light's colour
+            int p = int(v_fill2.w);
+            o_add = vec4(vec3((p >> 16) & 255, (p >> 8) & 255, p & 255) / 255.0 * 1.5 * (1.0 - fog), 1.0);
+            o_mul = vec4(0.0);
+            return;
+        }
         if (v_bloom < 0.0 || mode >= 2 || (flags & 4) == 0) discard;
         vec2 bu = uv;
         if ((flags & 1) != 0) bu = u_linear != 0 ? clamp(bu, vec2(0.5), size - vec2(0.5)) : clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
@@ -1406,7 +1415,16 @@ void main() {
     if (u_dist != 0) far_alpha = dist_alpha(length(vec3((u_proj.x - gl_FragCoord.x) / iz / u_proj.z, (u_proj.y - gl_FragCoord.y) / iz / u_proj.w, 128.0 - 1.0 / iz)));
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        vec3 flat_surface = car_surface(mix(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, -1.0);
+        vec3 flat_rgb = texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb;
+        if ((flags & 32768) != 0) {  // (ours) the floodlights' rig: its own colour
+            int p = int(v_fill2.w);
+            flat_rgb = vec3((p >> 16) & 255, (p >> 8) & 255, p & 255) / 255.0;
+            if ((flags & 65536) != 0) {  // (a lamp's disc: at full brightness, whatever the light)
+                o_add = vec4(mix(flat_rgb, fog_rgb, fog), 1.0);
+                return;
+            }
+        }
+        vec3 flat_surface = car_surface(mix(flat_rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, -1.0);
         if (u_sheen > 0.0 && (flags & 256) != 0) flat_surface = road_sheen(flat_surface, iz, (flags & 512) != 0);
         o_add = vec4(mix(flat_surface, fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
@@ -1907,6 +1925,7 @@ struct GlScene::Impl {
         double reach;               // (from its middle) where it gives next to nothing
         double focus = 0;           // a beam (BakeLamp::focus; 0: none)
         int anim = -1;              // (ours) an animated lamp's number (anim_lamps), -1: always on
+        double lift = 0;            // (ours) BakeLamp::lift
     };
     // (ours) the animated emission maps' lamps: on in the frames of their material showing the
     // picture they were found in (as the texture's frame is picked: material_frame)
@@ -1926,6 +1945,7 @@ struct GlScene::Impl {
     static constexpr float kStreetLampRgb[3] = {1.0f, 0.82f, 0.59f};
     static constexpr float kStreetLampGain = 4000.0f;
     static constexpr double kStreetLampFocus = 16.0;  // (a beam down: half as bright 17 degrees off)
+    static constexpr float kFloodGain = 4000.0f;      // (ours) a floodlight of strength 1: about as bright as a street lamp
     std::vector<Lamp> lamps;
     bool lamps_ok = false;  // (the shader has them)
     bool lamps_stale = true;
@@ -2036,6 +2056,7 @@ struct GlScene::Impl {
             b.reach = l.reach;
             b.focus = l.focus;
             b.anim = patches_ok ? l.anim : -1;  // (no patches: in the lightmap, always on)
+            b.lift = l.lift;
             bl.push_back(b);
         }
         const uint64_t key = light_bake_key(mesh, bl);
@@ -2336,6 +2357,38 @@ struct GlScene::Impl {
             ++cone_lamps;
         }
         if (cone_lamps) SDL_Log("hardware renderer: %zu street lamps in place of their light cones", cone_lamps);
+        // (ours) the floodlights (core/flood_lights.h): a lamp just in front of each one's disc,
+        // as large, shining where it is aimed, in a cone (focus: a tenth as bright at its edge)
+        for (size_t fi = 0; fi + TrackMesh::kFloodFloats <= mesh.floods.size(); fi += TrackMesh::kFloodFloats) {
+            const float* q = mesh.floods.data() + fi;
+            const double aim[3] = {q[3], q[4], q[5]};
+            const double up[3] = {0, 1, 0}, side[3] = {1, 0, 0};
+            const double* other = std::fabs(aim[1]) < 0.9 ? up : side;
+            double a1[3] = {aim[1] * other[2] - aim[2] * other[1], aim[2] * other[0] - aim[0] * other[2], aim[0] * other[1] - aim[1] * other[0]};
+            const double l1 = std::sqrt(a1[0] * a1[0] + a1[1] * a1[1] + a1[2] * a1[2]);
+            for (double& c : a1) c /= l1;
+            const double a2[3] = {aim[1] * a1[2] - aim[2] * a1[1], aim[2] * a1[0] - aim[0] * a1[2], aim[0] * a1[1] - aim[1] * a1[0]};
+            Lamp l{};
+            // (a square inside the disc, as bright whatever the size)
+            const double half = q[12] * 0.35, per_area = double(kFloodDisc) * kFloodDisc / (4.0 * half * half);
+            for (int c = 0; c < 3; ++c) {
+                l.c[c] = q[c] + aim[c] * 30.0;
+                l.a1[c] = a1[c] * half;
+                l.a2[c] = a2[c] * half;
+            }
+            // (a1 x a2: the way it shines)
+            const double front[3] = {l.a1[1] * l.a2[2] - l.a1[2] * l.a2[1], l.a1[2] * l.a2[0] - l.a1[0] * l.a2[2], l.a1[0] * l.a2[1] - l.a1[1] * l.a2[0]};
+            if (front[0] * aim[0] + front[1] * aim[1] + front[2] * aim[2] < 0)
+                for (double& c : l.a2) c = -c;
+            for (int c = 0; c < 3; ++c) l.rgb[c] = float(q[6 + c] / 255.0 * q[9] * kFloodGain * per_area);
+            const double edge = std::cos(double(q[10]) * 0.5 * 3.14159265 / 180.0);
+            l.focus = std::clamp(std::log(0.1) / std::log(std::clamp(edge, 0.01, 0.9999)), 0.5, 2000.0);
+            const double power = double(kFloodDisc) * kFloodDisc * kFloodGain * double(q[9]) * (0.3 * q[6] + 0.59 * q[7] + 0.11 * q[8]) / 255.0;
+            l.reach = std::clamp(std::sqrt(power / (3.14159265 * 0.0016)), 500.0, 24000.0) + half;
+            l.lift = 12.0;  // (low over the road: its bumps do not shadow it)
+            lamps.push_back(l);
+        }
+        if (!mesh.floods.empty()) SDL_Log("hardware renderer: %zu floodlights", mesh.floods.size() / TrackMesh::kFloodFloats);
         // (ours) the animated emission maps' lamps, after the others
         anim_lamps.clear();
         anim_lamps_on.clear();
@@ -3047,6 +3100,7 @@ struct GlScene::Impl {
             mesh_serial = mesh.serial;
             fill_buffer_texture(0, mesh.tris.data(), mesh.tris.size() * sizeof(float));
             fill_buffer_texture(1, mesh.parts.data(), mesh.parts.size() * sizeof(float));
+            mesh_glow = !mesh.floods.empty();
         }
         ensure_mats();
     }
@@ -3113,6 +3167,7 @@ struct GlScene::Impl {
     // shows), then made soft and wide (a chain of smaller pictures, down and up) and added on.
     float bloom_strength = 1.0f;
     bool bloom_any = false;  // some material has a glow map (else none of this is done)
+    bool mesh_glow = false;  // (ours) the mesh has floodlights' discs, which glow
     bool bloom_ok = false;
     GLuint bloom_tex = 0, bloom_fbo = 0, bloom_ms = 0, bloom_down = 0, bloom_up = 0;
     GLint bloom_down_loc[2]{-1, -1}, bloom_up_loc[3]{-1, -1, -1};
@@ -5965,7 +6020,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
     }
     if (!cars_drawn) draw_cars();
     // (ours) the glow maps' glow where they show, again, beside the picture (none of it without them)
-    const bool bloom = !cube && !d.screen_pass && !f.backdrop && d.bloom_any && d.bloom_strength > 0 && (mesh || objects) && d.ensure_bloom();
+    const bool bloom = !cube && !d.screen_pass && !f.backdrop && (d.bloom_any || (mesh && d.mesh_glow)) && d.bloom_strength > 0 && (mesh || objects) && d.ensure_bloom();
     if (bloom) {
         const gl::GpuZone z("bloom glow");
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
