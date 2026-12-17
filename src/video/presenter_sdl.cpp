@@ -43,6 +43,7 @@ public:
         for (SDL_Texture* t : halves_)
             if (t) SDL_DestroyTexture(t);
         if (backdrop_) SDL_DestroyTexture(backdrop_);
+        if (overlay_) SDL_DestroyTexture(overlay_);
         SDL_DestroyRenderer(r_);
     }
 
@@ -93,6 +94,21 @@ public:
         SDL_SetTextureBlendMode(backdrop_, SDL_BLENDMODE_NONE);
     }
 
+    void set_overlay(const uint8_t* rgba, int w, int h, float alpha) override {
+        overlay_alpha_ = alpha;
+        if (rgba && w > 0 && h > 0) {
+            if (overlay_) SDL_DestroyTexture(overlay_);
+            overlay_ = SDL_CreateTexture(r_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+            if (!overlay_) return;
+            SDL_UpdateTexture(overlay_, nullptr, rgba, w * 4);
+            SDL_SetTextureScaleMode(overlay_, SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureBlendMode(overlay_, SDL_BLENDMODE_BLEND);
+        } else if (!(!rgba && w == 0 && h == 0 && alpha > 0) && overlay_) {
+            SDL_DestroyTexture(overlay_);
+            overlay_ = nullptr;
+        }
+    }
+
     void draw(const SDL_FRect& dst, float backdrop_brightness) override {
         // A picture at least twice the size it is shown at (a render size above the screen's) is
         // halved on the graphics card until it is less than that: each pass of the linear filter
@@ -135,6 +151,10 @@ public:
         if (shown && shown == tex_ && dst.w >= float(tex_w_))
             SDL_SetTextureScaleMode(shown, smooth_ ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
         if (shown) SDL_RenderTexture(r_, shown, nullptr, &dst);
+        if (overlay_ && overlay_alpha_ > 0) {
+            SDL_SetTextureAlphaModFloat(overlay_, SDL_clamp(overlay_alpha_, 0.0f, 1.0f));
+            SDL_RenderTexture(r_, overlay_, nullptr, nullptr);
+        }
     }
 
     SurfacePtr read_pixels() override { return SurfacePtr(SDL_RenderReadPixels(r_, nullptr)); }
@@ -175,6 +195,8 @@ private:
     bool colors_set_ = false;
     std::vector<SDL_Texture*> halves_;  // the picture halved, for showing it much smaller
     SDL_Texture* backdrop_ = nullptr;
+    SDL_Texture* overlay_ = nullptr;
+    float overlay_alpha_ = 0;
     bool smooth_ = false;
 };
 

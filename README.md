@@ -371,8 +371,14 @@ their shadows.
 The lamps' light (with their shadows and a bounce) is baked once per track and kept in
 `LIGHTMAPS` beside CHOICE.DAT (the 64 used last, at most 3 GB); made again when the track or its
 `_emit` maps change. The first time a track is raced that way the race waits on its loading
-screen (LIGHTING TRACK, a bar; about 20 seconds); Esc, Enter, Space or a pad's button races at
-once, the light baking on behind it (the lamps without shadows until it is done).
+screen (LIGHTING TRACK, a bar; about 20 seconds, on all the computer's processors but one, at a
+lower priority); Esc, Enter, Space or a pad's button races at once, the light baking on behind
+it (the lamps without shadows until it is done).
+
+A race loads behind its loading screen, a bar under LOADING saying what it is doing (track, cars,
+sounds, textures, preparing the track, then lighting it if need be); once all is ready the
+loading screen fades into the starting line over 0.8 s, and only then do the countdown and the
+sounds start.
 `screamer --bake-all` bakes every track (both details, mirrored too) ahead, with OPTIONS >
 VIDEO's settings and textures, and quits.
 

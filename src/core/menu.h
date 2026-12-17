@@ -220,8 +220,11 @@ public:
     // Where REPLAY<track><n>.RPL are looked for (the records page's "R"): ours, then the game's.
     std::vector<std::string> replay_dirs;
     // frontend_start_race's loading screen: LOAD<n>L.PCX and "LOADING".
-    // progress (ours): the track's light being baked, 0..1000, under LOADING with a bar (-1: none)
-    void draw_loading(Framebuffer& fb, int map, int progress = -1);
+    // progress (ours): how far the race's loading is, 0..1000, under LOADING with a bar (-1: none),
+    // label what it is doing (under the bar), skip: "PRESS ESC TO SKIP" at the bottom
+    void draw_loading(Framebuffer& fb, int map, int progress = -1, const std::string& label = "LIGHTING TRACK", bool skip = true);
+    // (ours) that picture (LOAD<n>L.PCX), null when there is none
+    const PcxImage* loading_picture(int map) { return a_.backdrop("LOAD" + std::to_string(map)); }
     // One frame of frontend_draw_frame (keys, camera, page) at frame time dt.
     void update(const MenuKeys& keys, float dt);
     // alpha < 1 (ours): between the last two updates' states, 0 the one before, 1 the last, as the

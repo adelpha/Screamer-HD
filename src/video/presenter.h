@@ -53,6 +53,10 @@ public:
     // The backdrop behind a widescreen menu: w x h RGBA pixels, stretched over the whole window
     // with a linear filter (null: none).
     virtual void set_backdrop(const uint8_t* rgba, int w, int h) = 0;
+    // (ours) A picture over everything draw() draws: w x h RGBA pixels stretched over the whole
+    // window, its opacity alpha (0..1; the race's loading screen fading out). Null: none; set the
+    // opacity again with the same picture by passing it unchanged (rgba null and w, h 0: alpha only).
+    virtual void set_overlay(const uint8_t* rgba, int w, int h, float alpha) = 0;
     // Clears the window to black, draws the backdrop (brightness 0..1 dims it; < 0: none) and
     // the last uploaded picture into dst (window pixels). A picture larger than dst is filtered
     // down: halved (2x2 averages) while it is at least twice the size, then linear; a smaller

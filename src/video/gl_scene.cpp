@@ -2078,7 +2078,7 @@ struct GlScene::Impl {
         }
         bake_progress = 0;
         if (bake_wait) {
-            // (made at once, all threads; its progress in the log when it is kept: --bake-dir, --bake-all)
+            // (made at once, all threads but one; its progress in the log when it is kept: --bake-dir, --bake-all)
             const uint64_t t0 = SDL_GetTicks();
             bool ok = false;
             std::thread worker([&] { ok = bake_lights(mesh, bl, *result, 0, nullptr, &bake_progress); });
@@ -2105,7 +2105,7 @@ struct GlScene::Impl {
         bake_result = std::move(result);
         bake_thread = std::thread([this, m = mesh, bl, path, key, res = bake_result.get()]() {
             const uint64_t t0 = SDL_GetTicks();
-            // (all threads; while the race is on, two left to the game: its input, sound and
+            // (all threads but one; while the race is on, two left to the game: its input, sound and
             // drawing keep up; bake_give_way)
             if (!bake_lights(m, bl, *res, 0, &bake_cancel, &bake_progress, &bake_busy)) return;
             res->key = key;
@@ -5162,7 +5162,7 @@ int GlScene::bake_progress() const {
     const Impl& d = *d_;
     return d.bake_thread.joinable() && !d.bake_finished ? std::max(0, d.bake_progress.load()) : -1;
 }
-void GlScene::bake_give_way(bool on) { d_->bake_busy = on ? std::max(1, int(std::thread::hardware_concurrency()) - 2) : 0; }
+void GlScene::bake_give_way(bool on) { d_->bake_busy = on ? std::max(1, int(std::thread::hardware_concurrency()) - 2) : bake_threads_most(); }
 
 void GlScene::set_bake(const std::string& dir, bool wait) {
     d_->bake_dir = dir;

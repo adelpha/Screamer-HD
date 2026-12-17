@@ -617,6 +617,57 @@ bool save_or_log(SDL_Surface* s, const std::string& path) {
     return true;
 }
 
+// Widescreen menus' bars: the backdrop, blurred and darker, as the presenter's backdrop (false: none)
+static bool make_bars_backdrop(scr::video::Presenter& p, const scr::PcxImage& bg) {
+    p.set_backdrop(nullptr, 0, 0);
+    constexpr int kW = 64, kH = 40;
+    if (bg.width <= 0 || bg.pixels.empty()) return false;
+    const int bh = int(bg.pixels.size() / size_t(bg.width));
+    const scr::Palette pal = bg.palette();
+    // averaged down, then blurred some more (the window's filter does the rest)
+    std::vector<float> rgb(size_t(kW * kH * 3));
+    for (int y = 0; y < kH; ++y)
+        for (int x = 0; x < kW; ++x) {
+            const int x0 = x * bg.width / kW, x1 = std::max(x0 + 1, (x + 1) * bg.width / kW);
+            const int y0 = y * bh / kH, y1 = std::max(y0 + 1, (y + 1) * bh / kH);
+            float r = 0, g = 0, b = 0;
+            for (int sy = y0; sy < y1; ++sy)
+                for (int sx = x0; sx < x1; ++sx) {
+                    const auto& c = pal[bg.pixels[size_t(sy) * size_t(bg.width) + size_t(sx)]];
+                    r += c.r;
+                    g += c.g;
+                    b += c.b;
+                }
+            const float n = float((x1 - x0) * (y1 - y0));
+            float* o = &rgb[size_t(y * kW + x) * 3];
+            o[0] = r / n;
+            o[1] = g / n;
+            o[2] = b / n;
+        }
+    for (int pass = 0; pass < 3; ++pass) {
+        std::vector<float> t(rgb.size());
+        for (int y = 0; y < kH; ++y)
+            for (int x = 0; x < kW; ++x)
+                for (int ch = 0; ch < 3; ++ch) {
+                    float s = 0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int sx = std::clamp(x + dx, 0, kW - 1), sy = std::clamp(y + dy, 0, kH - 1);
+                            s += rgb[size_t(sy * kW + sx) * 3 + size_t(ch)];
+                        }
+                    t[size_t(y * kW + x) * 3 + size_t(ch)] = s / 9.0f;
+                }
+        rgb.swap(t);
+    }
+    std::vector<uint8_t> px(size_t(kW * kH * 4));
+    for (size_t i = 0; i < size_t(kW * kH); ++i) {
+        for (size_t ch = 0; ch < 3; ++ch) px[i * 4 + ch] = uint8_t(std::clamp(rgb[i * 3 + ch] * 0.75f, 0.0f, 255.0f));
+        px[i * 4 + 3] = 255;
+    }
+    p.set_backdrop(px.data(), kW, kH);
+    return true;
+}
+
 // whole: SCALE PIXEL, a picture smaller than out_w x out_h shown at a whole multiple of its height
 SDL_FRect present_rect(int out_w, int out_h, const std::string& aspect, int fb_w, int fb_h, bool whole = false) {
     double target;
@@ -975,6 +1026,80 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     scr::Model ghost_model;              // the ghost's car when it is another than the player's
     std::vector<scr::Model> anim_models;  // per animation (an empty model draws nothing)
     const bool drive = opt.scene == "drive";
+    // (ours) The race's loading screen, from the menu's LOADING picture on: a bar and what is being
+    // done under it while the race loads (load_stage), then while the hardware renderer lights the
+    // track (a bake not kept), then a crossfade into the first picture of the race; the race's
+    // sounds held until then (the game's steps as ever: the first is made, drawn under the
+    // loading screen, and the next waits for the fade's end). --hold loadseq: headless too.
+    const bool load_screen = drive && !opt.instant_replay && (!opt.headless || opt.hold.find("loadseq") != std::string::npos);
+    const int load_map = opt.track.size() > 3 ? std::atoi(opt.track.c_str() + 3) : 1;
+    scr::Framebuffer load_fb(wide ? std::min(opt.fb_width, int(std::lround(double(opt.fb_height) * 4.0 / 3.0))) : opt.fb_width, opt.fb_height);
+    load_fb.wide = wide;
+    const scr::Hud* load_hud = nullptr;  // (for the letters without the menu: the race's HUD, once loaded)
+    const scr::Palette* load_pal = nullptr;  // (and its colours: the track's)
+    bool load_bars = false;
+    const auto show_load = [&](int progress, const std::string& label, bool skip) {
+        load_fb.set_layered(false);
+        if (shared.menu) shared.menu->draw_loading(load_fb, load_map, progress, label, skip);
+        else {
+            // (no menu: a bar on black)
+            if (load_pal) load_fb.palette() = *load_pal;
+            else
+                for (int i = 0; i < 256; ++i) load_fb.palette()[size_t(i)] = {uint8_t(i), uint8_t(i), uint8_t(i)};
+            const scr::Palette& pal = load_fb.palette();
+            const auto nearest = [&](int r, int g, int b) {
+                int best = 0, bd2 = 1 << 30;
+                for (int i = 0; i < 256; ++i) {
+                    const int dr = pal[size_t(i)].r - r, dg = pal[size_t(i)].g - g, db = pal[size_t(i)].b - b;
+                    const int d2 = dr * dr + dg * dg + db * db;
+                    if (d2 < bd2) bd2 = d2, best = i;
+                }
+                return uint8_t(best);
+            };
+            scr::Framebuffer& f = load_fb;
+            const uint8_t black = nearest(0, 0, 0), empty = nearest(60, 60, 60), full = nearest(255, 255, 255);
+            const int w = f.width(), h = f.height(), x0 = w / 4, x1 = w * 3 / 4, y0 = h / 2 - h / 50, y1 = h / 2 + h / 50;
+            const int fill = x0 + int(int64_t(x1 - x0) * std::clamp(progress, 0, 1000) / 1000);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) f.at(x, y) = y >= y0 && y < y1 && x >= x0 && x < x1 ? (x < fill ? full : empty) : black;
+            if (load_hud) {
+                // what it is, in the HUD's letters: above the bar, and how to skip it below
+                scr::HudSurface hs(f, load_hud->scale);
+                const auto centre = [&](const std::string& t, int y, int font) {
+                    hs.text(load_hud->fonts, (hs.width() - hs.measure(load_hud->fonts, t, font)) / 2, y * load_hud->scale, t, font, 0);
+                };
+                centre(label, 0x38, 0);
+                if (skip) centre("PRESS ESC TO SKIP", 0x74, 5);
+                // (the letters' colours are the track's palette's first: made greys, as bright,
+                // the same on every track)
+                std::array<uint8_t, 256> grey{};
+                for (int i = 0; i < 256; ++i) {
+                    const auto& c = pal[size_t(i)];
+                    const int l = std::min(255, (int(c.r) * 3 + int(c.g) * 6 + int(c.b)) * 13 / 100);
+                    grey[size_t(i)] = nearest(l, l, l);
+                }
+                for (int y = 0; y < h; ++y)
+                    if (y < y0 || y >= y1)
+                        for (int x = 0; x < w; ++x) f.at(x, y) = grey[f.at(x, y)];
+            }
+        }
+        // (widescreen: the menu's bars of the same picture beside it, as the menu showed it)
+        if (wide && shared.menu && !load_bars)
+            if (const scr::PcxImage* pic = shared.menu->loading_picture(load_map)) load_bars = make_bars_backdrop(presenter(), *pic);
+        presenter().upload(load_fb, nullptr);
+        int ow, oh;
+        presenter().output_size(ow, oh);
+        oh -= g_hidden_rows;
+        presenter().draw(present_rect(ow, oh, opt.aspect, load_fb.width(), load_fb.height(), opt.quality.scaling == 1), load_bars ? 1.0f : -1.0f);
+    };
+    // a stage of the loading: shown at once (the window kept alive between them)
+    const auto load_stage = [&](int progress, const char* label) {
+        if (!load_screen) return;
+        show_load(progress, label, false);
+        presenter().present();
+        SDL_PumpEvents();
+    };
+    load_stage(0, "LOADING TRACK");
     std::vector<std::vector<scr::VertexShift>> weld_base;  // the track's automatic welds, before the edits
     scr::TrackEdits track_edits;
     std::string track_edits_path;  // where the edits are kept (empty: nowhere)
@@ -1077,6 +1202,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     std::vector<CarInstance> cars;
     std::optional<scr::Model> shadow;  // SHADOW.3DX, drawn under every car (translucent, MAPn.SMG)
     std::optional<scr::Model> smoke_model;  // SMOKE.3DX, the player car's tyre smoke
+    if (track) load_pal = &track->palette;
+    load_stage(200, "LOADING CARS");
     if (track && !opt.cars.empty()) {
         if (auto path = scr::resolve_game_file(*game_dir, "GFX/" + opt.track + opt.detail + ".DAT")) shadow = scr::load_object(*path, "SHADOW.3DX");
     }
@@ -1312,6 +1439,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (opt.game_mode == 4 && opt.ghost && ghost.lap > 0) record = ghost.lap;
             player->race.set_lap_record(record);
         }
+        load_stage(450, "LOADING SOUNDS");
         // Sounds: SOUND.DAT samples with the SFXSBASE, track and announcer tables (sfx_load_tables).
         auto sound_dat = scr::resolve_game_file(*game_dir, "DATA/SOUND.DAT");
         if (gen && sound_dat && sound_bank.load(*gen, *sound_dat, data ? *data : std::string(), opt.track, opt.speech)) {
@@ -1336,8 +1464,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     SDL_PutAudioStreamData(stream, buf.data(), frames * int(sizeof(float) * 2));
                 },
                 &mixer);
-            if (audio_stream) SDL_ResumeAudioStreamDevice(audio_stream);
-            else SDL_Log("no audio device: %s", SDL_GetError());
+            // (behind the loading screen: from the end of its fade)
+            if (audio_stream && !load_screen) SDL_ResumeAudioStreamDevice(audio_stream);
+            else if (!audio_stream) SDL_Log("no audio device: %s", SDL_GetError());
         }
         player->camera.set(opt.view);
         if (player->cpu_cars) {
@@ -1345,6 +1474,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             hud.emplace();
             if (!game || !hud->load(*game, ui_hires)) hud.reset();
             if (auto local = scr::resolve_game_file(*game_dir, "DATA/LOCAL.DAT"); hud && local) hud->load_texts(*local);
+            if (hud) load_hud = &*hud;
             // The car's dashboard: COCK<nn><A|B><L|H>.PKC and its layout COCK<nn><L|H> in CARS.DTR.
             if (hud && name.size() >= 6) {
                 const std::string nn = name.substr(4, 2);
@@ -1501,10 +1631,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
         }
     };
+    load_stage(600, "LOADING TEXTURES");
     update_textures();
     // the hardware renderer's textures for the track now, not as a stall at its first frame
     if (track && opt.hardware)
         if (scr::SceneSink* s = presenter().scene_sink()) s->prepare(*track);
+    load_stage(850, "PREPARING TRACK");
     renderer3d.set_lod(opt.lod);
     renderer3d.set_mipmaps(opt.mipmaps, opt.mip_sharpness);
     renderer3d.set_clamp_edges(opt.clamp_edges);
@@ -1660,57 +1792,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // Widescreen menus: the backdrop, blurred and darker, stretched over the whole window
     // behind the 4:3 menu (in place of black bars)
     const scr::PcxImage* bars_of = nullptr;
+    const scr::PcxImage* loading_bars = nullptr;  // (the menu's last picture: the race's loading screen)
     bool bars_set = false;
-    auto make_bars = [&](const scr::PcxImage& bg) {
-        presenter().set_backdrop(nullptr, 0, 0);
-        bars_set = false;
-        constexpr int kW = 64, kH = 40;
-        if (bg.width <= 0 || bg.pixels.empty()) return;
-        const int bh = int(bg.pixels.size() / size_t(bg.width));
-        const scr::Palette pal = bg.palette();
-        // averaged down, then blurred some more (the window's filter does the rest)
-        std::vector<float> rgb(size_t(kW * kH * 3));
-        for (int y = 0; y < kH; ++y)
-            for (int x = 0; x < kW; ++x) {
-                const int x0 = x * bg.width / kW, x1 = std::max(x0 + 1, (x + 1) * bg.width / kW);
-                const int y0 = y * bh / kH, y1 = std::max(y0 + 1, (y + 1) * bh / kH);
-                float r = 0, g = 0, b = 0;
-                for (int sy = y0; sy < y1; ++sy)
-                    for (int sx = x0; sx < x1; ++sx) {
-                        const auto& c = pal[bg.pixels[size_t(sy) * size_t(bg.width) + size_t(sx)]];
-                        r += c.r;
-                        g += c.g;
-                        b += c.b;
-                    }
-                const float n = float((x1 - x0) * (y1 - y0));
-                float* o = &rgb[size_t(y * kW + x) * 3];
-                o[0] = r / n;
-                o[1] = g / n;
-                o[2] = b / n;
-            }
-        for (int pass = 0; pass < 3; ++pass) {
-            std::vector<float> t(rgb.size());
-            for (int y = 0; y < kH; ++y)
-                for (int x = 0; x < kW; ++x)
-                    for (int ch = 0; ch < 3; ++ch) {
-                        float s = 0;
-                        for (int dy = -1; dy <= 1; ++dy)
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                const int sx = std::clamp(x + dx, 0, kW - 1), sy = std::clamp(y + dy, 0, kH - 1);
-                                s += rgb[size_t(sy * kW + sx) * 3 + size_t(ch)];
-                            }
-                        t[size_t(y * kW + x) * 3 + size_t(ch)] = s / 9.0f;
-                    }
-            rgb.swap(t);
-        }
-        std::vector<uint8_t> px(size_t(kW * kH * 4));
-        for (size_t i = 0; i < size_t(kW * kH); ++i) {
-            for (size_t ch = 0; ch < 3; ++ch) px[i * 4 + ch] = uint8_t(std::clamp(rgb[i * 3 + ch] * 0.75f, 0.0f, 255.0f));
-            px[i * 4 + 3] = 255;
-        }
-        presenter().set_backdrop(px.data(), kW, kH);
-        bars_set = true;
-    };
+    auto make_bars = [&](const scr::PcxImage& bg) { bars_set = make_bars_backdrop(presenter(), bg); };
     // OPTIONS > VIDEO in the menu, live: the menu's picture made again at the new size (from
     // the window's pixels for NATIVE and widescreen), and its texture
     auto resize_menu_picture = [&]() {
@@ -2012,59 +2096,36 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         scr::prof::add(sec, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t - prof_last).count()));
         prof_last = t;
     };
-    // (ours) The hardware renderer's light for the track baked when the race starts (none kept for
-    // it): the race waits on its loading screen with a bar, the bake on all the computer's threads.
-    // Esc, Enter, Space or a pad's button: race at once, the bake going on behind it (the lamps
-    // live, unshadowed, until it is done).
-    bool bake_hold = false, bake_checked = false, hold_pad = true;
-    float hold_sfx = 0;
-    const int map_no = opt.track.size() > 3 ? std::atoi(opt.track.c_str() + 3) : 1;
-    auto draw_bake_hold = [&](int progress) {
-        fb.set_layered(false);
-        if (shared.menu) shared.menu->draw_loading(fb, map_no, progress);
-        else {
-            // (no menu: a bar on black)
-            const scr::Palette& pal = fb.palette();
-            const auto nearest = [&](int r, int g, int b) {
-                int best = 0, bd2 = 1 << 30;
-                for (int i = 0; i < 256; ++i) {
-                    const int dr = pal[size_t(i)].r - r, dg = pal[size_t(i)].g - g, db = pal[size_t(i)].b - b;
-                    const int d2 = dr * dr + dg * dg + db * db;
-                    if (d2 < bd2) bd2 = d2, best = i;
-                }
-                return uint8_t(best);
-            };
-            const uint8_t black = nearest(0, 0, 0), empty = nearest(60, 60, 60), full = nearest(255, 255, 255);
-            const int w = fb.width(), h = fb.height(), x0 = w / 4, x1 = w * 3 / 4, y0 = h / 2 - h / 50, y1 = h / 2 + h / 50;
-            const int fill = x0 + int(int64_t(x1 - x0) * std::clamp(progress, 0, 1000) / 1000);
-            for (int y = 0; y < h; ++y)
-                for (int x = 0; x < w; ++x) fb.at(x, y) = y >= y0 && y < y1 && x >= x0 && x < x1 ? (x < fill ? full : empty) : black;
-            if (hud) {
-                // what it is, in the HUD's letters: above the bar, and how to skip it below
-                scr::HudSurface hs(fb, hud->scale);
-                const auto centre = [&](const char* t, int y, int font) {
-                    hs.text(hud->fonts, (hs.width() - hs.measure(hud->fonts, t, font)) / 2, y * hud->scale, t, font, 0);
-                };
-                centre("LIGHTING TRACK", 0x38, 0);
-                centre("PRESS ESC TO SKIP", 0x74, 5);
-                // (the letters' colours are the track's palette's first: made greys, as bright,
-                // the same on every track)
-                std::array<uint8_t, 256> grey{};
-                for (int i = 0; i < 256; ++i) {
-                    const auto& c = pal[size_t(i)];
-                    const int l = std::min(255, (int(c.r) * 3 + int(c.g) * 6 + int(c.b)) * 13 / 100);
-                    grey[size_t(i)] = nearest(l, l, l);
-                }
-                for (int y = 0; y < h; ++y)
-                    if (y < y0 || y >= y1)
-                        for (int x = 0; x < w; ++x) fb.at(x, y) = grey[fb.at(x, y)];
-            }
+    // (ours) The race's start behind its loading screen (load_screen): the first step made and
+    // drawn under it; the hardware renderer's light for the track baked there when none is kept (a
+    // bar, all the computer's threads but one; Esc, Enter, Space or a pad's button: on at once, the
+    // bake going on behind the race, the lamps live and unshadowed until it is done); then the
+    // loading screen fades into the race's picture (the game's clock standing still), and the
+    // sound starts.
+    enum class Gate { Off, First, Bake, Fade };
+    Gate gate = load_screen && track && player ? Gate::First : Gate::Off;
+    if (load_screen && gate == Gate::Off && audio_stream) SDL_ResumeAudioStreamDevice(audio_stream);
+    bool hold_pad = true;
+    uint64_t fade_t0 = 0;
+    int fade_n = 0;
+    constexpr int kFadeFrames = 40;        // (headless: pictures; 0.8 s at 50 a second)
+    constexpr double kFadeSeconds = 0.8;
+    const auto start_fade = [&](int progress, const char* label) {
+        // the loading screen as shown, over the race's pictures while it fades
+        show_load(progress, label, false);
+        scr::SurfacePtr shot = presenter().read_pixels();
+        SDL_Surface* rgba = shot ? SDL_ConvertSurface(shot.get(), SDL_PIXELFORMAT_RGBA32) : nullptr;
+        if (rgba) {
+            std::vector<uint8_t> px(size_t(rgba->w) * size_t(rgba->h) * 4);
+            for (int y = 0; y < rgba->h; ++y)
+                std::memcpy(px.data() + size_t(y) * size_t(rgba->w) * 4, static_cast<const uint8_t*>(rgba->pixels) + size_t(y) * size_t(rgba->pitch),
+                            size_t(rgba->w) * 4);
+            presenter().set_overlay(px.data(), rgba->w, rgba->h, 1.0f);
+            SDL_DestroySurface(rgba);
         }
-        presenter().upload(fb, renderer3d.pool());
-        int ow, oh;
-        presenter().output_size(ow, oh);
-        oh -= g_hidden_rows;
-        presenter().draw(present_rect(ow, oh, opt.aspect, fb.width(), fb.height(), opt.quality.scaling == 1), -1);
+        gate = Gate::Fade;
+        fade_t0 = SDL_GetTicksNS();
+        fade_n = 0;
     };
     while (running) {
         SDL_Event ev;
@@ -2072,9 +2133,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             const scr::prof::Zone z("poll events");
             return SDL_PollEvent(&ev);
         };
-        if (bake_hold) {
+        if (gate == Gate::Bake || gate == Gate::Fade) {
             scr::SceneSink* const sink = presenter().scene_sink();
-            const int p = sink ? sink->bake_progress() : -1;
+            const int p = gate == Gate::Bake && sink ? sink->bake_progress() : -1;
             bool go = p < 0;
             while (poll()) {
                 if (input.handle_event(ev)) continue;
@@ -2088,17 +2149,19 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (pad && !hold_pad) go = true;  // (a button pressed now, not one still held from the menu)
             hold_pad = pad;
             if (!running) break;
-            if (!go) {
-                draw_bake_hold(p);
-                presenter().present();
-                SDL_Delay(15);
-                last = SDL_GetTicksNS();
-                tick_acc = 0;
-                continue;
+            if (gate == Gate::Bake) {
+                if (!go) {
+                    show_load(p, "LIGHTING TRACK", true);
+                    presenter().present();
+                    SDL_Delay(15);
+                    last = SDL_GetTicksNS();
+                    tick_acc = 0;
+                    continue;
+                }
+                if (sink) sink->bake_give_way(true);
+                start_fade(p < 0 ? 1000 : p, "LIGHTING TRACK");
             }
-            bake_hold = false;
-            if (sink) sink->bake_give_way(true);
-            mixer.sfx_volume = hold_sfx;
+            // (the game's clock stands still while it fades)
             last = SDL_GetTicksNS();
             tick_acc = 0;
         }
@@ -2510,7 +2573,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         bool stepped = false;   // a picture was drawn
         bool catching_up = false;  // a step that is not drawn: the next one is already due
         if (opt.headless && !opt.realtime) {
-            if (frame > 0 || opt.tween_test) clock.add_ticks(opt.tween_test ? 1 : scr::SimClock::kMinTicksPerFrame);
+            if ((frame > 0 || opt.tween_test) && gate != Gate::Fade) clock.add_ticks(opt.tween_test ? 1 : scr::SimClock::kMinTicksPerFrame);
         } else {
             const uint64_t now = SDL_GetTicksNS();
             tick_acc += now - last;
@@ -2527,7 +2590,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         const uint64_t now_ns = SDL_GetTicksNS();
         const bool too_soon = !opt.headless && opt.frame_limit > 0 && now_ns - last_draw_ns < 1000000000ull / uint64_t(opt.frame_limit);
         // (and the menus the same way: Menu::draw)
-        const bool tween = !step && interactive && !too_soon && (menu ? menu_stepped : have_prev && track && player && !paused && prompt < 0 && !freecam);
+        // (the loading screen's fade: the race's picture as it is, the game standing still)
+        const bool fading = gate == Gate::Fade && !step && !too_soon;
+        const bool tween = fading || (!step && interactive && !too_soon && (menu ? menu_stepped : have_prev && track && player && !paused && prompt < 0 && !freecam));
         if (step || tween) {
             // Interactive runs: every step is exactly 2 ticks, so the game plays the same at any
             // frame rate. Behind (another step already due): this step is not drawn, the next
@@ -2539,7 +2604,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             catching_up = skip_draw;
             renderer3d.set_skip(skip_draw);
             // how far the display is between the last step and the next (1: at the last step)
-            const float alpha = !interactive || !(menu ? menu_stepped : have_prev) ? 1.0f
+            const float alpha = fading || !interactive || !(menu ? menu_stepped : have_prev) ? 1.0f
                 : std::clamp(float(double(clock.pending_ticks() * scr::SimClock::kTickNs + tick_acc) /
                                    double(2 * scr::SimClock::kTickNs)), 0.0f, 1.0f);
             if (step && track && player) {
@@ -3880,6 +3945,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // the hardware renderer's last scene)
                     fb.set_layered(false);
                     menu->draw_loading(fb, shared.race->map);
+                    loading_bars = menu->loading_picture(shared.race->map);  // (its bars: as the race's loading screen has them)
                 }
             } else if (title) {
                 scr::blit_pcx(*title, fb);
@@ -3950,32 +4016,48 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                            opt.quality.scaling == 1);
         float backdrop = -1;  // (none)
         if (menu && opt.aspect == "wide" && (dst.w + 1.0f < float(ow) || dst.h + 1.0f < float(oh))) {
-            if (menu->backdrop() != bars_of) {
-                bars_of = menu->backdrop();
+            const scr::PcxImage* const want = loading_bars ? loading_bars : menu->backdrop();
+            if (want != bars_of) {
+                bars_of = want;
                 if (bars_of) make_bars(*bars_of);
             }
-            // (fading with the menu)
-            if (bars_set && bars_of) backdrop = std::clamp(menu->shown_brightness(), 0.0f, 1.0f);
+            // (fading with the menu; the loading screen's, whole)
+            if (bars_set && bars_of) backdrop = loading_bars ? 1.0f : std::clamp(menu->shown_brightness(), 0.0f, 1.0f);
+        }
+        bool fade_done = false;
+        if (gate == Gate::Fade && stepped) {
+            const double t = std::min(1.0, opt.headless ? double(++fade_n) / kFadeFrames : double(SDL_GetTicksNS() - fade_t0) / (kFadeSeconds * 1e9));
+            fade_done = t >= 1.0;
+            presenter().set_overlay(nullptr, 0, 0, fade_done ? 0.0f : float(1.0 - t * t * (3.0 - 2.0 * t)));
         }
         presenter().draw(dst, backdrop);
-        // (ours) the track's light not kept: baked on its loading screen before the race goes on
-        if (!bake_checked && track && player && stepped && interactive && !opt.headless) {
-            bake_checked = frame >= 2;
-            if (scr::SceneSink* const sink = opt.hardware ? presenter().scene_sink() : nullptr) {
-                if (const int p = sink->bake_progress(); p >= 0) {
-                    bake_hold = bake_checked = true;
-                    hold_pad = true;
-                    sink->bake_give_way(false);
-                    hold_sfx = mixer.sfx_volume;
-                    mixer.sfx_volume = 0;
-                    draw_bake_hold(p);
-                }
+        if (fade_done) {
+            // the race from here as ever, its sound with it
+            gate = Gate::Off;
+            if (audio_stream) SDL_ResumeAudioStreamDevice(audio_stream);
+            last = SDL_GetTicksNS();
+            tick_acc = 0;
+        }
+        // (ours) the race's first picture, under the loading screen: its light baked there, or the fade
+        if (gate == Gate::First && stepped) {
+            scr::SceneSink* const sink = opt.hardware ? presenter().scene_sink() : nullptr;
+            const int p = sink && !opt.headless ? sink->bake_progress() : -1;
+            if (p >= 0) {
+                gate = Gate::Bake;
+                hold_pad = true;
+                sink->bake_give_way(false);
+                show_load(p, "LIGHTING TRACK", true);
+            } else {
+                start_fade(1000, "PREPARING TRACK");
             }
         }
         // (headless checks: --hold bakescreen, the loading screen's bar at 42% in the last picture)
-        if (opt.frames && frame >= opt.frames && opt.hold.find("bakescreen") != std::string::npos) draw_bake_hold(420);
-
-        const bool last_frame = opt.frames && frame >= opt.frames;
+        if (opt.frames && frame >= opt.frames && opt.hold.find("bakescreen") != std::string::npos) show_load(420, "LIGHTING TRACK", true);
+        // (--hold loadseq: the race's frames once the fade is over; loadmid: half way through it,
+        // loadscreen: the loading screen at its end)
+        const bool load_shot = (opt.hold.find("loadmid") != std::string::npos && gate == Gate::Fade && fade_n == kFadeFrames / 2) ||
+                               (opt.hold.find("loadscreen") != std::string::npos && gate == Gate::Fade && fade_n == 0);
+        const bool last_frame = load_shot || (opt.frames && frame >= opt.frames && (gate == Gate::Off || gate == Gate::First));
         if (last_frame && player) {
             const scr::Car& c = player->race.player;
             SDL_Log("car: pos %d,%d,%d yaw %.3f speed %.0f gear %d rpm %.0f wall %d", c.pos_x, c.pos_y, c.pos_z, double(c.yaw),
@@ -3984,6 +4066,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         // (the view, to look at the same one again with --scene track --camera, or in the original)
         if (last_frame && track)
             SDL_Log("camera: %d,%d,%d,%d,%d,%d", int(cam.x), int(cam.y), int(cam.z), int(cam.yaw), int(cam.pitch), int(cam.roll));
+        if (load_shot) opt.frames = frame;  // (and the run ends here, whatever scene would come next)
         if (last_frame) {
             if (!opt.screenshot.empty()) {
                 scr::SurfacePtr s = presenter().read_pixels();

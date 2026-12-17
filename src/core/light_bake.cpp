@@ -4,6 +4,12 @@
 
 #include "core/worker_pool.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -411,6 +417,19 @@ uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamp
     return h;
 }
 
+int bake_threads_most() { return std::max(1, int(std::thread::hardware_concurrency()) - 1); }
+
+// (a bake's threads a notch below the others: the game and the rest of the system first)
+static void bake_thread_priority() {
+#ifdef _WIN32
+    thread_local bool lowered = false;
+    if (!lowered) {
+        lowered = true;
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+#endif
+}
+
 bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, LightBake& out, int threads, const std::atomic<bool>* cancel,
                  std::atomic<int>* progress, const std::atomic<int>* busy) {
     const auto stop = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
@@ -575,7 +594,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
 
     const size_t texels = size_t(width) * size_t(height);
     std::vector<float> direct(texels * 3, 0.0f), sky(texels, 0.0f), bounce(texels * 3, 0.0f);
-    WorkerPool pool(threads);
+    WorkerPool pool(threads > 0 ? threads : bake_threads_most());
     std::atomic<bool> stopped{false};
     constexpr int kChunk = 64;
     const int jobs = int((faces.size() + kChunk - 1) / kChunk);
@@ -585,6 +604,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
     std::atomic<int> jobs_done{0}, working{0};
     const auto paced = [&](const std::function<void(int)>& fn) {
         return [&, fn](int i) {
+            bake_thread_priority();
             for (;;) {
                 const int limit = busy ? busy->load(std::memory_order_relaxed) : 0;
                 if (limit <= 0 || working.fetch_add(1) < limit) {

@@ -48,7 +48,10 @@ struct LightBake {
 
 // What the bake depends on (the mesh's triangles and the lamps), for the files kept on disk.
 uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps);
-// threads <= 0: one per hardware thread. cancel: polled (false returned when set). progress: set
+// (ours) The threads a bake takes at most: all the computer's processors but one (the rest of the
+// system kept going), one on a computer with one.
+int bake_threads_most();
+// threads <= 0: bake_threads_most(). cancel: polled (false returned when set). progress: set
 // to how far it is (0..1000). busy: at most this many threads at work at once (read as it goes:
 // the bake can be made to give way to the game; <= 0 or none: all of them).
 bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, LightBake& out, int threads = 0,

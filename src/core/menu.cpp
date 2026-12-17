@@ -574,8 +574,8 @@ void Menu::show_records() {
     brightness = 0;
 }
 
-void Menu::draw_loading(Framebuffer& fb, int map, int progress) {
-    const PcxImage* bg = a_.backdrop("LOAD" + std::to_string(map));
+void Menu::draw_loading(Framebuffer& fb, int map, int progress, const std::string& label, bool skip) {
+    const PcxImage* bg = loading_picture(map);
     if (!bg) return;
     for (int y = 0; y < fb.height(); ++y) {
         const uint8_t* row = bg->pixels.data() + size_t(y * bg->height / fb.height()) * size_t(bg->width);
@@ -587,7 +587,7 @@ void Menu::draw_loading(Framebuffer& fb, int map, int progress) {
     const std::string t = size_t(47) < a_.texts.size() ? a_.texts[47] : "LOADING";
     s.centre(a_.fonts, t, 0x50, 3, 0);
     if (progress < 0) return;
-    // (ours) the track's light being baked: a bar under it filling left to right, and what it is
+    // (ours) how far the loading is: a bar under it filling left to right, and what it is doing
     const Palette& pal = fb.palette();
     const auto nearest = [&](int r, int g, int b) {
         int best = 0, bd2 = 1 << 30;
@@ -606,8 +606,8 @@ void Menu::draw_loading(Framebuffer& fb, int map, int progress) {
             const bool border = y == y0 || y == y1 - 1 || x == x0 || x == x1 - 1;
             hs.pixel(x, y, border ? edge : x < fill ? full : empty);
         }
-    s.centre(a_.fonts, "LIGHTING TRACK", 0x7a, 1, 0);
-    s.centre(a_.fonts, "PRESS ESC TO SKIP", 0xb4, 1, 0);
+    if (!label.empty()) s.centre(a_.fonts, label, 0x7a, 1, 0);
+    if (skip) s.centre(a_.fonts, "PRESS ESC TO SKIP", 0xb4, 1, 0);
 }
 
 void Menu::setup_records_page() {

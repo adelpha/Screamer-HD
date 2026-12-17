@@ -163,6 +163,7 @@ public:
         if (layer_pbo_) gl::DeleteBuffers(1, &layer_pbo_);
         if (palette_tex_) glDeleteTextures(1, &palette_tex_);
         if (backdrop_tex_) glDeleteTextures(1, &backdrop_tex_);
+        if (overlay_tex_) glDeleteTextures(1, &overlay_tex_);
         rgba_.destroy();
         readback_.destroy();
         for (Target& t : halves_) t.destroy();
@@ -335,6 +336,26 @@ public:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    void set_overlay(const uint8_t* rgba, int w, int h, float alpha) override {
+        SDL_GL_MakeCurrent(window_, ctx_);
+        overlay_alpha_ = alpha;
+        if (rgba && w > 0 && h > 0) {
+            if (!overlay_tex_) glGenTextures(1, &overlay_tex_);
+            glBindTexture(GL_TEXTURE_2D, overlay_tex_);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        } else if (!rgba && w == 0 && h == 0 && alpha > 0) {
+            // (the opacity alone)
+        } else if (overlay_tex_) {
+            glDeleteTextures(1, &overlay_tex_);
+            overlay_tex_ = 0;
+        }
     }
 
     void draw(const SDL_FRect& dst, float backdrop_brightness) override {
@@ -581,6 +602,16 @@ private:
             glBindTexture(GL_TEXTURE_2D, shown);
             quad(rgba_dst_, rgba_src_, dst.x, dst.y, dst.x + dst.w, dst.y + dst.h, ow, oh, window);
         }
+        if (overlay_tex_ && overlay_alpha_ > 0) {
+            gl::UseProgram(rgba_prog_);
+            gl::Uniform1f(rgba_mul_, 1.0f);
+            glEnable(GL_BLEND);
+            gl::BlendColor(0, 0, 0, std::min(overlay_alpha_, 1.0f));
+            glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+            glBindTexture(GL_TEXTURE_2D, overlay_tex_);
+            quad(rgba_dst_, rgba_src_, 0, 0, float(ow), float(oh), ow, oh, window);
+            glDisable(GL_BLEND);
+        }
     }
 
     SDL_Window* window_;
@@ -601,7 +632,8 @@ private:
     GLuint sharp_prog_ = 0;
     GLint sharp_dst_ = -1, sharp_src_ = -1, sharp_size_ = -1, sharp_scale_ = -1;
     Quality quality_;
-    GLuint palette_tex_ = 0, backdrop_tex_ = 0;
+    GLuint palette_tex_ = 0, backdrop_tex_ = 0, overlay_tex_ = 0;
+    float overlay_alpha_ = 0;
     int tex_w_ = 0, tex_h_ = 0;
     std::array<uint8_t, 256 * 4> colors_{};
     bool colors_set_ = false;
