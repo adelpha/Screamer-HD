@@ -574,7 +574,7 @@ void Menu::show_records() {
     brightness = 0;
 }
 
-void Menu::draw_loading(Framebuffer& fb, int map) {
+void Menu::draw_loading(Framebuffer& fb, int map, int progress) {
     const PcxImage* bg = a_.backdrop("LOAD" + std::to_string(map));
     if (!bg) return;
     for (int y = 0; y < fb.height(); ++y) {
@@ -586,6 +586,27 @@ void Menu::draw_loading(Framebuffer& fb, int map) {
     MenuUi s(hs, a_.scale());
     const std::string t = size_t(47) < a_.texts.size() ? a_.texts[47] : "LOADING";
     s.centre(a_.fonts, t, 0x50, 3, 0);
+    if (progress < 0) return;
+    // (ours) the track's light being baked: a bar under it filling left to right, and what it is
+    const Palette& pal = fb.palette();
+    const auto nearest = [&](int r, int g, int b) {
+        int best = 0, bd2 = 1 << 30;
+        for (int i = 0; i < 256; ++i) {
+            const int dr = pal[size_t(i)].r - r, dg = pal[size_t(i)].g - g, db = pal[size_t(i)].b - b;
+            const int d2 = dr * dr + dg * dg + db * db;
+            if (d2 < bd2) bd2 = d2, best = i;
+        }
+        return uint8_t(best);
+    };
+    const uint8_t edge = nearest(0, 0, 0), empty = nearest(60, 60, 60), full = nearest(255, 255, 255);
+    const int k = a_.scale(), x0 = 80 * k, x1 = 240 * k, y0 = 0x6c * k, y1 = 0x74 * k;
+    const int fill = x0 + 1 + int(int64_t(x1 - x0 - 2) * std::clamp(progress, 0, 1000) / 1000);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const bool border = y == y0 || y == y1 - 1 || x == x0 || x == x1 - 1;
+            hs.pixel(x, y, border ? edge : x < fill ? full : empty);
+        }
+    s.centre(a_.fonts, "LIGHTING TRACK", 0x7a, 1, 0);
 }
 
 void Menu::setup_records_page() {

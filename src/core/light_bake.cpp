@@ -11,7 +11,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <thread>
 #include <unordered_map>
 
 namespace scr {
@@ -398,12 +400,21 @@ uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamp
     for (const BakeLamp& l : lamps) {
         mix(&l, offsetof(BakeLamp, focus));  // (as before there was a focus: bakes kept stay good)
         if (l.focus != 0.0) mix(&l.focus, sizeof l.focus);
+        if (l.anim >= 0) mix(&l.anim, sizeof l.anim);
     }
     return h;
 }
 
-bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, LightBake& out, int threads, const std::atomic<bool>* cancel) {
+bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, LightBake& out, int threads, const std::atomic<bool>* cancel,
+                 std::atomic<int>* progress, const std::atomic<int>* busy) {
     const auto stop = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
+    if (progress) progress->store(0);
+    bool any_static = false;
+    int anim_lamps = 0;
+    for (const BakeLamp& l : lamps) {
+        if (l.anim < 0) any_static = true;
+        else anim_lamps = std::max(anim_lamps, l.anim + 1);
+    }
     auto clock = std::chrono::steady_clock::now();
     const auto lap = [&](int i) {
         const auto now = std::chrono::steady_clock::now();
@@ -493,7 +504,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
             const V3 q{std::clamp(c.x, flo.x, fhi.x), std::clamp(c.y, flo.y, fhi.y), std::clamp(c.z, flo.z, fhi.z)};
             const double dd = dot(q - c, q - c);
             if (dd < l.reach * l.reach) f.lamps.push_back(int(i));
-            if (dd < (l.reach + kBounceReach * 0.5) * (l.reach + kBounceReach * 0.5)) f.bounce = true;
+            if (l.anim < 0 && dd < (l.reach + kBounceReach * 0.5) * (l.reach + kBounceReach * 0.5)) f.bounce = true;
         }
     }
 
@@ -562,6 +573,34 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
     std::atomic<bool> stopped{false};
     constexpr int kChunk = 64;
     const int jobs = int((faces.size() + kChunk - 1) / kChunk);
+    // (how far: the jobs of the direct light, the bounce and the smoothing done; and at most busy at
+    // work at once)
+    const int total_jobs = std::max(1, jobs * (any_static ? 3 : 2));
+    std::atomic<int> jobs_done{0}, working{0};
+    const auto paced = [&](const std::function<void(int)>& fn) {
+        return [&, fn](int i) {
+            for (;;) {
+                const int limit = busy ? busy->load(std::memory_order_relaxed) : 0;
+                if (limit <= 0 || working.fetch_add(1) < limit) {
+                    if (limit <= 0) working.fetch_add(1);
+                    break;
+                }
+                working.fetch_sub(1);
+                if (stop()) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            fn(i);
+            working.fetch_sub(1);
+            const int done = jobs_done.fetch_add(1) + 1;
+            if (progress) progress->store(int(int64_t(done) * 1000 / total_jobs));
+        };
+    };
+    // (the animated lamps' light on each face: each lamp's own, its colour 1)
+    struct Raw {
+        int lamp;
+        std::vector<float> s;
+    };
+    std::vector<std::vector<Raw>> raws(anim_lamps ? faces.size() : 0);
     // where a texel's light is worked out: on the face (its nearest point), a little off it
     // (sn: the smooth normal there)
     // (sn: the smooth normal there; pe: the texel's own place on the face's plane, past its
@@ -585,7 +624,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
         p = on + f.n * 1.0;
     };
     // the direct light: the lamps (each seen through its shadow rays), the sky seen
-    pool.run(jobs, [&](int job) {
+    pool.run(jobs, paced([&](int job) {
         for (size_t k = size_t(job) * kChunk; k < std::min(faces.size(), size_t(job + 1) * kChunk); ++k) {
             if (stop()) {
                 stopped = true;
@@ -631,12 +670,22 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                             if (dl < 1.0 || !rays.blocked(p, d * (1.0 / dl), dl - 1.0, face_occ[k], 8.0)) ++seen;
                         }
                         const double s = e * seen / n;
+                        if (l.anim >= 0) {
+                            auto& list = raws[k];
+                            auto it = std::find_if(list.begin(), list.end(), [&](const Raw& r) { return r.lamp == l.anim; });
+                            if (it == list.end()) {
+                                list.push_back({l.anim, std::vector<float>(size_t(f.w) * size_t(f.h), 0.0f)});
+                                it = list.end() - 1;
+                            }
+                            it->s[size_t(j) * size_t(f.w) + size_t(i)] = float(s);
+                            continue;
+                        }
                         for (int c = 0; c < 3; ++c) rgb[c] += l.rgb[c] * s;
                     }
                     for (int c = 0; c < 3; ++c) direct[at * 3 + size_t(c)] = float(rgb[c]);
                 }
         }
-    });
+    }));
     if (stopped || stop()) return false;
     lap(1);
     // what a face's direct light is at a point on it (its patch, bilinear)
@@ -652,8 +701,8 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                      (direct[at(x0, y1) + size_t(c)] * (1 - fx) + direct[at(x1, y1) + size_t(c)] * fx) * fy;
     };
     // one bounce: the lamps' light off what is round (as grey as kAlbedo)
-    if (!lamps.empty())
-        pool.run(jobs, [&](int job) {
+    if (any_static)
+        pool.run(jobs, paced([&](int job) {
             for (size_t k = size_t(job) * kChunk; k < std::min(faces.size(), size_t(job + 1) * kChunk); ++k) {
                 if (stop()) {
                     stopped = true;
@@ -668,7 +717,8 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                         // (fading out by how far it is past the nearest lamp's reach: no step
                         // between the faces worked out and those not)
                         double past = 1e30;
-                        for (const BakeLamp& l : lamps) past = std::min(past, len(p - v3(l.c)) - l.reach);
+                        for (const BakeLamp& l : lamps)
+                            if (l.anim < 0) past = std::min(past, len(p - v3(l.c)) - l.reach);
                         const double fade = std::clamp((kBounceReach * 0.5 - past) / (kBounceReach * 0.25), 0.0, 1.0);
                         if (fade <= 0.0) continue;
                         const uint32_t seed = hash32(uint32_t(k) * 31337u + uint32_t(j) * 7907u + uint32_t(i) * 6151u + 99u);
@@ -689,7 +739,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                         for (int c = 0; c < 3; ++c) bounce[at * 3 + size_t(c)] = float(sum[c] * kAlbedo * fade / kBounceRays);
                     }
             }
-        });
+        }));
     if (stopped || stop()) return false;
     lap(2);
     // smoothed within each patch (the rays' noise)
@@ -698,7 +748,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
     out.texel = float(texel);
     out.texels.assign(texels * 4, 0);
     out.charts.assign(nt * LightBake::kChartFloats, 0.0f);
-    pool.run(jobs, [&](int job) {
+    pool.run(jobs, paced([&](int job) {
         for (size_t k = size_t(job) * kChunk; k < std::min(faces.size(), size_t(job + 1) * kChunk); ++k) {
             const Patch& f = faces[k];
             if (!f.charted) continue;
@@ -728,8 +778,84 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                     for (int c = 0; c < 3; ++c) out.texels[at * 4 + size_t(c)] = float_to_half(float(d[c] / wd + bo[c] / wb));
                     out.texels[at * 4 + 3] = float_to_half(float(sk / wb));
                 }
+            // the animated lamps' patches: smoothed as the direct light; not where it gives next to nothing
+            if (!raws.empty())
+                for (Raw& r : raws[k]) {
+                    std::vector<float> sm(r.s.size());
+                    float most = 0;
+                    for (int j = 0; j < f.h; ++j)
+                        for (int i = 0; i < f.w; ++i) {
+                            double d = 0, wd = 0;
+                            for (int dj = -1; dj <= 1; ++dj)
+                                for (int di = -1; di <= 1; ++di) {
+                                    const int x = i + di, y = j + dj;
+                                    if (x < 0 || y < 0 || x >= f.w || y >= f.h) continue;
+                                    const double w = (di == 0 ? 2 : 1) * (dj == 0 ? 2 : 1), w2 = (di == 0 && dj == 0) ? w : w * 0.25;
+                                    d += r.s[size_t(y) * size_t(f.w) + size_t(x)] * w2;
+                                    wd += w2;
+                                }
+                            sm[size_t(j) * size_t(f.w) + size_t(i)] = float(d / wd);
+                            most = std::max(most, float(d / wd));
+                        }
+                    const BakeLamp* l = nullptr;
+                    for (const BakeLamp& q : lamps)
+                        if (q.anim == r.lamp) l = &q;
+                    const double lum = l ? 0.3 * l->rgb[0] + 0.59 * l->rgb[1] + 0.11 * l->rgb[2] : 0.0;
+                    if (most * lum < 0.0015) r.s.clear();
+                    else r.s = std::move(sm);
+                }
         }
-    });
+    }));
+    if (stop()) return false;
+    // the patches into their atlas: rows of them, the tallest first
+    if (!raws.empty()) {
+        struct Place {
+            int face, lamp, x, y;
+            const std::vector<float>* s;
+        };
+        std::vector<Place> places;
+        double area = 0;
+        for (size_t k = 0; k < raws.size(); ++k)
+            for (const Raw& r : raws[k])
+                if (!r.s.empty()) {
+                    places.push_back({int(k), r.lamp, 0, 0, &r.s});
+                    area += double(faces[k].w) * faces[k].h;
+                }
+        if (!places.empty()) {
+            std::sort(places.begin(), places.end(), [&](const Place& a, const Place& b) {
+                const int ha = faces[size_t(a.face)].h, hb = faces[size_t(b.face)].h;
+                return ha != hb ? ha > hb : a.face != b.face ? a.face < b.face : a.lamp < b.lamp;
+            });
+            int pw = 256;
+            while (pw < 8192 && double(pw) * pw < area * 1.2) pw *= 2;
+            int x = 0, y = 0, row = 0;
+            for (Place& q : places) {
+                const Patch& f = faces[size_t(q.face)];
+                if (x + f.w > pw) x = 0, y += row, row = 0;
+                q.x = x, q.y = y;
+                x += f.w;
+                row = std::max(row, f.h);
+            }
+            const int ph = (y + row + 3) & ~3;
+            if (ph > 8192) return false;
+            out.patch_width = pw;
+            out.patch_height = ph;
+            out.patch_texels.assign(size_t(pw) * size_t(ph), 0);
+            std::stable_sort(places.begin(), places.end(), [](const Place& a, const Place& b) { return a.face < b.face; });
+            out.patch_index.assign(nt * 2, 0);
+            for (const Place& q : places) {
+                const Patch& f = faces[size_t(q.face)];
+                for (int j = 0; j < f.h; ++j)
+                    for (int i = 0; i < f.w; ++i)
+                        out.patch_texels[size_t(q.y + j) * size_t(pw) + size_t(q.x + i)] = float_to_half((*q.s)[size_t(j) * size_t(f.w) + size_t(i)]);
+                int32_t* ix = out.patch_index.data() + size_t(q.face) * 2;
+                if (ix[1] == 0) ix[0] = int32_t(out.patch_list.size() / 4);
+                ++ix[1];
+                out.patch_list.insert(out.patch_list.end(), {q.lamp, q.x, q.y, 0});
+            }
+        }
+    }
+    if (progress) progress->store(1000);
     return !stop();
 }
 
@@ -741,6 +867,12 @@ bool save_light_bake(const LightBake& b, const std::string& path) {
     bool ok = std::fwrite(head, sizeof head, 1, f) == 1 && std::fwrite(&b.key, sizeof b.key, 1, f) == 1 && std::fwrite(&b.texel, sizeof b.texel, 1, f) == 1;
     ok = ok && (b.charts.empty() || std::fwrite(b.charts.data(), sizeof(float), b.charts.size(), f) == b.charts.size());
     ok = ok && (b.texels.empty() || std::fwrite(b.texels.data(), sizeof(uint16_t), b.texels.size(), f) == b.texels.size());
+    const uint32_t patches[5] = {uint32_t(b.patch_width), uint32_t(b.patch_height), uint32_t(b.patch_texels.size()), uint32_t(b.patch_index.size()),
+                                 uint32_t(b.patch_list.size())};
+    ok = ok && std::fwrite(patches, sizeof patches, 1, f) == 1;
+    ok = ok && (b.patch_texels.empty() || std::fwrite(b.patch_texels.data(), sizeof(uint16_t), b.patch_texels.size(), f) == b.patch_texels.size());
+    ok = ok && (b.patch_index.empty() || std::fwrite(b.patch_index.data(), sizeof(int32_t), b.patch_index.size(), f) == b.patch_index.size());
+    ok = ok && (b.patch_list.empty() || std::fwrite(b.patch_list.data(), sizeof(int32_t), b.patch_list.size(), f) == b.patch_list.size());
     ok = std::fclose(f) == 0 && ok;
     return ok;
 }
@@ -763,6 +895,19 @@ bool load_light_bake(LightBake& b, const std::string& path, uint64_t key) {
         b.texels.resize(head[5]);
         ok = (b.charts.empty() || std::fread(b.charts.data(), sizeof(float), b.charts.size(), f) == b.charts.size()) &&
              (b.texels.empty() || std::fread(b.texels.data(), sizeof(uint16_t), b.texels.size(), f) == b.texels.size());
+        uint32_t patches[5]{};
+        ok = ok && std::fread(patches, sizeof patches, 1, f) == 1 && patches[0] <= 8192 && patches[1] <= 8192 && patches[2] == size_t(patches[0]) * patches[1] &&
+             patches[4] % 4 == 0;
+        if (ok) {
+            b.patch_width = int(patches[0]);
+            b.patch_height = int(patches[1]);
+            b.patch_texels.resize(patches[2]);
+            b.patch_index.resize(patches[3]);
+            b.patch_list.resize(patches[4]);
+            ok = (b.patch_texels.empty() || std::fread(b.patch_texels.data(), sizeof(uint16_t), b.patch_texels.size(), f) == b.patch_texels.size()) &&
+                 (b.patch_index.empty() || std::fread(b.patch_index.data(), sizeof(int32_t), b.patch_index.size(), f) == b.patch_index.size()) &&
+                 (b.patch_list.empty() || std::fread(b.patch_list.data(), sizeof(int32_t), b.patch_list.size(), f) == b.patch_list.size());
+        }
     }
     std::fclose(f);
     return ok;

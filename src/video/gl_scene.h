@@ -51,6 +51,8 @@ public:
     void set_lighting(float strength, bool lamps_only) override;
     void set_ambient(const float rgb[3]) override;
     void set_bake(const std::string& dir, bool wait) override;
+    int bake_progress() const override;
+    void bake_give_way(bool on) override;
     bool draw_cube(const SceneFrame& f, const Camera* cams) override;
     // FILTER, ANISO, AA and FADE (Quality), from the next scene on.
     void set_quality(const Quality& q);

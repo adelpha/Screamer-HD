@@ -83,6 +83,8 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    bool bake_all = false;          // --bake-all: bake every track's light (both details, mirrored too) and quit
+    std::string bake_dir;           // --bake-dir DIR: where the baked light is kept (headless runs too; default: the user's LIGHTMAPS)
     bool headlights = true;         // --headlights on|off: the night track's cars' headlights as lights, with the lighting (hardware renderer)
     float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
     float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
@@ -259,6 +261,9 @@ void print_usage() {
         "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
         "                       or the original's dark patch under each car\n"
         "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
+        "  --bake-all           bake the hardware renderer's light of every track (both details, mirrored too) with\n"
+        "                       OPTIONS > VIDEO's settings and the textures chosen, keep it, and quit (no window)\n"
+        "  --bake-dir DIR       keep the baked light (hardware renderer, lighting on) in DIR, headless runs too\n"
         "  --headlights on|off  the night track's cars' headlights light the road, in place of their beams (hardware renderer, lighting on; default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
@@ -466,6 +471,11 @@ bool parse_args(int argc, char** argv, Options& o) {
             // every other model; 0: flat faces)
             const std::string v = next("--car-smoothing");
             scr::set_car_smoothing(v == "off" ? 0.0f : float(std::atof(v.c_str())));
+        } else if (a == "--bake-all") {
+            o.bake_all = o.headless = o.hidden = true;  // (no window)
+        } else if (a == "--bake-dir") {
+            o.bake_dir = next("--bake-dir");
+            if (!o.bake_dir.empty() && o.bake_dir.back() != '/' && o.bake_dir.back() != '\\') o.bake_dir += '/';
         } else if (a == "--headlights") {
             o.headlights = std::string(next("--headlights")) != "off";
         } else if (a == "--bloom") {
@@ -1973,12 +1983,76 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         scr::prof::add(sec, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t - prof_last).count()));
         prof_last = t;
     };
+    // (ours) The hardware renderer's light for the track baked when the race starts (none kept for
+    // it): the race waits on its loading screen with a bar, the bake on all the computer's threads.
+    // Esc, Enter, Space or a pad's button: race at once, the bake going on behind it (the lamps
+    // live, unshadowed, until it is done).
+    bool bake_hold = false, bake_checked = false, hold_pad = true;
+    float hold_sfx = 0;
+    const int map_no = opt.track.size() > 3 ? std::atoi(opt.track.c_str() + 3) : 1;
+    auto draw_bake_hold = [&](int progress) {
+        fb.set_layered(false);
+        if (shared.menu) shared.menu->draw_loading(fb, map_no, progress);
+        else {
+            // (no menu: a bar on black)
+            const scr::Palette& pal = fb.palette();
+            const auto nearest = [&](int r, int g, int b) {
+                int best = 0, bd2 = 1 << 30;
+                for (int i = 0; i < 256; ++i) {
+                    const int dr = pal[size_t(i)].r - r, dg = pal[size_t(i)].g - g, db = pal[size_t(i)].b - b;
+                    const int d2 = dr * dr + dg * dg + db * db;
+                    if (d2 < bd2) bd2 = d2, best = i;
+                }
+                return uint8_t(best);
+            };
+            const uint8_t black = nearest(0, 0, 0), empty = nearest(60, 60, 60), full = nearest(255, 255, 255);
+            const int w = fb.width(), h = fb.height(), x0 = w / 4, x1 = w * 3 / 4, y0 = h / 2 - h / 50, y1 = h / 2 + h / 50;
+            const int fill = x0 + int(int64_t(x1 - x0) * std::clamp(progress, 0, 1000) / 1000);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) fb.at(x, y) = y >= y0 && y < y1 && x >= x0 && x < x1 ? (x < fill ? full : empty) : black;
+        }
+        presenter().upload(fb, renderer3d.pool());
+        int ow, oh;
+        presenter().output_size(ow, oh);
+        oh -= g_hidden_rows;
+        presenter().draw(present_rect(ow, oh, opt.aspect, fb.width(), fb.height(), opt.quality.scaling == 1), -1);
+    };
     while (running) {
         SDL_Event ev;
         const auto poll = [&] {
             const scr::prof::Zone z("poll events");
             return SDL_PollEvent(&ev);
         };
+        if (bake_hold) {
+            scr::SceneSink* const sink = presenter().scene_sink();
+            const int p = sink ? sink->bake_progress() : -1;
+            bool go = p < 0;
+            while (poll()) {
+                if (input.handle_event(ev)) continue;
+                if (ev.type == SDL_EVENT_QUIT) running = false;
+                else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
+                         (ev.key.key == SDLK_ESCAPE || ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER || ev.key.key == SDLK_SPACE))
+                    go = true;
+            }
+            const auto pn = input.pad_nav();
+            const bool pad = pn.enter || pn.esc || pn.start;
+            if (pad && !hold_pad) go = true;  // (a button pressed now, not one still held from the menu)
+            hold_pad = pad;
+            if (!running) break;
+            if (!go) {
+                draw_bake_hold(p);
+                presenter().present();
+                SDL_Delay(15);
+                last = SDL_GetTicksNS();
+                tick_acc = 0;
+                continue;
+            }
+            bake_hold = false;
+            if (sink) sink->bake_give_way(true);
+            mixer.sfx_volume = hold_sfx;
+            last = SDL_GetTicksNS();
+            tick_acc = 0;
+        }
         while (poll()) {
             if (input.handle_event(ev)) continue;  // controllers coming and going; the rebinding screen's keys
             switch (ev.type) {
@@ -2789,8 +2863,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
                     hw_sink->set_lighting(opt.lighting, opt.lamps_only);
                     static const std::string bake_dir = [&] {
-                        // (headless runs: made each time, not kept)
-                        if (opt.headless || opt.hidden) return std::string();
+                        // (headless runs: made each time, not kept, unless --bake-dir)
+                        if (!opt.bake_dir.empty()) return opt.bake_dir;
+                        if ((opt.headless || opt.hidden) && !opt.bake_all) return std::string();
                         char* pref = SDL_GetPrefPath("", "ScreamerHD");
                         const std::string dir = pref ? std::string(pref) + "LIGHTMAPS/" : std::string();
                         SDL_free(pref);
@@ -3799,6 +3874,22 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (bars_set && bars_of) backdrop = std::clamp(menu->shown_brightness(), 0.0f, 1.0f);
         }
         presenter().draw(dst, backdrop);
+        // (ours) the track's light not kept: baked on its loading screen before the race goes on
+        if (!bake_checked && track && player && stepped && interactive && !opt.headless) {
+            bake_checked = frame >= 2;
+            if (scr::SceneSink* const sink = opt.hardware ? presenter().scene_sink() : nullptr) {
+                if (const int p = sink->bake_progress(); p >= 0) {
+                    bake_hold = bake_checked = true;
+                    hold_pad = true;
+                    sink->bake_give_way(false);
+                    hold_sfx = mixer.sfx_volume;
+                    mixer.sfx_volume = 0;
+                    draw_bake_hold(p);
+                }
+            }
+        }
+        // (headless checks: --hold bakescreen, the loading screen's bar at 42% in the last picture)
+        if (opt.frames && frame >= opt.frames && opt.hold.find("bakescreen") != std::string::npos) draw_bake_hold(420);
 
         const bool last_frame = opt.frames && frame >= opt.frames;
         if (last_frame && player) {
@@ -3980,7 +4071,7 @@ int main(int argc, char** argv) {
             shared.music_midi = choice.music_midi != 0;
         }
         shared.saved_video = choice.video;
-        if (!opt.headless) apply_video(opt, choice.video, false);  // (headless runs: the command line's picture only)
+        if (!opt.headless || opt.bake_all) apply_video(opt, choice.video, false);  // (headless runs: the command line's picture only)
     }
     if (!opt.volumes.empty()) {
         size_t i = 0;
@@ -3991,6 +4082,13 @@ int main(int argc, char** argv) {
             p = *end == ',' ? end + 1 : end;
         }
     }
+    if (opt.bake_all) {
+        // --bake-all: the hardware renderer, lit (the rest as OPTIONS > VIDEO has it)
+        opt.hardware = true;
+        opt.video_api = scr::video::Api::OpenGL;
+        opt.lighting = 1.0f;
+        opt.lamps_only = false;
+    }
     Display display;
     if (!open_display(display, opt, opt.video_api)) return 1;
     opt.video_api = display.presenter->api();  // (OpenGL not to be had: SDL's renderer)
@@ -3998,6 +4096,34 @@ int main(int argc, char** argv) {
     else if (!opt.headless) set_fullscreen(display.window, opt.fullscreen, opt.video_api == scr::video::Api::OpenGL);
 
     int exit_code = 0;
+    if (opt.bake_all) {
+        // --bake-all: each track's first pictures, its light baked (on all threads) and kept
+        opt.scene = "drive";
+        opt.lod = false;
+        opt.hold.clear();
+        const uint64_t t0 = SDL_GetTicksNS();
+        int n = 0;
+        for (int map = 1; map <= 6; ++map)
+            for (const char* detail : {"L", "H"})
+                for (const bool mirrored : {false, true}) {
+                    opt.track = "MAP" + std::to_string(map);
+                    opt.detail = detail;
+                    opt.reversed = mirrored;
+                    opt.frames = 2;
+                    shared.frames_run = 0;
+                    std::printf("baking %s%s%s (%d of 24)...\n", opt.track.c_str(), detail, mirrored ? " mirrored" : "", ++n);
+                    std::fflush(stdout);
+                    const uint64_t t = SDL_GetTicksNS();
+                    if (run_scene(opt, display, game_dir, title, shared) != 0) exit_code = 1;
+                    std::printf("  %.1f s\n", double(SDL_GetTicksNS() - t) / 1e9);
+                    std::fflush(stdout);
+                }
+        std::printf("baked in %.0f s\n", double(SDL_GetTicksNS() - t0) / 1e9);
+        shared.input.shutdown();
+        close_display(display);
+        SDL_Quit();
+        return exit_code;
+    }
     if (!opt.replay_file.empty()) {
         // --replay FILE
         if (!apply_replay_header(opt)) {

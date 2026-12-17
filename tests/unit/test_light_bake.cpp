@@ -99,3 +99,38 @@ TEST_CASE("light bake: kept on disk, read back only by its own key") {
     CHECK(!load_light_bake(other, path, b.key + 1));
     std::filesystem::remove(path);
 }
+
+TEST_CASE("light bake: an animated lamp's light goes in its own patches, not the lightmap") {
+    const TrackMesh m = floor_mesh(false);
+    BakeLamp a = lamp_over();
+    a.anim = 0;
+    LightBake still, anim;
+    REQUIRE(bake_lights(m, {lamp_over()}, still, 2));
+    REQUIRE(bake_lights(m, {a}, anim, 2));
+    const float below[3] = {100, 0, -300};
+    const float lit = half_to_float(texel_at(still, 0, below)[0]);
+    REQUIRE(lit > 0.3f);
+    CHECK(half_to_float(texel_at(anim, 0, below)[0]) < 0.001f);  // (the lightmap: the sky only)
+    // the floor's triangles have a patch each of lamp 0, its light per colour 1 of the lamp
+    REQUIRE(anim.patch_index.size() == 2 * 2);
+    REQUIRE(anim.patch_index[1] == 1);
+    const int32_t* e = anim.patch_list.data() + size_t(anim.patch_index[0]) * 4;
+    CHECK(e[0] == 0);
+    const float* ch = anim.charts.data();
+    float u = 0, v = 0;
+    for (int i = 0; i < 3; ++i) u += (below[i] - ch[i]) * ch[4 + i], v += (below[i] - ch[i]) * ch[8 + i];
+    const size_t x = size_t(e[1] + int(u)), y = size_t(e[2] + int(v));
+    const float p = half_to_float(anim.patch_texels[y * size_t(anim.patch_width) + x]) * a.rgb[0];
+    CHECK(std::abs(p - lit) < lit * 0.05f);
+    // kept on disk with them
+    anim.key = light_bake_key(m, {a});
+    CHECK(anim.key != light_bake_key(m, {lamp_over()}));
+    const auto path = (std::filesystem::temp_directory_path() / "screamer_test_bake_patches.bin").string();
+    REQUIRE(save_light_bake(anim, path));
+    LightBake back;
+    REQUIRE(load_light_bake(back, path, anim.key));
+    CHECK(back.patch_texels == anim.patch_texels);
+    CHECK(back.patch_index == anim.patch_index);
+    CHECK(back.patch_list == anim.patch_list);
+    std::filesystem::remove(path);
+}

@@ -363,7 +363,17 @@ is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANC
 `--bloom off|on|<strength>`). A car's `_glow` marks its brake lights. With the lighting on,
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
-(`--headlights off`: the beams).
+(`--headlights off`: the beams). An `_emit` that changes between a texture's frames lights what is
+round it as it shows: each picture's glow its own lamps, on only in the frames showing it, with
+their shadows.
+
+The lamps' light (with their shadows and a bounce) is baked once per track and kept in
+`LIGHTMAPS` beside CHOICE.DAT (the 64 used last, at most 3 GB); made again when the track or its
+`_emit` maps change. The first time a track is raced that way the race waits on its loading
+screen (LIGHTING TRACK, a bar; about 20 seconds); Esc, Enter, Space or a pad's button races at
+once, the light baking on behind it (the lamps without shadows until it is done).
+`screamer --bake-all` bakes every track (both details, mirrored too) ahead, with OPTIONS >
+VIDEO's settings and textures, and quits.
 
 #### Paint: tintable cars
 

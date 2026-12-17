@@ -295,6 +295,10 @@ public:
     // (ours) The lighting's baked light (core/light_bake.h): kept in dir ("": not kept); wait: made
     // at once, before the frame that needs it (else on a thread, the live lamps until it is done).
     virtual void set_bake(const std::string& /* dir */, bool /* wait */) {}
+    // (ours) How far the bake under way on its thread is (0..1000; -1: none); give_way: two of the
+    // computer's threads left to the game (as while racing), else all of them (the loading screen).
+    virtual int bake_progress() const { return -1; }
+    virtual void bake_give_way(bool /* on */) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };
