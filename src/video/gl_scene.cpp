@@ -1281,12 +1281,20 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
     if (dot(n, v) > 0.0) n = -n;
     vec3 r = reflect(v, n);
     vec3 x = p - texelFetch(u_probe_data, ivec2(probe * 2, 0), 0).xyz;
-    vec3 h = r;
     float b = dot(x, r), xx = dot(x, x);
-    for (int k = 0; k < 2; ++k) {
-        float dist = exp2(textureLod(u_probe_dist, probe_uv(probe, h), 0.0).r);
-        dist = max(dist, length(x) * 1.2);
-        h = x + r * (-b + sqrt(max(b * b - xx + dist * dist, 0.0)));
+    // (a pane as far from its probe as what the probe sees beyond it, or nearly: one probe for a whole
+    // street of windows, as in MAP4's city. Going by the distances there bends the picture round on
+    // itself, as on a ball about the pane: the way the reflection goes is all that is used there.)
+    float seen = exp2(textureLod(u_probe_dist, probe_uv(probe, r), 0.0).r);
+    float by_distance = 1.0 - smoothstep(0.3, 0.7, sqrt(xx) / max(seen, 1.0));
+    vec3 h = r * max(seen, 1000.0);  // (far enough that the faces' 128 does not count)
+    if (by_distance > 0.0) {
+        for (int k = 0; k < 2; ++k) {
+            float dist = exp2(textureLod(u_probe_dist, probe_uv(probe, h), 0.0).r);
+            dist = max(dist, length(x) * 1.2);
+            h = x + r * (-b + sqrt(max(b * b - xx + dist * dist, 0.0)));
+        }
+        h = mix(r * length(h), h, by_distance);
     }
     vec3 env = textureLod(u_probes, probe_uv(probe, h), 0.0).rgb;
     float facing = clamp(dot(-v, n), 0.0, 1.0);
