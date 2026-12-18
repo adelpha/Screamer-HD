@@ -198,6 +198,9 @@ public:
     // (pure edits) The pieces that have something picked once more, so far away (world axes), with
     // their edits; the copies are picked then.
     bool copy_pieces(float dx, float dy, float dz);
+    // (pure edits) The same, put next to them along an axis (as axis() gives it; sign: which way), as
+    // far as they reach along it: the copy's edge on theirs. False also when they have no length that way.
+    bool copy_along(const std::array<float, 3>& axis, int sign);
     // (pure edits) The picked pieces' textures tiled, or stretched again; tiled: what they are now.
     bool toggle_tiling(bool& tiled);
     // Every picked face cut up (its parts are picked then); a corner added to the face at mx, my

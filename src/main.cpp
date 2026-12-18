@@ -2252,6 +2252,16 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (editor->selected_faces().empty()) edit_note = "PICK A FACE FIRST (F)";
                         else if (editor->hide_faces()) edit_changed("HIDDEN");
                         else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_N && (shift || ctrl) && !ev.key.repeat) {
+                        // Shift+N / Ctrl+N: the copy next to it along the axis shown, its edge on the piece's
+                        const bool scaling = edit_scale && edit_scale_axis < 3;
+                        const int ax = scaling ? edit_scale_axis : edit_axis;
+                        const bool own = scaling ? edit_scale_own : edit_own_axes;
+                        if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
+                        else if (!editor->pure()) edit_note = "ONLY IN DEPTH PURE (P)";
+                        else if (editor->copy_along(editor->axis(ax, own), ctrl ? -1 : 1))
+                            edit_changed((std::string("COPIED ALONG ") + (ctrl ? "-" : "+") + "XYZ"[ax] + (own ? " (THE PIECE'S OWN)" : "")).c_str());
+                        else edit_note = std::string("IT HAS NO LENGTH ALONG ") + "XYZ"[ax] + ": R FOR ANOTHER AXIS";
                     } else if (k == SDLK_N && !ev.key.repeat) {
                         // the copy a little to the right of the screen
                         const float a = fc_yaw * 3.1415927f / 1024.0f;

@@ -511,3 +511,33 @@ TEST_CASE("track edits: corners lined up between the first and the last picked")
     CHECK(std::fabs(p[2] - 500.0f) < 1.0f);
     CHECK(e.position(a) == e.corners()[size_t(a)].file);  // the ends stay
 }
+
+TEST_CASE("track edits: a piece copied next to itself along an axis, edge on edge") {
+    scr::Track t = two_pieces(5000);
+    const auto base = t.welds;
+    {
+        scr::TrackEditor e(t, base, {});
+        e.select({corner(e, 0, 0, 0)}, false);
+        CHECK(!e.copy_along(e.axis(0, false), 1));  // only the pure edits copy
+    }
+    scr::TrackEditor e(t, base, {}, true);
+    e.select({corner(e, 0, 0, 0)}, false);
+    CHECK(!e.copy_along(e.axis(1, false), 1));  // flat: no length up
+    REQUIRE(e.copy_along(e.axis(0, false), 1));
+    REQUIRE(t.placements.size() == 3);
+    CHECK(t.placements[2].x == 1000);
+    CHECK(t.placements[2].z == 0);
+    // the copy is picked: again goes on; the other way along z
+    REQUIRE(e.copy_along(e.axis(0, false), 1));
+    CHECK(t.placements[3].x == 2000);
+    REQUIRE(e.copy_along(e.axis(2, false), -1));
+    CHECK(t.placements[4].x == 2000);
+    CHECK(t.placements[4].z == -1000);
+    // as far as it reaches now: a corner moved out makes it longer
+    e.select({corner(e, 4, 1000, 0)}, false);
+    e.begin_drag();
+    e.drag(200, 0, 0);
+    e.end_drag();
+    REQUIRE(e.copy_along(e.axis(0, false), 1));
+    CHECK(t.placements[5].x == 2000 + 1200);
+}

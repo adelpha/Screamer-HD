@@ -1362,6 +1362,25 @@ bool TrackEditor::copy_pieces(float dx, float dy, float dz) {
     return true;
 }
 
+bool TrackEditor::copy_along(const std::array<float, 3>& a, int sign) {
+    const std::set<int> pieces = picked_pieces();
+    if (!pure_ || pieces.empty()) return false;
+    // how far they reach along the axis: their corners where they are now
+    float lo = 0, hi = 0;
+    bool any = false;
+    for (size_t i = 0; i < corners_.size(); ++i) {
+        if (!pieces.count(corners_[i].placement)) continue;
+        const auto p = position(int(i));
+        const float t = p[0] * a[0] + p[1] * a[1] + p[2] * a[2];
+        lo = any ? std::min(lo, t) : t;
+        hi = any ? std::max(hi, t) : t;
+        any = true;
+    }
+    const float len = (hi - lo) * (sign < 0 ? -1.0f : 1.0f);
+    if (!any || std::abs(len) < 1.0f) return false;
+    return copy_pieces(a[0] * len, a[1] * len, a[2] * len);
+}
+
 // (the new corners start where the moved surface has them)
 void TrackEditor::move_born(const FaceRef& f, const Born& born) {
     Model m = base_model(track_, size_t(f.placement));

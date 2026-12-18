@@ -206,6 +206,7 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | F / Shift+F | Pick the face under the mouse (all its corners) / add one |
 | K | Pick all of the piece (its corners and faces) something is picked of |
 | N | Copy the piece something is picked of (only to look at: the car does not drive on it); the copy is picked, to be dragged (DEPTH PURE only) |
+| Shift+N / Ctrl+N | Copy it next to itself along the axis shown (R picks it, Shift+R the piece's own), the way the axis points / the other way: the copy's edge on the piece's, as for a grid of ground pieces. Again to go on (the copy is picked) (DEPTH PURE only) |
 | Drag | Move what is picked across the screen (Shift: up and down; Ctrl: along the ground) |
 | B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
 | V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
