@@ -262,6 +262,8 @@ public:
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
     virtual void set_glass(bool) {}
+    // (ours) how far the cars' headlights reach (--headlight-reach)
+    virtual void set_headlight_reach(float) {}
     // (ours) A live screen in the scenery: the faces of the track's material number `material` (-1:
     // none) show a picture of the race instead of their texture. into: the next draw_scene()s draw
     // that picture (from the screen's own camera, into a picture of their own), not the view.

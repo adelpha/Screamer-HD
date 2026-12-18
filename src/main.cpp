@@ -86,6 +86,7 @@ struct Options {
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
     bool bake_all = false;          // --bake-all: bake every track's light (both details, mirrored too) and quit
     std::string bake_dir;           // --bake-dir DIR: where the baked light is kept (headless runs too; default: the user's LIGHTMAPS)
+    float headlight_reach = 18000.0f;  // --headlight-reach UNITS: how far the headlights reach
     bool headlights = true;         // --headlights on|off: the night track's cars' headlights as lights, with the lighting (hardware renderer)
     float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
     float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
@@ -266,6 +267,7 @@ void print_usage() {
         "                       OPTIONS > VIDEO's settings and the textures chosen, keep it, and quit (no window)\n"
         "  --bake-dir DIR       keep the baked light (hardware renderer, lighting on) in DIR, headless runs too\n"
         "  --headlights on|off  the night track's cars' headlights light the road, in place of their beams (hardware renderer, lighting on; default on)\n"
+        "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
         "                       textures have _emit maps; for textures without painted shadows (default on);\n"
@@ -477,6 +479,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--bake-dir") {
             o.bake_dir = next("--bake-dir");
             if (!o.bake_dir.empty() && o.bake_dir.back() != '/' && o.bake_dir.back() != '\\') o.bake_dir += '/';
+        } else if (a == "--headlight-reach") {
+            o.headlight_reach = std::strtof(next("--headlight-reach"), nullptr);
         } else if (a == "--headlights") {
             o.headlights = std::string(next("--headlights")) != "off";
         } else if (a == "--bloom") {
@@ -2995,6 +2999,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (the street lamps' light cones: lamps instead, where the lighting is on)
                 renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
                 renderer3d.set_headlights(hw_sink && opt.lighting > 0.0f && opt.headlights);
+                if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach);
                 renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{});
                 // (soft shadows take the place of the original's)
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();

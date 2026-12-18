@@ -367,7 +367,8 @@ is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANC
 `--bloom off|on|<strength>`). A car's `_glow` marks its brake lights. With the lighting on,
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
-(`--headlights off`: the beams). An `_emit` that changes between a texture's frames lights what is
+(`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000
+track units). An `_emit` that changes between a texture's frames lights what is
 round it as it shows: each picture's glow its own lamps, on only in the frames showing it, with
 their shadows.
 

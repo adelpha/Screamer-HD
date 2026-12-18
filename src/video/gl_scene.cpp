@@ -1119,25 +1119,28 @@ vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
 // cards: transparent texels (leaves, fences): lit from either side.
 // (baked: the lamps' light and the sky seen from the lightmap; a < 0: none)
 // (ours) The cars' headlights (SceneFrame::headlights): spotlights, a soft edge between 12 and 28
-// degrees off their way, as bright as a point's light (falling off softly near it), to nothing well
-// past the beams' length; a little of it whichever way the surface faces.
+// degrees off their way, as bright as a point's light (falling off softly near it) out to 1500, then
+// more gently (nearer 1 / distance: the road well ahead lit), to nothing at their reach
+// (--headlight-reach); a little of it whichever way the surface faces.
 uniform int u_hl_n;
-uniform vec4 u_hl[32];  // two each: where (from the camera), how bright; the way it shines
+uniform vec4 u_hl[32];  // two each: where (from the camera), how bright; the way it shines, how far
 vec3 headlights_at(vec3 p, vec3 n, bool cards) {
     float sum = 0.0;
     for (int i = 0; i < u_hl_n; ++i) {
         vec4 at = u_hl[i * 2];
         vec3 d = at.xyz - p;
         float dd = dot(d, d);
-        if (dd >= 81000000.0) continue;  // (9000: as far as they reach)
+        float reach2 = u_hl[i * 2 + 1].w * u_hl[i * 2 + 1].w;
+        if (dd >= reach2) continue;
         vec3 l = d * inversesqrt(max(dd, 1.0));
         float spot = smoothstep(0.883, 0.978, -dot(l, u_hl[i * 2 + 1].xyz));  // (cos 28, cos 12 degrees)
         if (spot <= 0.0) continue;
         float ndl = dot(n, l);
         if (cards) ndl = abs(ndl);
         float lambert = clamp(ndl, 0.0, 1.0) * 0.75 + 0.25 * smoothstep(-0.2, 0.0, ndl);
-        float x = dd / 81000000.0, win = 1.0 - x * x;
-        sum += spot * lambert * win * win * at.w / (dd + 250000.0);
+        float x = dd / reach2, win = 1.0 - x * x;
+        float far_on = 1.0 + max(sqrt(dd) - 1500.0, 0.0) / 2500.0;
+        sum += spot * lambert * win * win * far_on * at.w / (dd + 250000.0);
     }
     return sum * vec3(1.0, 0.94, 0.84);
 }
@@ -2529,6 +2532,7 @@ struct GlScene::Impl {
     // (ours) the cars' headlights this picture (SceneFrame::headlights; none in the cube's faces)
     static constexpr int kMaxHeadlights = 16;
     static constexpr float kHeadlightPower = 1.2e7f;
+    float hl_reach = 18000.0f;  // (--headlight-reach)
     int hl_now = 0;
     float hl_data[kMaxHeadlights * 8]{};
     // the lighting's uniforms for the program in use, seen from cam (csm: the cascades too)
@@ -5171,6 +5175,7 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 }
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
+void GlScene::set_headlight_reach(float reach) { d_->hl_reach = std::max(1000.0f, reach); }
 void GlScene::set_live_screen(int material, bool into) {
     d_->screen_mat = material;
     d_->screen_into = into && material >= 0;
@@ -5560,7 +5565,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
             const float* q = h.data() + order[k].second * size_t(SceneFrame::kHeadlightFloats);
             float* o = d.hl_data + d.hl_now * 8;
             o[0] = q[0], o[1] = q[1], o[2] = q[2], o[3] = Impl::kHeadlightPower;
-            o[4] = q[3], o[5] = q[4], o[6] = q[5], o[7] = 0.0f;
+            o[4] = q[3], o[5] = q[4], o[6] = q[5], o[7] = d.hl_reach;
             ++d.hl_now;
         }
     }
