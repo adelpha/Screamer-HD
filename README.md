@@ -400,7 +400,14 @@ street lamps; across a track takes a hundred or so), the cone's width in degrees
 disc's width (140); `to` makes COUNT lights evenly from the first place to the second. In photo
 mode (F8) **K** puts a light where the camera is, shining where it looks, on the row of the last
 one (**Shift+K**: a new row), and **J** takes away the nearest; both are saved at once to your own
-LIGHTS.TXT. For example, over the grandstands left of MAP4's start straight:
+LIGHTS.TXT. A picture of your own takes the place of the bars and discs: `MAP4_floodframe.png`
+(the track's name first; anywhere in the textures folder), drawn once for each light, its middle
+where the light is and facing where it shines, level along the row; clear texels are cut out. It is 4
+times `size` wide, but no wider than from one light of its row to the next, so a row's pictures
+meet end to end. `MAP4_floodframe_bloom.png` is its glow, as the other textures' `_bloom`, and where
+it glows the picture shows at full brightness (or where a `_fullbright` map says). The
+light itself still comes from LIGHTS.TXT: without lights there, no picture is drawn. For
+example, over the grandstands left of MAP4's start straight:
 
     MAP4 -9000 5830 -30200 aim 0.86 -0.5 0 255 245 220 120 45 row 1 size 360 to -9000 5830 -23000 6
     MAP4 -9000 5830 -14200 aim 0.86 -0.5 0 255 245 220 120 45 row 2 size 360 to -9000 5830 -7000 6

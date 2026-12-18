@@ -28,6 +28,8 @@
 
 namespace scr {
 
+struct FloodFrame;  // (core/texture_pack.h)
+
 struct Camera {
     float x = 0, y = 0, z = 0;
     float yaw = 0, pitch = 0, roll = 0;  // game angle units (0..2048)
@@ -264,6 +266,9 @@ public:
     virtual void set_glass(bool) {}
     // (ours) how far the cars' headlights reach (--headlight-reach)
     virtual void set_headlight_reach(float) {}
+    // (ours) the picture of the floodlights' rig (TexturePack::load_flood_frame; null: none): the two
+    // materials after the track's own
+    virtual void set_flood_frame(std::shared_ptr<const FloodFrame>) {}
     // (ours) A live screen in the scenery: the faces of the track's material number `material` (-1:
     // none) show a picture of the race instead of their texture. into: the next draw_scene()s draw
     // that picture (from the screen's own camera, into a picture of their own), not the view.
@@ -405,9 +410,12 @@ public:
     void set_headlights(bool on) { headlights_on_ = on; }
     // (ours) The floodlights of the track (core/flood_lights.h): their rig is in the mesh, drawn
     // whatever is in view; the mesh is made again when they change.
-    void set_flood_lights(const std::vector<FloodLight>& lights) {
-        if (lights == floods_) return;
+    // (the picture's size, 0: none; its materials are the two after the track's own)
+    void set_flood_lights(const std::vector<FloodLight>& lights, int picture_w = 0, int picture_h = 0) {
+        if (lights == floods_ && picture_w == flood_w_ && picture_h == flood_h_) return;
         floods_ = lights;
+        flood_w_ = picture_w;
+        flood_h_ = picture_h;
         ++floods_version_;
     }
     // Shares the mesh of another renderer (the cube's the main view's).
@@ -418,6 +426,8 @@ public:
         mesh_options_ = from.mesh_options_;
         mesh_floods_ = from.mesh_floods_;
         floods_ = from.floods_;
+        flood_w_ = from.flood_w_;
+        flood_h_ = from.flood_h_;
         floods_version_ = from.floods_version_;
         pure_depth_ = from.pure_depth_;
         seal_all_edges_ = from.seal_all_edges_;
@@ -637,6 +647,7 @@ private:
     uint64_t mesh_version_ = 0;
     std::array<bool, 7> mesh_options_{};
     std::vector<FloodLight> floods_;
+    int flood_w_ = 0, flood_h_ = 0;
     uint64_t floods_version_ = 0, mesh_floods_ = 0;
     std::vector<std::array<int, 2>> mesh_ranges_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> object_meshes_;

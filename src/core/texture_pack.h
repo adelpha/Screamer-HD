@@ -99,17 +99,28 @@ struct HueStat {
 // by the picked colour's against the group's mean.
 Rgb8 hue_texel(Rgb8 c, const HueStat& st, Rgb8 want);
 
+// (ours) The picture of the floodlights' rig (core/flood_lights.h), TRACK_floodframe.png: one for each
+// light, seen from the front; and from behind (its lamps dark).
+struct FloodFrame {
+    RgbaImage color, back;
+    RgbaImage bright;  // (rgb: none; alpha: how much shows unlit: _fullbright, else where it blooms)
+    RgbaImage bloom;   // (premultiplied, as load_bloom; empty: none)
+};
+
 class TexturePack {
 public:
     // Every replacement under dir (recursively). Empty if the folder is missing.
     static TexturePack scan(const std::string& dir);
-    bool empty() const { return files_.empty() && studio_.empty() && moon_.empty(); }
+    bool empty() const { return files_.empty() && studio_.empty() && moon_.empty() && flood_frames_.empty(); }
     // studio.png in the folder: what the cars reflect on the car select, all round in one picture
     // (twice as wide as high, straight up along its top edge). Empty: none.
     const std::string& studio() const { return studio_; }
     // moon.png in the folder: the moon drawn in place of the sun on the night track (square, the
     // moon filling it, transparent round it). Empty: none.
     const std::string& moon() const { return moon_; }
+    // (ours) TRACK_floodframe.png, anywhere in the folder, with its _bloom and _fullbright maps
+    // (null: none, or it cannot be read).
+    std::shared_ptr<const FloodFrame> load_flood_frame(const std::string& track) const;
     size_t size() const { return files_.size(); }
     const std::string& dir() const { return dir_; }
     // A replacement for the texture's frame (a file for that frame, else one for them all).
@@ -194,6 +205,7 @@ private:
     std::map<uint64_t, std::map<int, std::string>> glow_;
     TintTable tints_;
     std::string studio_;
+    std::map<std::string, std::string> flood_frames_;  // (by name, small letters, without .png: map4_floodframe_bloom)
     std::string moon_;
 };
 

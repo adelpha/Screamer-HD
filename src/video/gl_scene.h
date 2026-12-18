@@ -39,6 +39,7 @@ public:
     void end_probes() override;
     void set_glass(bool on) override;
     void set_headlight_reach(float reach) override;
+    void set_flood_frame(std::shared_ptr<const FloodFrame> frame) override;
     void set_live_screen(int material, bool into) override;
     bool read_live_screen(std::vector<uint8_t>& rgba, int& w, int& h) override;
     void set_motion_blur(float strength, double time) override;

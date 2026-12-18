@@ -309,3 +309,41 @@ TEST_CASE("textures: _light maps, read as _emit's, apart from them") {
     CHECK(be->pixels[0] == 30);
     fs::remove_all(dir);
 }
+
+TEST_CASE("textures: the floodlights' picture, by its track's name") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "scr_texture_floodframe_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "tracks" / "MAP4");
+    // grey, a lamp (white) at its first texel, its last texel clear
+    const auto write = [&](const fs::path& p, bool bloom) {
+        scr::SurfacePtr s(SDL_CreateSurface(6, 2, SDL_PIXELFORMAT_RGBA32));
+        for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 6; ++x) {
+                uint8_t* o = static_cast<uint8_t*>(s->pixels) + y * s->pitch + x * 4;
+                const bool lamp = x == 0 && y == 0;
+                o[0] = o[1] = o[2] = lamp || bloom ? 255 : 80;
+                o[3] = bloom ? (lamp ? 128 : 0) : x == 5 && y == 1 ? 0 : 255;
+            }
+        REQUIRE(scr::save_image(s.get(), p.string()));
+    };
+    write(dir / "tracks" / "MAP4" / "MAP4_floodframe.png", false);
+    const auto plain = scr::TexturePack::scan(dir.string()).load_flood_frame("MAP4");
+    REQUIRE(plain != nullptr);
+    CHECK(plain->bloom.pixels.empty());
+    CHECK(plain->bright.pixels[3] == 0);
+    write(dir / "tracks" / "MAP4" / "MAP4_floodframe_bloom.png", true);
+    const scr::TexturePack p = scr::TexturePack::scan(dir.string());
+    CHECK(!p.empty());
+    CHECK(p.load_flood_frame("MAP1") == nullptr);
+    const auto f = p.load_flood_frame("MAP4");
+    REQUIRE(f != nullptr);
+    CHECK(f->color.width == 6);
+    CHECK(f->color.pixels[(6 + 5) * 4 + 3] == 0);
+    CHECK(f->bloom.pixels[0] == 128);
+    CHECK(f->bright.pixels[3] == 255);  // (the lamp shows unlit)
+    CHECK(f->bright.pixels[7] == 0);
+    CHECK(f->back.pixels[0] < 60);      // (dark from behind)
+    CHECK(f->back.pixels[4] == 80);
+    fs::remove_all(dir);
+}

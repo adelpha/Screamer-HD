@@ -2990,6 +2990,7 @@ struct GlScene::Impl {
     // replacement textures (core/texture_pack.h); remade when they change
     std::shared_ptr<const TexturePack> pack;
     bool pack_changed = false;
+    std::shared_ptr<const FloodFrame> flood_frame;  // (set_flood_frame; its entries: the two after the materials')
     size_t replaced = 0;
     struct Group {
         GLuint tex = 0;
@@ -3122,6 +3123,11 @@ struct GlScene::Impl {
         std::vector<float> m;
         for (size_t i = 0; i < entries.size(); ++i) {
             const Entry& e = entries[i];
+            if (i >= lib->materials().size()) {  // (the floodlights' picture: a card with no gloss)
+                const float pw = float(flood_frame->color.width), ph = float(flood_frame->color.height);
+                m.insert(m.end(), {float(e.group), float(e.layer), 1.0f, float(e.bloom ? -(e.emit_layer + 1) : e.emit_layer + 1), e.lw, e.lh, pw, ph, -1.0f, -1.0f, 0.0f, 0.0f});
+                continue;
+            }
             const Material& mat = lib->materials()[i];
             // (which of its first frames have a gloss map: so many bits a float holds exactly)
             int gloss = 0;
@@ -4411,6 +4417,9 @@ struct GlScene::Impl {
             want[mi] = {pot(m.width * scale[mi]), pot(m.height * scale[mi])};
             count[want[mi]] += std::max(1, int(m.frame_pixels.size()));
         }
+        // (the floodlights' picture: front, brightness, bloom, back)
+        const std::pair<int, int> flood_want = flood_frame ? std::pair{pot(flood_frame->color.width), pot(flood_frame->color.height)} : std::pair{0, 0};
+        if (flood_frame) count[flood_want] += 4;
         std::map<std::pair<int, int>, std::pair<int, int>> into;  // size -> the layer size used
         for (const auto& c : count) into[c.first] = c.first;
         for (;;) {
@@ -4470,6 +4479,23 @@ struct GlScene::Impl {
                 bloom_any = true;
             }
         }
+        if (flood_frame) {
+            const std::pair<int, int> size = into[flood_want];
+            auto it = group_of.find(size);
+            if (it == group_of.end()) {
+                it = group_of.emplace(size, int(groups.size())).first;
+                groups.push_back({0, size.first, size.second, 0});
+            }
+            Group& g = groups[size_t(it->second)];
+            Entry front{it->second, g.layers, 1, float(g.w), float(g.h)}, back = front;
+            front.emit_layer = g.layers + 1;
+            front.bloom = !flood_frame->bloom.pixels.empty();
+            bloom_any = bloom_any || front.bloom;
+            back.layer = g.layers + 3;
+            g.layers += 4;
+            entries.push_back(front);
+            entries.push_back(back);
+        }
         std::vector<std::vector<uint8_t>> pixels(groups.size());  // per group, all layers
         for (size_t gi = 0; gi < groups.size(); ++gi)
             pixels[gi].resize(size_t(groups[gi].w) * size_t(groups[gi].h) * size_t(groups[gi].layers) * 4);
@@ -4511,6 +4537,17 @@ struct GlScene::Impl {
             }
         };
         parallel(mats.size(), make);
+        if (flood_frame) {
+            const Entry& e = entries[mats.size()];
+            const Group& g = groups[size_t(e.group)];
+            const RgbaImage* layer[4] = {&flood_frame->color, &flood_frame->bright, &flood_frame->bloom, &flood_frame->back};
+            for (size_t k = 0; k < 4; ++k) {
+                if (layer[k]->pixels.empty()) continue;
+                std::vector<uint8_t> px = layer[k]->pixels;
+                if (k == 0 || k == 3) dilate(px.data(), layer[k]->width, layer[k]->height);
+                tile(pixels[size_t(e.group)].data() + (size_t(e.layer) + k) * size_t(g.w) * size_t(g.h) * 4, g, px.data(), layer[k]->width, layer[k]->height);
+            }
+        }
         parallel(mats.size(), [&](size_t mi) {
             if (gloss[mi].empty()) return;
             const Entry& e = entries[mi];
@@ -5175,6 +5212,11 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 }
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
+void GlScene::set_flood_frame(std::shared_ptr<const FloodFrame> frame) {
+    if (frame == d_->flood_frame) return;
+    d_->flood_frame = std::move(frame);
+    d_->pack_changed = true;
+}
 void GlScene::set_headlight_reach(float reach) { d_->hl_reach = std::max(1000.0f, reach); }
 void GlScene::set_live_screen(int material, bool into) {
     d_->screen_mat = material;

@@ -1,6 +1,7 @@
 #pragma once
 // (ours) Floodlights: spotlights placed by hand over a track (LIGHTS.TXT), with a rig drawn for
-// them: a dark bar along each row of them, a glowing disc under it for each lamp. The hardware
+// them: a dark bar along each row of them, a glowing disc under it for each lamp, or a picture of
+// the textures folder's (TRACK_floodframe.png) for each lamp in place of both. The hardware
 // renderer, lit, makes each one a lamp (baked with its shadows) shining where it is aimed.
 //
 // LIGHTS.TXT, a light a line ('#' starts a comment):
@@ -37,11 +38,22 @@ std::vector<FloodLight> parse_flood_lights(std::istream& in, int* bad = nullptr)
 std::string format_flood_light(const FloodLight& l);
 // Those of one track.
 std::vector<FloodLight> flood_lights_of(const std::vector<FloodLight>& all, const std::string& track);
+// A picture to draw the rig with in place of the bars and discs (TRACK_floodframe.png,
+// TexturePack::load_flood_frame): its size and the material numbers its two sides have in the mesh,
+// after the track's own.
+struct FloodPicture {
+    int width = 0, height = 0;  // (0: none)
+    int front = -1, back = -1;
+    bool operator==(const FloodPicture&) const = default;
+};
 // The rig's triangles at the end of the mesh (TrackMesh::rig) and the lights (TrackMesh::floods).
-void add_flood_rig(const std::vector<FloodLight>& lights, TrackMesh& mesh);
+// With a picture: one for each light, its middle where the light is, facing where it shines, level
+// along its row; kFloodPicture times as wide as its disc would be, but no wider than from one
+// light of the row to the next.
+void add_flood_rig(const std::vector<FloodLight>& lights, TrackMesh& mesh, const FloodPicture& picture = {});
 
 // The rig's measures: the bar's cross-section (at least; more for larger discs), how far past its
 // end lamps; the discs' width (unless given).
-constexpr float kFloodBar = 120.0f, kFloodBarPast = 200.0f, kFloodDisc = 140.0f;
+constexpr float kFloodBar = 120.0f, kFloodBarPast = 200.0f, kFloodDisc = 140.0f, kFloodPicture = 4.0f;
 
 } // namespace scr

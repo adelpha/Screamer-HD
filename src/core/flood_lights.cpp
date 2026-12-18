@@ -101,7 +101,7 @@ std::vector<FloodLight> flood_lights_of(const std::vector<FloodLight>& all, cons
     return out;
 }
 
-void add_flood_rig(const std::vector<FloodLight>& lights, TrackMesh& mesh) {
+void add_flood_rig(const std::vector<FloodLight>& lights, TrackMesh& mesh, const FloodPicture& picture) {
     mesh.floods.clear();
     mesh.rig = {};
     if (lights.empty()) return;
@@ -133,6 +133,62 @@ void add_flood_rig(const std::vector<FloodLight>& lights, TrackMesh& mesh) {
         for (int i = 0; i < 3; ++i) t[28 + i] = t[i];
         mesh.tris.insert(mesh.tris.end(), t, t + TrackMesh::kTriTexels * 4);
     };
+    if (picture.width > 0 && picture.height > 0) {
+        for (const FloodLight& l : lights) {
+            // along its row: from the first of it to the last (alone: across the way it shines)
+            float along[3]{}, far_off = 0, next = 1e30f;
+            const FloodLight *from = &l, *to = &l;
+            for (const FloodLight& a : lights)
+                for (const FloodLight& b : lights) {
+                    if (l.row < 0 || a.row != l.row || b.row != l.row) continue;
+                    float d2 = 0;
+                    for (int c = 0; c < 3; ++c) d2 += (a.pos[c] - b.pos[c]) * (a.pos[c] - b.pos[c]);
+                    if (d2 > far_off) far_off = d2, from = &a, to = &b;
+                    if (&a == &l && d2 > 1.0f) next = std::min(next, std::sqrt(d2));
+                }
+            float dot = 0;
+            for (int c = 0; c < 3; ++c) along[c] = to->pos[c] - from->pos[c], dot += along[c] * l.aim[c];
+            for (int c = 0; c < 3; ++c) along[c] -= l.aim[c] * dot;
+            const float up[3] = {0, 1, 0}, side[3] = {1, 0, 0};
+            if (!normalize(along)) {
+                cross(l.aim, std::fabs(l.aim[1]) < 0.99f ? up : side, along);
+                normalize(along);
+            }
+            float high[3];
+            cross(along, l.aim, high);
+            normalize(high);
+            if (high[1] < 0)
+                for (float& c : high) c = -c;
+            // (to the right, for one who looks at its front)
+            cross(l.aim, high, along);
+            normalize(along);
+            const float w = std::min(l.size * kFloodPicture, next), h = w * float(picture.height) / float(picture.width);
+            for (int face = 0; face < 2; ++face) {
+                float k[4][3], out[3];  // (top left, top right, bottom right, bottom left)
+                for (int c = 0; c < 3; ++c) {
+                    out[c] = face ? -l.aim[c] : l.aim[c];
+                    for (int i = 0; i < 4; ++i) k[i][c] = l.pos[c] + along[c] * (i == 1 || i == 2 ? w : -w) * 0.5f + high[c] * (i < 2 ? h : -h) * 0.5f;
+                }
+                const float pw = float(picture.width), ph = float(picture.height);
+                const float uv[4][2] = {{0, 0}, {pw, 0}, {pw, ph}, {0, ph}};
+                for (int half = 0; half < 2; ++half) {
+                    const int a = 0, b = 1 + half, c = 2 + half;
+                    // (detail::FillMode::Transparent: its clear texels cut out)
+                    tri(k[a], k[b], k[c], out, 1 | TrackMesh::kTexels | TrackMesh::kClampUv, 0.0f);
+                    float* t = mesh.tris.data() + mesh.tris.size() - size_t(TrackMesh::kTriTexels) * 4;
+                    t[3] = uv[a][0], t[7] = uv[a][1];
+                    t[11] = uv[b][0], t[12] = uv[b][1];
+                    t[13] = uv[c][0], t[14] = uv[c][1];
+                    t[20] = float(face ? picture.back : picture.front);
+                    t[22] = -1.0f;  // (no animation of its own)
+                    t[23] = 1.0f;   // (one frame)
+                    t[27] = 0.0f;
+                }
+            }
+        }
+        mesh.rig.count = uint32_t(mesh.tri_count()) - mesh.rig.first;
+        return;
+    }
     const auto packed = [](float r, float g, float b) { return float(int(r) << 16 | int(g) << 8 | int(b)); };
     const int flat = 2 | TrackMesh::kRgbFlat;  // (detail::FillMode::Flat)
     const float bar_color = packed(58, 60, 64);

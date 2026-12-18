@@ -313,7 +313,8 @@ void Renderer::find_mesh() {
     const prof::Zone zone("track mesh");
     mesh_ = std::make_shared<TrackMesh>();
     build_track_mesh(*track_, {pure_depth_, seal_all_edges_, weld_joints_, folded_faces_, face_lists_, textures_, clamp_edges_}, *mesh_);
-    add_flood_rig(floods_, *mesh_);
+    const int own = track_->materials ? int(track_->materials->materials().size()) : 0;
+    add_flood_rig(floods_, *mesh_, track_->materials ? FloodPicture{flood_w_, flood_h_, own, own + 1} : FloodPicture{});
     mesh_floods_ = floods_version_;
     mesh_of_ = track_;
     mesh_version_ = track_->geometry_version;

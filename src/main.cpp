@@ -1571,6 +1571,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     };
     std::vector<scr::FloodLight> own_lights = lights_path.empty() ? std::vector<scr::FloodLight>{} : read_lights(lights_path), pack_lights;
     std::vector<scr::FloodLight> floods_now;  // this track's
+    std::shared_ptr<const scr::FloodFrame> flood_frame;  // (TRACK_floodframe.png: their rig's picture)
     const auto pick_floods = [&]() {
         floods_now = scr::flood_lights_of(own_lights, opt.track);
         if (floods_now.empty()) floods_now = scr::flood_lights_of(pack_lights, opt.track);
@@ -1597,6 +1598,16 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             pack_lights.clear();
         }
         pick_floods();
+        // (read once: this is run every frame, and another picture makes every texture again)
+        static std::shared_ptr<const scr::TexturePack> frame_pack;
+        static std::string frame_track;
+        static std::shared_ptr<const scr::FloodFrame> frame_kept;
+        if (frame_pack != texture_pack || frame_track != opt.track) {
+            frame_pack = texture_pack;
+            frame_track = opt.track;
+            frame_kept = texture_pack ? texture_pack->load_flood_frame(opt.track) : nullptr;
+        }
+        flood_frame = frame_kept;
         presenter().set_textures(texture_pack && !texture_pack->empty() ? texture_pack : nullptr);
         // the player's car's paint: the car select's colours (CHOICE.DAT's without the menu), else the pack's
         scr::TintTable tints = texture_pack ? texture_pack->tints() : scr::TintTable{};
@@ -3010,7 +3021,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
                 renderer3d.set_headlights(hw_sink && opt.lighting > 0.0f && opt.headlights);
                 if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach);
-                renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{});
+                renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{}, flood_frame ? flood_frame->color.width : 0, flood_frame ? flood_frame->color.height : 0);
+                if (hw_sink) hw_sink->set_flood_frame(floods_now.empty() ? nullptr : flood_frame);
                 // (soft shadows take the place of the original's)
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
                 if (hw_sink) {
