@@ -269,3 +269,12 @@ The scene's fragment shader is the cost of a lit track (MAP4 most of all). Draws
 bodywork, obstacles) run it with `u_depth_only`, which stops before the lighting; the moving objects' soft shadows look
 closely only where the shadow picture's cells (`kShadowCellsFs`: the nearest and furthest depth round each) say that a
 point may be partly hidden. Tried and not worth it: a depth pass of the track or of each car before the lit one.
+
+On a track with 500 lamps or more (MAP4) the lamps' light on the moving objects is worked out once a picture on a small
+lattice round each (`kLatticeFs`), not per pixel; with fewer (MAP1) that pass costs more than it saves. The floodlights are
+picked per cell of the lamps' grid (`flood_cell`), and their shadows' and the sun cascades' outermost taps are looked up
+first (all alike: the rest are skipped). Two traps: a `const` array indexed in the fragment shader made the picture 3 times
+slower on an RTX 3070 Ti (a uniform array does not), and the 1 ms the GPU shows in "shadows" is waiting for that picture's
+uploads: a ring of buffers takes it out of the profile, but gave no more frames per second on MAP4 and fewer on MAP1. In
+hidden runs the first draw after `SDL_GL_SwapWindow` waits until the GPU is idle (the trace shows the two taking turns).
+Judge by frames per second, not by the GPU's time alone.

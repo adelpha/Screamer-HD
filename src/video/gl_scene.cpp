@@ -64,6 +64,9 @@ constexpr int kBakeUnit = 30;
 constexpr int kFloodUnit = 36;  // (ours) the floodlights' shadow maps
 constexpr int kShadowCellUnit = 37;  // (ours) the shadow picture's cells (kShadowCellsFs)
 constexpr int kShadowCell = 8;       // (ours) their size in its texels (as in the shaders)
+constexpr int kLatticeUnit = 38;     // (ours) the lamps' light round each moving object (kLatticeFs)
+constexpr int kLattice = 8, kLatticeUp = 6, kLatticeObjects = 64;  // (as in the shaders) its points across and up, how many objects
+constexpr int kShadowTestUnit = 39;  // (ours) the shadow picture again, compared and smoothed by the card (a sampler of its own)
 constexpr int kMaxFloods = 32;  // (ours) floodlights with a shadow map of their own (as in the shader); more: baked as the other lamps
 constexpr int kPatchUnit = 34;  // (ours) the animated lamps' patches: their atlas, their tables (two)
 // (ours) a texture with holes over less than this share of it is a solid surface (a wall's
@@ -393,6 +396,7 @@ flat out vec2 v_layer;
 flat out vec4 v_box;
 flat out vec3 v_izs;
 flat out int v_shadow;     // its own shadow (-1: none)
+flat out int v_box_of;     // (ours) its lattice (kLatticeFs; -1: none)
 flat out int v_plain;
 out vec2 v_uv;
 
@@ -443,6 +447,7 @@ void main() {
     v_layer = vec2(1.0);
     v_izs = vec3(0.0);
     v_shadow = int(p5.z);
+    v_box_of = int(p5.w);
     v_plain = 0;
     v_emit = -1.0;
     v_bloom = -1.0;
@@ -819,6 +824,77 @@ vec3 sky_color(vec2 frag) {
 }
 )";
 
+// (ours) The lamps' light round a moving object: at each point of a lattice about it (kLattice by
+// kLatticeUp by kLattice, world axes) the light of all the lamps that reach it, as what a face gets
+// whichever way it faces: a + b.n + n.Qn (a diffuse surface's light from anywhere to within a few
+// hundredths), 9 colours in 7 texels. The objects' pixels look it up (lattice_at) in place of going
+// through the lamps each. A layer of the texture a height and a texel of the 7.
+constexpr const char* kLatticeFs = R"(#version 330 core
+uniform sampler2D u_ldata;
+uniform isampler2D u_lcell, u_llist;
+uniform vec4 u_lgrid;
+uniform ivec2 u_lgrid_n;
+uniform vec4 u_box[64];  // each object's: its middle (world), half its side
+uniform int u_up;        // the height drawn
+layout(location = 0) out vec4 o_c[7];
+vec4 lamp_texel(int i) { return texelFetch(u_ldata, ivec2(i & 1023, i >> 10), 0); }
+void main() {
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    vec4 box = u_box[at.y / 8];
+    vec3 w = box.xyz + box.w * (vec3(float(at.x) / 7.0, float(u_up) / 5.0, float(at.y % 8) / 7.0) * 2.0 - 1.0);
+    vec3 a = vec3(0.0), b[3] = vec3[3](a, a, a), q[6] = vec3[6](a, a, a, a, a, a);
+    ivec2 c = ivec2(floor((w.xz - u_lgrid.xy) * u_lgrid.z));
+    ivec2 range = any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, u_lgrid_n)) ? ivec2(0) : texelFetch(u_lcell, c, 0).rg;
+    for (int k = 0; k < range.y; ++k) {
+        int j = range.x + k;
+        int i = texelFetch(u_llist, ivec2(j & 1023, j >> 10), 0).r * 4;
+        vec4 m = lamp_texel(i);
+        vec3 d = m.xyz - w;
+        float dd = dot(d, d), rr = m.w * m.w;
+        if (dd >= rr) continue;
+        vec3 a1 = lamp_texel(i + 1).xyz, a2 = lamp_texel(i + 2).xyz, front = cross(a1, a2);
+        float facing = -dot(front, d);
+        if (facing <= 0.0) continue;
+        vec4 rgb = lamp_texel(i + 3);
+        float area = length(front), id = inversesqrt(max(dd, 1.0)), out_of = facing * id / area;
+        area *= 4.0;
+        float x = dd / rr, win = 1.0 - x * x;
+        win *= win;
+        if (rgb.w > 0.0) win *= pow(out_of, rgb.w);
+        // (as lamps_at: near a lamp no more than its rectangle fills of the view)
+        float close = clamp(1.0 - dd / (16.0 * (dot(a1, a1) + dot(a2, a2))), 0.0, 1.0);
+        vec3 much = rgb.rgb * (win * area * out_of / 3.14159265);
+        vec3 fill = much * (0.38 / (dd + area)), l = d * id;
+        a += fill * 0.6;
+        fill *= 0.4;
+        b[0] += fill * l.x; b[1] += fill * l.y; b[2] += fill * l.z;
+        // (and near one in parts, along its longer side: a tunnel's tube is far from a point)
+        int parts = close > 0.0 ? 8 : 1;
+        vec3 along = dot(a1, a1) > dot(a2, a2) ? a1 : a2;
+        for (int e = 0; e < parts; ++e) {
+            vec3 to = d + along * ((float(e) * 2.0 + 1.0) / float(parts) - 1.0);
+            float tt = dot(to, to), part = area / float(parts);
+            l = to * inversesqrt(max(tt, 1.0));
+            vec3 direct = rgb.rgb * (win * part * max(-dot(front, l), 0.0) * 4.0 / area / 3.14159265 / (tt + part * close));
+            // max(n.l, 0) as 3/32 + n.l / 2 + 15/32 (n.l)^2; the fill: 0.6 + 0.4 n.l
+            a += direct * 0.09375;
+            vec3 one = direct * 0.5, two = direct * 0.46875;
+            b[0] += one * l.x; b[1] += one * l.y; b[2] += one * l.z;
+            q[0] += two * l.x * l.x; q[1] += two * l.y * l.y; q[2] += two * l.z * l.z;
+            q[3] += two * 2.0 * l.x * l.y; q[4] += two * 2.0 * l.x * l.z; q[5] += two * 2.0 * l.y * l.z;
+        }
+    }
+    q[0] += a; q[1] += a; q[2] += a;  // (n.n = 1)
+    o_c[0] = vec4(b[0], q[3].r);
+    o_c[1] = vec4(b[1], q[3].g);
+    o_c[2] = vec4(b[2], q[3].b);
+    o_c[3] = vec4(q[0], q[4].r);
+    o_c[4] = vec4(q[1], q[4].g);
+    o_c[5] = vec4(q[2], q[4].b);
+    o_c[6] = vec4(q[5], 0.0);
+}
+)";
+
 constexpr const char* kSceneFs = R"(
 noperspective in float v_iz;
 noperspective in vec2 v_uvz;
@@ -931,30 +1007,24 @@ float shadow_depth(int i, vec2 uv) {
     vec2 t = (uv * 0.5 + 0.5) * kTile;
     return texelFetch(u_shadow_map, ivec2(clamp(t, vec2(0.0), vec2(kTile - 1.0))) + ivec2(i % kGrid, i / kGrid) * int(kTile), 0).r;
 }
-// the same between its four texels, against a depth
-float shadow_test(int i, vec2 uv, float z) {
-    vec2 t = (uv * 0.5 + 0.5) * kTile - 0.5;
-    vec2 f = fract(t), at = (floor(t) + 0.5) / kTile * 2.0 - 1.0;
-#ifdef GL_ARB_texture_gather
-    vec2 b = floor(t);
-    vec4 d = textureGather(u_shadow_map, (b + 1.0 + vec2(i % kGrid, i / kGrid) * kTile) / (kTile * float(kGrid))).wzxy;
-    // (past its square: nothing there)
-    if (min(b.x, b.y) < 0.0 || max(b.x, b.y) >= kTile - 1.0) {
-        bvec2 lo = lessThan(b, vec2(0.0)), hi = greaterThanEqual(b, vec2(kTile - 1.0));
-        bvec2 low = greaterThanEqual(b, vec2(kTile)), high = lessThan(b, vec2(-1.0));
-        if (lo.x || low.x) d.xz = vec2(1.0);
-        if (hi.x || high.x) d.yw = vec2(1.0);
-        if (lo.y || low.y) d.xy = vec2(1.0);
-        if (hi.y || high.y) d.zw = vec2(1.0);
-    }
-#else
-    float s = 2.0 / kTile;
-    vec4 d = vec4(shadow_depth(i, at), shadow_depth(i, at + vec2(s, 0.0)), shadow_depth(i, at + vec2(0.0, s)), shadow_depth(i, at + vec2(s, s)));
+// the same against a depth, between its four texels (the squares' edges are empty: nothing of the next one)
+#ifdef SHADOW_TEST
+uniform sampler2DShadow u_shadow_test;
 #endif
-    vec4 hit = step(d, vec4(z));
-    hit *= step(d, vec4(0.9999));
+float shadow_test(int i, vec2 uv, float z) {
+    if (max(abs(uv.x), abs(uv.y)) >= 1.0) return 0.0;
+#ifdef SHADOW_TEST
+    return textureLod(u_shadow_test, vec3((uv * 0.5 + 0.5 + vec2(i % kGrid, i / kGrid)) / float(kGrid), z), 0.0);
+#else
+    vec2 t = (uv * 0.5 + 0.5) * kTile - 0.5, f = fract(t), at = (floor(t) + 0.5) / kTile * 2.0 - 1.0;
+    float s = 2.0 / kTile;
+    vec4 hit = step(vec4(shadow_depth(i, at), shadow_depth(i, at + vec2(s, 0.0)), shadow_depth(i, at + vec2(0.0, s)), shadow_depth(i, at + vec2(s, s))), vec4(z));
     return mix(mix(hit.x, hit.y, f.x), mix(hit.z, hit.w, f.x), f.y);
+#endif
 }
+// the taps' places, a spiral: sqrt(k + 1/2) along the angle k * 2.3999632 (over sqrt(n): a disc of n)
+// (a uniform: as a constant of the shader's own the card copied it for every pixel, 3 times slower)
+uniform vec2 u_spiral[64];
 // p: from the camera, world axes; n: the surface's way out
 float sun_light(vec3 p, vec3 n, float d) {
     float lit = 1.0;
@@ -989,9 +1059,7 @@ float sun_light(vec3 p, vec3 n, float d) {
         // (the same taps for every pixel: with them turned per pixel, a pixel at the penumbra's
         // edge whose taps all missed came out lit among shaded ones, and fizzed as it moved)
         for (int k = 0; k < 32; ++k) {
-            float t = (float(k) + 0.5) / 32.0;
-            float b = float(k) * 2.3999632;
-            float m = shadow_depth(i, uv + sqrt(t) * wide * vec2(cos(b), sin(b)));
+            float m = shadow_depth(i, uv + u_spiral[k] * (wide * 0.1767767));
             if (m < z && m < 0.9999) {
                 sum += m;
                 count += 1.0;
@@ -1005,11 +1073,8 @@ float sun_light(vec3 p, vec3 n, float d) {
         int taps = int(clamp(radius * kTile * 4.0, 20.0, 64.0));
         float s = 0.0;
         // (the same taps for every pixel too: turned per pixel they left a fine grain)
-        for (int k = 0; k < taps; ++k) {
-            float t = (float(k) + 0.5) / float(taps);
-            float b = float(k) * 2.3999632;
-            s += shadow_test(i, uv + sqrt(t) * radius * vec2(cos(b), sin(b)), z);
-        }
+        float step_out = radius * inversesqrt(float(taps)), test = min(z, 0.9999);
+        for (int k = 0; k < taps; ++k) s += shadow_test(i, uv + u_spiral[k] * step_out, test);
         s = s / float(taps) * facing * (1.0 - smoothstep(0.75, 1.0, along / u_shadow_x[i].w));
         lit = min(lit, 1.0 - s * u_shadow_l[i].w);
     }
@@ -1061,7 +1126,9 @@ float csm_at(int i, vec3 q, vec3 n) {
     // (the same taps for every pixel, and more of them: turned per pixel, 8 left a fine diagonal
     // hatching over the penumbras, crawling as the mill wheel's shadow moved)
     float sum = 0.0;
-    for (int k = 0; k < 16; ++k) {
+    // (the outermost taps first: all lit or all dark, and so are those between)
+    for (int k = 15; k >= 0; --k) {
+        if (k == 10 && (sum <= 0.0 || sum >= 5.0)) return sum / 5.0;
         float r = sqrt((float(k) + 0.5) / 16.0) * 1.5;
         float b = float(k) * 2.3999632;
         sum += texture(u_csm, vec4(t.xy + r * texel * vec2(cos(b), sin(b)), float(i), t.z));
@@ -1092,7 +1159,7 @@ float sky_open(vec3 p, vec3 n) { return 1.0; }
 // surface's horizon). A grid over the track lists the lamps that reach each of its cells.
 #ifdef LAMPS
 uniform sampler2D u_ldata;    // 4 texels a lamp: its middle (world) and reach; its half sides (2); its light
-uniform isampler2D u_lcell;   // each cell: where its lamps start in the list, how many
+uniform isampler2D u_lcell;   // each cell: where its lamps start in the list, how many; the floodlights that reach it (a bit each)
 uniform isampler2D u_llist;   // the cells' lamps
 vec4 lamp_texel(int i) { return texelFetch(u_ldata, ivec2(i & 1023, i >> 10), 0); }
 // (one edge of the polygon as seen from the point: its angle over its sine, times their cross, over 2 pi)
@@ -1103,9 +1170,27 @@ vec3 edge_light(vec3 a, vec3 b) {
     return cross(a, b) * t;
 }
 const float kLampFill = 0.38;
+#ifdef LATTICE
+uniform sampler3D u_lattice;  // (kLatticeFs)
+uniform vec4 u_box[64];
+flat in int v_box_of;         // the object's (-1: none)
+vec4 lattice_texel(vec3 t, int k) { return texture(u_lattice, vec3(t.xy, (t.z + float(k * 6)) / 42.0)); }
+vec3 lattice_at(vec3 w, vec3 n) {
+    vec4 box = u_box[v_box_of];
+    vec3 t = clamp((w - box.xyz) / box.w * 0.5 + 0.5, 0.0, 1.0) * vec3(7.0, 5.0, 7.0) + 0.5;
+    t = vec3(t.x / 8.0, (t.z + float(v_box_of * 8)) / 512.0, t.y);
+    vec4 c0 = lattice_texel(t, 0), c1 = lattice_texel(t, 1), c2 = lattice_texel(t, 2), c3 = lattice_texel(t, 3);
+    vec4 c4 = lattice_texel(t, 4), c5 = lattice_texel(t, 5), c6 = lattice_texel(t, 6);
+    vec3 sum = c0.rgb * n.x + c1.rgb * n.y + c2.rgb * n.z + c3.rgb * (n.x * n.x) + c4.rgb * (n.y * n.y) + c5.rgb * (n.z * n.z);
+    return max(sum + vec3(c0.a, c1.a, c2.a) * (n.x * n.y) + vec3(c3.a, c4.a, c5.a) * (n.x * n.z) + c6.rgb * (n.y * n.z), 0.0);
+}
+#endif
 vec3 lamps_at(vec3 p, vec3 n, bool cards) {
     if (u_lgrid_n.x <= 0) return vec3(0.0);
     vec3 w = p + u_cam_world;
+#ifdef LATTICE
+    if (v_box_of >= 0) return lattice_at(w, n);
+#endif
     ivec2 c = ivec2(floor((w.xz - u_lgrid.xy) * u_lgrid.z));
     if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, u_lgrid_n))) return vec3(0.0);
     ivec2 range = texelFetch(u_lcell, c, 0).rg;
@@ -1170,8 +1255,11 @@ const float kFloodNear = 60.0;  // (as Impl::kFloodNear)
 vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
     vec3 sum = vec3(0.0);
     vec3 w = p + u_cam_world;
-    for (int k = 0; k < u_floods.y; ++k) {
-        if ((u_flood_mask & (1 << k)) == 0) continue;
+    int mask = u_flood_mask;
+    ivec2 c = ivec2(floor((w.xz - u_lgrid.xy) * u_lgrid.z));
+    if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, u_lgrid_n))) mask &= texelFetch(u_lcell, c, 0).b;  // (those that reach the cell)
+    for (int k = 0; k < u_floods.y && (mask >> k) != 0; ++k) {
+        if ((mask & (1 << k)) == 0) continue;
         int i = u_floods.x + k * 4;
         vec4 at = lamp_texel(i), way = lamp_texel(i + 1);  // its middle, its reach; the way it shines, its focus
         vec3 d = at.xyz - w;
@@ -1200,7 +1288,9 @@ vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
             vec2 t = vec2(dot(q, side.xyz), dot(q, high)) / (z * side.w) * 0.5 + 0.5;
             float depth = (at.w - at.w * kFloodNear / max(z, kFloodNear)) / (at.w - kFloodNear);
             float lit = 0.0;
-            for (int s = 0; s < 12; ++s) {
+            // (the outermost taps first: all lit or all dark, and so are those between)
+            for (int s = 11; s >= 0; --s) {
+                if (s == 6 && (lit <= 0.0 || lit >= 5.0)) { lit *= 12.0 / 5.0; break; }
                 float r = sqrt((float(s) + 0.5) / 12.0) * 2.0 / size, b = float(s) * 2.3999632;
                 lit += texture(u_flood, vec4(t + r * vec2(cos(b), sin(b)), float(k), depth));
             }
@@ -1903,11 +1993,13 @@ struct GlScene::Impl {
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
         GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1;
-        GLint u_hl_n = -1, u_hl = -1;
+        GLint u_hl_n = -1, u_hl = -1, u_box = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_hl_n = gl::GetUniformLocation(p, "u_hl_n");
             u_hl = gl::GetUniformLocation(p, "u_hl");
+            u_box = gl::GetUniformLocation(p, "u_box");
+            if (u_box >= 0) gl::Uniform1i(gl::GetUniformLocation(p, "u_lattice"), kLatticeUnit);
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
             u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
             u_lighting = gl::GetUniformLocation(p, "u_lighting");
@@ -1966,6 +2058,15 @@ struct GlScene::Impl {
             u_shadow_pixel = gl::GetUniformLocation(p, "u_shadow_pixel");
             u_self_shadow = gl::GetUniformLocation(p, "u_self_shadow");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_map"), kShadowUnit);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_test"), kShadowTestUnit);
+            if (const GLint at = gl::GetUniformLocation(p, "u_spiral"); at >= 0) {
+                float spiral[128];
+                for (int k = 0; k < 64; ++k) {
+                    const float r = std::sqrt(float(k) + 0.5f), b = float(k) * 2.3999632f;
+                    spiral[k * 2] = r * std::cos(b), spiral[k * 2 + 1] = r * std::sin(b);
+                }
+                gl::Uniform2fv(at, 64, spiral);
+            }
             gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_cells"), kShadowCellUnit);
             u_refl_amount = gl::GetUniformLocation(p, "u_refl_amount");
             u_fresnel = gl::GetUniformLocation(p, "u_fresnel");
@@ -2271,6 +2372,26 @@ struct GlScene::Impl {
                 in = tip + std::max(0.0, most * l.reach) > -256.0;
             }
             if (in) mask |= 1u << i;
+        }
+        return int(mask);
+    }
+    // (ours) The floodlights whose cone reaches a cell of the lamps' grid (its middle x, z), at any
+    // height: a bit each.
+    int flood_cell(double x, double z, double cell) const {
+        uint32_t mask = 0;
+        const double round = cell * 0.8661;  // (a cube of it, in a sphere)
+        for (size_t i = 0; i < floods.size(); ++i) {
+            const Flood& l = floods[i];
+            const double dx = x - l.at[0], dz = z - l.at[2], half = std::atan(l.tan);
+            const int up = int(std::ceil(l.reach / cell));
+            if (dx * dx + dz * dz > (l.reach + round) * (l.reach + round)) continue;
+            for (int k = -up; k <= up; ++k) {
+                const double dy = k * cell, d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d > l.reach + round) continue;
+                if (d > round && std::acos(std::clamp((dx * l.way[0] + dy * l.way[1] + dz * l.way[2]) / d, -1.0, 1.0)) > half + std::asin(round / d)) continue;
+                mask |= 1u << i;
+                break;
+            }
         }
         return int(mask);
     }
@@ -2767,11 +2888,12 @@ struct GlScene::Impl {
                     if ((nx - l.c[0]) * (nx - l.c[0]) + (nz - l.c[2]) * (nz - l.c[2]) < l.reach * l.reach) cells[size_t(z) * size_t(gw) + size_t(x)].push_back(int32_t(i));
                 }
         }
-        std::vector<int32_t> ranges(cells.size() * 2), list;
+        std::vector<int32_t> ranges(cells.size() * 4), list;
         size_t most = 0;
         for (size_t k = 0; k < cells.size(); ++k) {
-            ranges[k * 2] = int32_t(list.size());
-            ranges[k * 2 + 1] = int32_t(cells[k].size());
+            ranges[k * 4] = int32_t(list.size());
+            ranges[k * 4 + 1] = int32_t(cells[k].size());
+            ranges[k * 4 + 2] = flood_cell(lo[0] + (double(k % size_t(gw)) + 0.5) * cell, lo[1] + (double(k / size_t(gw)) + 0.5) * cell, cell);
             list.insert(list.end(), cells[k].begin(), cells[k].end());
             most = std::max(most, cells[k].size());
         }
@@ -2818,7 +2940,7 @@ struct GlScene::Impl {
             glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, layout, type, pixels);
         };
         upload(0, GL_RGBA32F, kRow, int(data.size() / 4 / kRow), GL_RGBA, GL_FLOAT, data.data());
-        upload(1, GL_RG32I, gw, gh, GL_RG_INTEGER, GL_INT, ranges.data());
+        upload(1, GL_RGBA32I, gw, gh, GL_RGBA_INTEGER, GL_INT, ranges.data());
         upload(2, GL_R32I, kRow, int(list.size() / kRow), GL_RED_INTEGER, GL_INT, list.data());
         gl::ActiveTexture(GL_TEXTURE0);
         lamp_grid[0] = gw;
@@ -2863,6 +2985,57 @@ struct GlScene::Impl {
     float hl_reach = 18000.0f;  // (--headlight-reach)
     int hl_now = 0;
     float hl_data[kMaxHeadlights * 8]{};
+    // (ours) The lamps' light round the moving objects (kLatticeFs), worked out once a picture.
+    GLuint lattice_prog = 0, lattice_tex = 0, lattice_fbo[kLatticeUp]{};
+    GLint lattice_grid = -1, lattice_grid_n = -1, lattice_box = -1, lattice_up = -1;
+    // (worth it on a track full of lamps, MAP4's 1357; on MAP1's 176 the pass costs more than it saves:
+    // there the pixels go through the few that reach them)
+    static constexpr size_t kLatticeLamps = 500;
+    int boxes = 0;
+    float box[kLatticeObjects * 4]{};
+    void draw_lattice() {
+        if (!lattice_prog || lighting <= 0 || boxes == 0 || lamp_grid[0] <= 0) return;
+        const gl::GpuZone zone("lamps on objects");
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_SCISSOR_TEST);
+        if (!lattice_tex) {
+            glGenTextures(1, &lattice_tex);
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kLatticeUnit));
+            glBindTexture(GL_TEXTURE_3D, lattice_tex);
+            gl::TexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, kLattice, kLattice * kLatticeObjects, kLatticeUp * 7, 0, GL_RGBA, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, 0x8072 /* GL_TEXTURE_WRAP_R */, GL_CLAMP_TO_EDGE);
+            gl::GenFramebuffers(kLatticeUp, lattice_fbo);
+            GLenum to[7];
+            for (int k = 0; k < 7; ++k) to[k] = GLenum(GL_COLOR_ATTACHMENT0 + k);
+            for (int y = 0; y < kLatticeUp; ++y) {
+                gl::BindFramebuffer(GL_FRAMEBUFFER, lattice_fbo[y]);
+                for (int k = 0; k < 7; ++k) gl::FramebufferTextureLayer(GL_FRAMEBUFFER, to[k], lattice_tex, 0, k * kLatticeUp + y);
+                gl::DrawBuffers(7, to);
+            }
+        }
+        gl::UseProgram(lattice_prog);
+        gl::Uniform4f(lattice_grid, lamp_grid_at[0], lamp_grid_at[1], lamp_grid_at[2], 0.0f);
+        gl::Uniform2i(lattice_grid_n, lamp_grid[0], lamp_grid[1]);
+        gl::Uniform4fv(lattice_box, boxes, box);
+        bind_lamps();
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glViewport(0, 0, kLattice, kLattice * boxes);
+        gl::BindVertexArray(sky_vao);
+        for (int y = 0; y < kLatticeUp; ++y) {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, lattice_fbo[y]);
+            gl::Uniform1i(lattice_up, y);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kLatticeUnit));
+        glBindTexture(GL_TEXTURE_3D, lattice_tex);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
     // the lighting's uniforms for the program in use, seen from cam (csm: the cascades too)
     // (way: the way it looks, if it is one view: flood_mask)
     void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm, const float* way = nullptr) {
@@ -2891,6 +3064,7 @@ struct GlScene::Impl {
             gl::Uniform2i(l.u_floods, floods_at, int(floods.size()));
             gl::Uniform1i(l.u_flood_mask, flood_mask(cam, way));
         }
+        if (l.u_box >= 0 && boxes > 0) gl::Uniform4fv(l.u_box, boxes, box);
         if (l.u_hl_n >= 0) {
             gl::Uniform1i(l.u_hl_n, hl_now);
             if (hl_now > 0) gl::Uniform4fv(l.u_hl, hl_now * 2, hl_data);
@@ -3031,7 +3205,7 @@ struct GlScene::Impl {
         csm_ready = true;
     }
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
-    GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0;
+    GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0, shadow_sampler = 0;
     GLuint cells_prog = 0, cells_fbo[2]{}, cells_tex[2]{};  // (ours) its cells (kShadowCellsFs)
     GLint cells_step = -1;
     bool cells_ok = false;  // (the scene's programs look at them)
@@ -3223,10 +3397,20 @@ struct GlScene::Impl {
         if (more) fill_object_texture(0, GL_RGBA32F, object_tris.data(), object_tris.size() * sizeof(float), GL_STATIC_DRAW);
         // (the parts' shadow numbers)
         object_parts = *f.object_parts;
+        boxes = 0;
         for (size_t i = 0; i < f.objects->size(); ++i) {
             const SceneObject& o = (*f.objects)[i];
-            for (size_t pi = 0; pi < o.mesh->parts.size(); ++pi)
-                object_parts[((o.first_part + pi) * size_t(SceneFrame::kObjectTexels) + 5) * 4 + 2] = float(object_shadow[i]);
+            int of = -1;  // (ours) its lattice
+            if (lattice_prog && lamps.size() >= kLatticeLamps && o.radius > 0 && boxes < kLatticeObjects) {
+                of = boxes++;
+                float* b = box + of * 4;
+                b[0] = o.at[0] + f.cam->x, b[1] = o.at[1] + f.cam->y, b[2] = o.at[2] + f.cam->z, b[3] = o.radius;
+            }
+            for (size_t pi = 0; pi < o.mesh->parts.size(); ++pi) {
+                float* p5 = object_parts.data() + ((o.first_part + pi) * size_t(SceneFrame::kObjectTexels) + 5) * 4;
+                p5[2] = float(object_shadow[i]);
+                p5[3] = float(of);
+            }
         }
         fill_object_texture(1, GL_RGBA32F, object_parts.data(), object_parts.size() * sizeof(float), GL_STREAM_DRAW);
         object_list.clear();
@@ -5431,9 +5615,25 @@ bool GlScene::init() {
     d.patches_ok = d.baked_ok && fs_units >= 27 && all_units > kPatchUnit + 1;
     if (fs_units >= 32 && all_units > kShadowCellUnit) d.cells_prog = gl::make_program("shadow cells", Impl::vertex_source(kSkyVs, false).c_str(), kShadowCellsFs);
     d.cells_ok = d.cells_prog != 0;
-    const std::string version = std::string("#version 330 core\n#extension GL_ARB_texture_gather : enable\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
+    const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
                                 (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "") +
-                                (d.patches_ok ? "#define PATCHES\n" : "") + (d.floods_ok ? "#define FLOODS\n" : "") + (d.cells_ok ? "#define SHADOW_CELLS\n" : "");
+                                (d.patches_ok ? "#define PATCHES\n" : "") + (d.floods_ok ? "#define FLOODS\n" : "") + (d.cells_ok ? "#define SHADOW_CELLS\n" : "") +
+                                (fs_units >= 32 && all_units > kShadowTestUnit ? "#define SHADOW_TEST\n" : "");
+    if (d.floods_ok && all_units > kLatticeUnit) d.lattice_prog = gl::make_program("lamps on objects", Impl::vertex_source(kSkyVs, false).c_str(), kLatticeFs);
+    if (d.lattice_prog) {
+        const GLuint lp = d.lattice_prog;
+        gl::UseProgram(lp);
+        for (int k = 0; k < 3; ++k) gl::Uniform1i(gl::GetUniformLocation(lp, k == 0 ? "u_ldata" : k == 1 ? "u_lcell" : "u_llist"), kLampUnit + k);
+        d.lattice_grid = gl::GetUniformLocation(lp, "u_lgrid");
+        d.lattice_grid_n = gl::GetUniformLocation(lp, "u_lgrid_n");
+        d.lattice_box = gl::GetUniformLocation(lp, "u_box");
+        d.lattice_up = gl::GetUniformLocation(lp, "u_up");
+    }
+    // (the moving objects' programs: no lightmap, which takes the units the lattice needs)
+    std::string object_version = version;
+    for (const char* word : {"#define BAKED\n", "#define PATCHES\n"})
+        if (const size_t at = object_version.find(word); d.lattice_prog && at != std::string::npos) object_version.erase(at, std::strlen(word));
+    if (d.lattice_prog) object_version += "#define LATTICE\n";
     d.glass_ok = fs_units >= 19;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     // (the sky's programs draw the moon's picture; the others, whose fog is the sky, its glow only)
@@ -5462,7 +5662,7 @@ bool GlScene::init() {
             d.track_mesh_loc.find(d.track_prog);
             d.bloom_track_loc = gl::GetUniformLocation(d.track_prog, "u_bloom");
             d.mesh_ok = true;
-            if (units >= kMeshUnit + 6) d.object_prog = gl::make_program("objects", Impl::vertex_source(kObjectVs, false).c_str(), (version + kSkyFunc + kSceneFs).c_str());
+            if (units >= kMeshUnit + 6) d.object_prog = gl::make_program("objects", Impl::vertex_source(kObjectVs, false).c_str(), (object_version + kSkyFunc + kSceneFs).c_str());
             if (d.object_prog) {
                 gl::UseProgram(d.object_prog);
                 d.object_loc.find(d.object_prog);
@@ -5507,7 +5707,7 @@ bool GlScene::init() {
             if (layers) {
                 d.layer_track_prog = gl::make_program("track (layers)", Impl::vertex_source(kTrackVs, true).c_str(), (version + kSkyFunc + kSceneFs).c_str());
                 d.layer_sky_prog = gl::make_program("sky (layers)", Impl::vertex_source(kSkyVs, true).c_str(), (sky_version + kSkyFunc + kSkyFs).c_str());
-                if (d.object_prog) d.layer_object_prog = gl::make_program("objects (layers)", Impl::vertex_source(kObjectVs, true).c_str(), (version + kSkyFunc + kSceneFs).c_str());
+                if (d.object_prog) d.layer_object_prog = gl::make_program("objects (layers)", Impl::vertex_source(kObjectVs, true).c_str(), (object_version + kSkyFunc + kSceneFs).c_str());
                 if (d.layer_object_prog) {
                     gl::UseProgram(d.layer_object_prog);
                     d.layer_object_scene_loc.find(d.layer_object_prog);
@@ -5995,7 +6195,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         d.draw_shadows(f);
         d.draw_csm(f);
         if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
-        if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter);
+        if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter), d.draw_lattice();
     }
     if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio();
     else if (!f.backdrop) d.studio_made = false;  // (a race: its cube is drawn again)
@@ -6163,6 +6363,15 @@ void GlScene::draw_picture(const SceneFrame& f) {
     }
     if (d.shadow_count && !cube) {
         gl::ActiveTexture(GLenum(GL_TEXTURE0 + kShadowUnit));
+        glBindTexture(GL_TEXTURE_2D, d.shadow_tex);
+        if (!d.shadow_sampler) {
+            gl::GenSamplers(1, &d.shadow_sampler);
+            for (const auto& [what, how] : {std::pair<GLenum, GLint>{GL_TEXTURE_MIN_FILTER, GL_LINEAR}, {GL_TEXTURE_MAG_FILTER, GL_LINEAR}, {GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE}, {GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE},
+                                            {0x884C /* GL_TEXTURE_COMPARE_MODE */, 0x884E /* GL_COMPARE_REF_TO_TEXTURE */}, {0x884D /* GL_TEXTURE_COMPARE_FUNC */, GL_GEQUAL}})
+                gl::SamplerParameteri(d.shadow_sampler, what, how);
+            gl::BindSampler(kShadowTestUnit, d.shadow_sampler);
+        }
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kShadowTestUnit));
         glBindTexture(GL_TEXTURE_2D, d.shadow_tex);
         gl::ActiveTexture(GL_TEXTURE0);
     }

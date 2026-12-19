@@ -63,6 +63,9 @@ namespace scr::gl {
     X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, RenderbufferStorageMultisample) \
     X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, FramebufferRenderbuffer)               \
     X(PFNGLDELETERENDERBUFFERSPROC, DeleteRenderbuffers)                           X(PFNGLUNIFORM3FVPROC, Uniform3fv) X(PFNGLUNIFORM4FVPROC, Uniform4fv)                                         \
+    X(PFNGLGENSAMPLERSPROC, GenSamplers)                                       \
+    X(PFNGLBINDSAMPLERPROC, BindSampler)                                       \
+    X(PFNGLSAMPLERPARAMETERIPROC, SamplerParameteri)                           \
     X(PFNGLUNIFORM2FVPROC, Uniform2fv)                                         \
     X(PFNGLFRAMEBUFFERTEXTUREPROC, FramebufferTexture)                         \
     X(PFNGLDRAWARRAYSINSTANCEDPROC, DrawArraysInstanced)                       \
