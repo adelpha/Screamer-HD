@@ -154,6 +154,17 @@ if(EXISTS ${SCREAMER_DATA_DIR}/GFX/MENU.DAT)
 (.*
 )?frames=1000")
 endif()
+if(EXISTS ${SCREAMER_DATA_DIR}/GFX/MAP4H.DAT)
+  # every car's headlights with shadows: the timings show their maps drawn (the first run bakes the
+  # lamps, minutes in a debug build, and keeps them for the others)
+  foreach(quality low medium high)
+    add_test(NAME gpu.headlight_shadows_${quality} COMMAND screamer --hidden --scene drive --track MAP4 --hold accel
+      --frames 340 --render-size 640x400 --renderer3d hardware --lighting on --bake-dir ${TEST_OUT_DIR}/headlight_bakes
+      --profile ${TEST_OUT_DIR}/headlight_${quality} --headlight-shadows all --headlight-shadow-quality ${quality})
+    set_tests_properties(gpu.headlight_shadows_${quality} PROPERTIES LABELS "gpu" RESOURCE_LOCK headlight_bakes
+      PASS_REGULAR_EXPRESSION "headlight shadows +[0-9]")
+  endforeach()
+endif()
 
 # --- Car physics against recordings of the original (tools/dosbox/record-race.ps1) ---
 # The recordings stay in artifacts/traces (git-ignored); a test exists only when its recording

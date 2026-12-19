@@ -299,6 +299,8 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     c.video.lighting = 2;
     CHECK(c.video.bloom);
     c.video.bloom = false;
+    c.video.headlight_shadows = 4;
+    c.video.headlight_quality = 0;
     c.mirror = 1;
     c.paint[scr::TintTable::at(3, 1, 2)] = 5;
     c.paint[scr::TintTable::at(3, 1, scr::kTintWheels)] = 7;
@@ -316,7 +318,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
         CHECK(v[0] == 5);
         CHECK(v[1] == 2);  // (lighting)
     }
-    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (29 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror
+    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (31 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror, headlight shadows and quality
     scr::ChoiceFile d;
     REQUIRE(d.load(path.string()));
     CHECK((d.volume == std::array<int32_t, 4>{3, 0, 7, 10}));
@@ -324,6 +326,8 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     CHECK(d.get(0x14) == 2);
     CHECK(d.video.lighting == 2);
     CHECK(!d.video.bloom);
+    CHECK(d.video.headlight_shadows == 4);
+    CHECK(d.video.headlight_quality == 0);
     CHECK(d.mirror == 1);
     CHECK(d.paint[scr::TintTable::at(3, 1, 2)] == 5);
     CHECK(d.paint[scr::TintTable::at(3, 1, scr::kTintWheels)] == 7);
@@ -338,7 +342,10 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
         std::fwrite(&on, 4, 1, f);
         std::fclose(f);
     }
+    d = {};
     REQUIRE(d.load(path.string()));
+    CHECK(d.video.headlight_shadows == 1);  // (nor the headlights' shadows: the defaults)
+    CHECK(d.video.headlight_quality == 1);
     CHECK(d.video.bloom);
     CHECK(d.mirror == 0);
     // only the four volumes (as the first version wrote them): CD music

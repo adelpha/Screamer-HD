@@ -230,8 +230,8 @@ struct SceneFrame {
     const std::vector<SceneObject>* objects = nullptr;
     const std::vector<float>* object_parts = nullptr;
     // (ours, Renderer::set_headlights) the cars' headlights, kHeadlightFloats each: where (from
-    // the camera, world axes), the way they shine (world, unit), 1 for the player's car's
-    static constexpr int kHeadlightFloats = 7;
+    // the camera, world axes), the way they shine (world, unit), 1 for the player's car's, its object
+    static constexpr int kHeadlightFloats = 8;
     const std::vector<float>* headlights = nullptr;
     std::vector<SceneBatch> batches;
 };
@@ -269,8 +269,9 @@ public:
     virtual void set_glass(bool) {}
     // (ours) how far the cars' headlights reach (--headlight-reach)
     virtual void set_headlight_reach(float) {}
-    // (ours) the player's car's headlights cast shadows (--headlight-shadows)
-    virtual void set_headlight_shadows(bool) {}
+    // (ours) whose headlights cast shadows: 0 none's, 1 the player's car's, 2 and 3 also the nearest 2 and 4
+    // other cars', 4 all; quality 0 .. 2 (--headlight-shadows, --headlight-shadow-quality)
+    virtual void set_headlight_shadows(int, int) {}
     // (ours) the picture of the floodlights' rig (TexturePack::load_flood_frame; null: none): the two
     // materials after the track's own
     virtual void set_flood_frame(std::shared_ptr<const FloodFrame>) {}

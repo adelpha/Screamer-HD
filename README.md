@@ -377,7 +377,9 @@ is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANC
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
 (`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000
-track units). An `_emit` that changes between a texture's frames lights what is
+track units). Your own headlights cast shadows; OPTIONS > VIDEO > ADVANCED has HEADLIGHT SHADOWS
+(off, own car, also the nearest 2 or 4 cars, or all) and HEADLIGHT QUALITY (low, medium, high;
+`--headlight-shadows off|own|2|4|all`, `--headlight-shadow-quality low|medium|high`). An `_emit` that changes between a texture's frames lights what is
 round it as it shows: each picture's glow its own lamps, on only in the frames showing it, with
 their shadows.
 
@@ -534,8 +536,9 @@ The menus are the original's 3D menus, rebuilt. New pages:
   (NEAREST/BILINEAR/TRILINEAR), ANISO (OFF to 16X), AA (OFF/2X/4X/8X), FADE (DITHER/FOG), and
   SCALE (SHARP/PIXEL/SMOOTH: how a picture smaller than the window is enlarged) and TEXTURES
   (ORIGINAL/CUSTOM: replacement textures, see above), REFLECTIONS (OFF/LOW/HIGH: the scene round
-  the player's car reflected in the cars' paint, glass and wheels) and HIGHLIGHTS (OFF/ON: the
-  sun on them). Pages with more than six lines scroll.
+  the player's car reflected in the cars' paint, glass and wheels) HIGHLIGHTS (OFF/ON: the
+  sun on them), HEADLIGHT SHADOWS (OFF/OWN CAR/NEAR 2/NEAR 4/ALL: your own, also the nearest 2 or 4 cars', or all) and HEADLIGHT QUALITY
+  (LOW/MEDIUM/HIGH; both MAP4 only). Pages with more than six lines scroll.
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
 
 DETAIL works as in the original: LOW loads the low-detail track and has no moving scenery;

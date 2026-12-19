@@ -715,7 +715,7 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
                     apply(m, l[3], l[4], l[5], dx, dy, dz);
                     const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
                     if (len < 1e-6f) continue;
-                    headlights_.insert(headlights_.end(), {px + ox, py + oy, pz + oz, dx / len, dy / len, dz / len, pose.paint ? 1.0f : 0.0f});
+                    headlights_.insert(headlights_.end(), {px + ox, py + oy, pz + oz, dx / len, dy / len, dz / len, pose.paint ? 1.0f : 0.0f, float(objects_.size())});
                 }
             }
         }
