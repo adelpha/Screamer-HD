@@ -62,6 +62,8 @@ constexpr float kMoonRadius = 0.0393f;  // (ours) the moon's size in the reflect
 constexpr float kMoonPictureRadius = 0.056f;  // (ours) and in the picture, where it is a circle of one size wherever it is: half its width in focal lengths
 constexpr int kBakeUnit = 30;
 constexpr int kFloodUnit = 36;  // (ours) the floodlights' shadow maps
+constexpr int kShadowCellUnit = 37;  // (ours) the shadow picture's cells (kShadowCellsFs)
+constexpr int kShadowCell = 8;       // (ours) their size in its texels (as in the shaders)
 constexpr int kMaxFloods = 32;  // (ours) floodlights with a shadow map of their own (as in the shader); more: baked as the other lamps
 constexpr int kPatchUnit = 34;  // (ours) the animated lamps' patches: their atlas, their tables (two)
 // (ours) a texture with holes over less than this share of it is a solid surface (a wall's
@@ -635,6 +637,36 @@ void main() {
 }
 )";
 
+// (ours) The shadow picture's cells, 8 of its texels across: the nearest and the furthest depth in each
+// (u_step 0), then those of the cells up to 3 away in the same square (u_step 1; past it: nothing, 1):
+// sun_light looks at most 20 texels round a point, and where this says that it would find nothing, or
+// only what hides the sun, it need not.
+constexpr const char* kShadowCellsFs = R"(#version 330 core
+uniform sampler2D u_from;
+uniform int u_step;
+out vec4 o_color;
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec2 span = vec2(1.0, 0.0);
+    if (u_step == 0) {
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x) {
+                float d = texelFetch(u_from, px * 8 + ivec2(x, y), 0).r;
+                span = vec2(min(span.x, d), max(span.y, d));
+            }
+    } else {
+        ivec2 tile = px / 64;
+        for (int y = -3; y <= 3; ++y)
+            for (int x = -3; x <= 3; ++x) {
+                ivec2 q = px + ivec2(x, y);
+                vec2 d = q.x < tile.x * 64 || q.y < tile.y * 64 || q.x >= (tile.x + 1) * 64 || q.y >= (tile.y + 1) * 64 ? vec2(1.0) : texelFetch(u_from, q, 0).rg;
+                span = vec2(min(span.x, d.x), max(span.y, d.y));
+            }
+    }
+    o_color = vec4(span, 0.0, 1.0);
+}
+)";
+
 // The sky's palette index at a pixel, as Renderer::draw_background_rows works it out (the sky
 // pass and the fog both use it).
 constexpr const char* kSkyFunc = R"(
@@ -845,6 +877,7 @@ uniform vec3 u_light_sky, u_light_ground;  // the light from the sky above and t
 uniform vec3 u_cam_world;     // the camera (world): the lamps are in world terms
 uniform vec4 u_lgrid;         // the lamps' grid (world x, z): its corner, 1 / a cell's side
 uniform ivec2 u_lgrid_n;      // how many cells across and down (0: no lamps)
+uniform int u_depth_only;     // (ours) only the depth is wanted (and which samples): nothing lit or coloured
 layout(location = 0, index = 0) out vec4 o_add;
 layout(location = 0, index = 1) out vec4 o_mul;
 
@@ -890,6 +923,9 @@ uniform float u_shadow_pixel;     // a pixel's size at distance 1
 uniform float u_self_shadow;      // (--self-shadow) a car in its own shadow: how far off its surface it is tested from (0: not)
 const int kGrid = 8;
 const float kTile = 512.0;
+#ifdef SHADOW_CELLS
+uniform sampler2D u_shadow_cells;  // the nearest and the furthest depth round each cell of it (kShadowCellsFs)
+#endif
 float shadow_depth(int i, vec2 uv) {
     if (max(abs(uv.x), abs(uv.y)) >= 1.0) return 1.0;
     vec2 t = (uv * 0.5 + 0.5) * kTile;
@@ -899,8 +935,22 @@ float shadow_depth(int i, vec2 uv) {
 float shadow_test(int i, vec2 uv, float z) {
     vec2 t = (uv * 0.5 + 0.5) * kTile - 0.5;
     vec2 f = fract(t), at = (floor(t) + 0.5) / kTile * 2.0 - 1.0;
+#ifdef GL_ARB_texture_gather
+    vec2 b = floor(t);
+    vec4 d = textureGather(u_shadow_map, (b + 1.0 + vec2(i % kGrid, i / kGrid) * kTile) / (kTile * float(kGrid))).wzxy;
+    // (past its square: nothing there)
+    if (min(b.x, b.y) < 0.0 || max(b.x, b.y) >= kTile - 1.0) {
+        bvec2 lo = lessThan(b, vec2(0.0)), hi = greaterThanEqual(b, vec2(kTile - 1.0));
+        bvec2 low = greaterThanEqual(b, vec2(kTile)), high = lessThan(b, vec2(-1.0));
+        if (lo.x || low.x) d.xz = vec2(1.0);
+        if (hi.x || high.x) d.yw = vec2(1.0);
+        if (lo.y || low.y) d.xy = vec2(1.0);
+        if (hi.y || high.y) d.zw = vec2(1.0);
+    }
+#else
     float s = 2.0 / kTile;
     vec4 d = vec4(shadow_depth(i, at), shadow_depth(i, at + vec2(s, 0.0)), shadow_depth(i, at + vec2(0.0, s)), shadow_depth(i, at + vec2(s, s)));
+#endif
     vec4 hit = step(d, vec4(z));
     hit *= step(d, vec4(0.9999));
     return mix(mix(hit.x, hit.y, f.x), mix(hit.z, hit.w, f.x), f.y);
@@ -922,6 +972,16 @@ float sun_light(vec3 p, vec3 n, float d) {
         float facing = smoothstep(0.02, 0.2, dot(n, u_shadow_l[i].xyz));
         if (facing <= 0.0) continue;
         float z = along / (2.0 * r) + 0.5 - 4.0 / (2.0 * r);
+#ifdef SHADOW_CELLS
+        // (nothing between it and the sun anywhere near here, or something everywhere: no need to look closer)
+        vec2 cell = clamp(floor((uv * 0.5 + 0.5) * (kTile / 8.0)), vec2(0.0), vec2(kTile / 8.0 - 1.0));
+        vec2 span = texelFetch(u_shadow_cells, ivec2(cell) + ivec2(i % kGrid, i / kGrid) * int(kTile / 8.0), 0).rg;
+        if (span.x >= min(z, 0.9999)) continue;
+        if (span.y < min(z, 0.9999) && max(abs(uv.x), abs(uv.y)) < 1.0) {
+            lit = min(lit, 1.0 - facing * (1.0 - smoothstep(0.75, 1.0, along / u_shadow_x[i].w)) * u_shadow_l[i].w);
+            continue;
+        }
+#endif
         // what is between it and the sun: how far off, so how soft
         float soft = u_shadow_y[i].w;
         float wide = clamp(soft * (along + r) / r, 8.0 / kTile, 40.0 / kTile);  // (twice the widest penumbra)
@@ -1464,6 +1524,28 @@ void main() {
         return;
     }
 
+    if (u_depth_only != 0) {  // (covering the samples that all of what follows would, by its alpha)
+        o_mul = vec4(0.0);
+        if (mode >= 3) {
+            if (mode == 3 && u_lighting > 0.0) discard;
+            o_add = vec4(0.0);
+            return;
+        }
+        o_add = vec4(1.0);
+        bool shows_race = u_screen.z > 0 && group == u_screen.x && layer >= u_screen.y && layer < u_screen.y + u_screen.z;
+        if (mode != 1 || (flags & 4) == 0 || shows_race) return;
+        if ((flags & 1) != 0) uv = u_linear != 0 ? clamp(uv, vec2(0.5), size - vec2(0.5)) : clamp(uv, vec2(0.0), size - vec2(1.0 / 256.0));
+        else uv -= size * floor(uv / size);
+        float a = sample_group(group, vec3(uv / v_layer, float(layer)), gx, gy).a;
+        if (u_a2c != 0) {
+            o_add.a = clamp((a - 0.5) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0);
+            if (o_add.a <= 0.0) discard;
+        } else if (a < 0.5) {
+            discard;
+        }
+        return;
+    }
+
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
 #ifdef SHADOWS
     if (u_shadows > 0) {
@@ -1493,7 +1575,10 @@ void main() {
         // (a car's faces with see-through texels, the wheel arches' and the like, are its body, not cards)
         // (a wall with a few holes, its battlements', is no card: its side away from the sun is in shade)
         bool cards = mode == 1 && ((flags >> 5) & 3) == 0 && (flags & 16384) == 0;
-        float sun = sun_shadow(lp, cards && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0);
+        // (looked up only where it is seen: on what faces the sun and is not in a moving object's shadow
+        // already, or has its highlight)
+        bool shiny = (u_sheen > 0.0 && (flags & 256) != 0) || (u_spec > 0.0 && (flags & (96 | 128)) != 0);
+        float sun = g_lit > 0.0 && (cards || shiny || dot(ln, u_sun) > 0.0) ? sun_shadow(lp, cards && dot(ln, u_sun) < 0.0 ? -ln : ln, ld - 128.0) : 1.0;
         vec3 lit = light_at(lp, ln, sun, g_lit, (flags & 1024) != 0, cards, baked_at(lp, ln), ((flags >> 5) & 3) != 0);
         g_light = mix(g_light, lit, u_lighting);
         g_lit *= mix(1.0, sun, u_lighting);  // (the highlights: none in a shadow)
@@ -1812,7 +1897,7 @@ struct GlScene::Impl {
     const PcxImage* backdrop_of = nullptr;
     // the uniforms both scene programs have (the triangles' and the track mesh's)
     struct SceneLoc {
-        GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1, u_back_off = -1;
+        GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1, u_back_off = -1, u_depth_only = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
@@ -1860,6 +1945,7 @@ struct GlScene::Impl {
             u_true_depth = gl::GetUniformLocation(p, "u_true_depth");
             u_bias_add = gl::GetUniformLocation(p, "u_bias_add");
             u_back_off = gl::GetUniformLocation(p, "u_back_off");
+            u_depth_only = gl::GetUniformLocation(p, "u_depth_only");
             u_grad_scale = gl::GetUniformLocation(p, "u_grad_scale");
             u_linear = gl::GetUniformLocation(p, "u_linear");
             u_fog = gl::GetUniformLocation(p, "u_fog");
@@ -1880,6 +1966,7 @@ struct GlScene::Impl {
             u_shadow_pixel = gl::GetUniformLocation(p, "u_shadow_pixel");
             u_self_shadow = gl::GetUniformLocation(p, "u_self_shadow");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_map"), kShadowUnit);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_shadow_cells"), kShadowCellUnit);
             u_refl_amount = gl::GetUniformLocation(p, "u_refl_amount");
             u_fresnel = gl::GetUniformLocation(p, "u_fresnel");
             u_proj = gl::GetUniformLocation(p, "u_proj");
@@ -2945,6 +3032,40 @@ struct GlScene::Impl {
     }
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
     GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0;
+    GLuint cells_prog = 0, cells_fbo[2]{}, cells_tex[2]{};  // (ours) its cells (kShadowCellsFs)
+    GLint cells_step = -1;
+    bool cells_ok = false;  // (the scene's programs look at them)
+    void draw_shadow_cells() {
+        constexpr int kSize = kShadowGrid * kShadowTile / kShadowCell;
+        if (!cells_tex[0]) {
+            cells_step = gl::GetUniformLocation(cells_prog, "u_step");
+            glGenTextures(2, cells_tex);
+            gl::GenFramebuffers(2, cells_fbo);
+            for (int i = 0; i < 2; ++i) {
+                glBindTexture(GL_TEXTURE_2D, cells_tex[i]);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, kSize, kSize, 0, GL_RG, GL_FLOAT, nullptr);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                gl::BindFramebuffer(GL_FRAMEBUFFER, cells_fbo[i]);
+                gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, cells_tex[i], 0);
+            }
+        }
+        gl::UseProgram(cells_prog);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        // (the rows of squares in use)
+        glViewport(0, 0, kSize, (shadow_count + kShadowGrid - 1) / kShadowGrid * (kShadowTile / kShadowCell));
+        gl::ActiveTexture(GL_TEXTURE0);
+        for (int i = 0; i < 2; ++i) {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, cells_fbo[i]);
+            glBindTexture(GL_TEXTURE_2D, i ? cells_tex[0] : shadow_tex);
+            gl::Uniform1i(cells_step, i);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        gl::ActiveTexture(GLenum(GL_TEXTURE0 + kShadowCellUnit));
+        glBindTexture(GL_TEXTURE_2D, cells_tex[1]);
+        gl::ActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
     GLint sh_first = -1, sh_anim = -1, sh_c = -1, sh_x = -1, sh_y = -1, sh_l = -1;
     int shadow_count = 0;
     float shadow_c[kMaxShadows * 4]{}, shadow_x[kMaxShadows * 4]{}, shadow_y[kMaxShadows * 4]{}, shadow_l[kMaxShadows * 4]{};
@@ -3051,6 +3172,7 @@ struct GlScene::Impl {
         prof::count("shadows", double(shadow_count));
         glDrawArrays(GL_TRIANGLES, 0, list_shadow.count * 3);
         glDisable(GL_DEPTH_TEST);
+        if (cells_ok) draw_shadow_cells();
     }
     void shadow_uniforms(const SceneLoc& l, const SceneFrame& f, bool on) {
         if (l.u_shadows < 0) return;
@@ -5307,9 +5429,11 @@ bool GlScene::init() {
     d.baked_ok = d.lamps_ok && fs_units >= 25 && all_units > kBakeUnit + 1;
     d.floods_ok = d.baked_ok && fs_units >= 32 && all_units > kFloodUnit;
     d.patches_ok = d.baked_ok && fs_units >= 27 && all_units > kPatchUnit + 1;
-    const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
+    if (fs_units >= 32 && all_units > kShadowCellUnit) d.cells_prog = gl::make_program("shadow cells", Impl::vertex_source(kSkyVs, false).c_str(), kShadowCellsFs);
+    d.cells_ok = d.cells_prog != 0;
+    const std::string version = std::string("#version 330 core\n#extension GL_ARB_texture_gather : enable\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
                                 (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "") +
-                                (d.patches_ok ? "#define PATCHES\n" : "") + (d.floods_ok ? "#define FLOODS\n" : "");
+                                (d.patches_ok ? "#define PATCHES\n" : "") + (d.floods_ok ? "#define FLOODS\n" : "") + (d.cells_ok ? "#define SHADOW_CELLS\n" : "");
     d.glass_ok = fs_units >= 19;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     // (the sky's programs draw the moon's picture; the others, whose fog is the sky, its glow only)
@@ -6157,6 +6281,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         const auto depth_only = [&](bool on) {
             const GLboolean c = on ? GL_FALSE : GL_TRUE;
             glColorMask(c, c, c, c);
+            gl::Uniform1i(d.object_loc.u_depth_only, on ? 1 : 0);
             if (!on) glDepthFunc(GL_GEQUAL);
         };
         int id = 1;
@@ -6229,6 +6354,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         };
         const auto depths = [&](float add, GLenum op) {
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            gl::Uniform1i(d.loc.u_depth_only, 1);
             glDepthFunc(GL_ALWAYS);
             glStencilFunc(GL_EQUAL, 1, 0xff);
             glStencilOp(GL_KEEP, op, op);
@@ -6238,6 +6364,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
                 gl::Uniform1f(d.loc.u_bias_add, 0.0f);
             }
             glDepthFunc(GL_GEQUAL);
+            gl::Uniform1i(d.loc.u_depth_only, 0);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         };
         glDepthMask(GL_TRUE);
@@ -6341,7 +6468,9 @@ void GlScene::draw_picture(const SceneFrame& f) {
             glDepthMask(GL_TRUE);
             glDepthFunc(GL_ALWAYS);
             gl::Uniform1i(d.loc.u_true_depth, 1);
+            gl::Uniform1i(d.loc.u_depth_only, 1);
             draw();
+            gl::Uniform1i(d.loc.u_depth_only, 0);
             gl::Uniform1i(d.loc.u_true_depth, 0);
             glDepthFunc(GL_GEQUAL);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

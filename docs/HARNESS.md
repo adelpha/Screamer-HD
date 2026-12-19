@@ -264,3 +264,8 @@ frames as a trace for ui.perfetto.dev). The first 60 frames are left out (`--pro
 
 The hardware renderer keeps the track on the graphics card (`core/track_mesh.h`); `--static-mesh off` gives it triangles
 made on the CPU, as the software renderer, for comparing pictures.
+
+The scene's fragment shader is the cost of a lit track (MAP4 most of all). Draws that only set depths (the cars' wheels and
+bodywork, obstacles) run it with `u_depth_only`, which stops before the lighting; the moving objects' soft shadows look
+closely only where the shadow picture's cells (`kShadowCellsFs`: the nearest and furthest depth round each) say that a
+point may be partly hidden. Tried and not worth it: a depth pass of the track or of each car before the lit one.
