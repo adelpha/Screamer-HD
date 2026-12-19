@@ -682,10 +682,16 @@ void Car::weighty_wall() {
         me.vx -= (least - away) * c.nx;
         me.vz -= (least - away) * c.nz;
     }
+    const float speed0 = speed;
     add_impulse(float(me.vx - vx0), float(me.vz - vz0));
-    // and a nose-on hit turns the car towards the way along the track (the nearer way), as the
-    // driver would; the impulse alone has no turn in it when it goes through the middle
-    const double d = std::remainder(double(track_heading) - double(yaw), double(kPi));  // (-pi/2, pi/2]
+    // a tenth of the speed is kept, as the original keeps it: at 0 the gearbox would drop to
+    // neutral and the start's wheelspin (crash state 5) would hold the car against the wall
+    speed = std::max(speed, speed0 * float(impacts::kWallKeep));
+    // and a nose-on hit turns the car towards the race's way along the track, as the driver
+    // would (the impulse alone has no turn in it when it goes through the middle); a car
+    // already going the wrong way is turned to the nearer way
+    double d = std::remainder(double(track_heading) - double(yaw), double(kTwoPi));  // (-pi, pi]
+    if (std::fabs(d) > 2.0 * kPi / 3.0) d = std::remainder(d, double(kPi));
     me.w += std::clamp(d * impacts::kWallAlign, -2.0, 2.0) * steep * steep;
     yaw_rate = float(me.w);
     if (jn > impacts::kSoundImpulse) wall_sound = crash_state == 0;

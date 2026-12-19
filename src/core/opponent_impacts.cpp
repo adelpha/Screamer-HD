@@ -95,6 +95,7 @@ void Race::weighty_position(Opponent& o) {
         if (o.crash_state == 0) {
             o.crash_state = 3;
             o.speed = o.speed * 0.5f;
+            o.crash_yaw = o.hit_yaw;  // the spin (crash state 3) goes on from where the knock turned it
         }
         o.hit_yaw = o.hit_yaw_rate = 0.0f;
     }
@@ -122,11 +123,18 @@ void Race::weighty_position(Opponent& o) {
         }
         if (o.shove_x == 0.0f && o.shove_z == 0.0f) o.shove_rem_x = o.shove_rem_z = 0.0f;
     }
-    // Back to the racing line a while after the last knock, gently.
+    // Back to the racing line a while after the last knock, gently; at once where the road bends
+    // away under the car (its side towards the offset off the road).
     o.since_contact = float(double(o.since_contact) + dt);
-    if (o.since_contact > impacts::kCpuRecoverDelay && len == 0.0 && (o.lateral_x != 0 || o.lateral_z != 0)) {
+    bool squeezed = false;
+    if (o.lateral_x != 0 || o.lateral_z != 0) {
         const double ox = o.lateral_x, oz = o.lateral_z, off = std::sqrt(ox * ox + oz * oz);
-        const double step = std::min(off * impacts::kCpuRecoverRate, double(impacts::kCpuRecoverSpeed)) * dt;
+        squeezed = !weighty_room(chop(o.line_x + ox + ox / off * o.box_half_w), chop(o.line_z + oz + oz / off * o.box_half_w));
+    }
+    if ((squeezed || (o.since_contact > impacts::kCpuRecoverDelay && len == 0.0)) && (o.lateral_x != 0 || o.lateral_z != 0)) {
+        const double ox = o.lateral_x, oz = o.lateral_z, off = std::sqrt(ox * ox + oz * oz);
+        const double step = (squeezed ? double(impacts::kCpuOffRoadRecover)
+                                      : std::min(off * impacts::kCpuRecoverRate, double(impacts::kCpuRecoverSpeed))) * dt;
         int ix, iz;
         if (off <= 2.0 || step >= off) {
             ix = -o.lateral_x;
