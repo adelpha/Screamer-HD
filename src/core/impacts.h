@@ -29,7 +29,6 @@ constexpr double kWallFriction = 0.3;
 constexpr double kWallMinBounce = 1500.0;   // units/s at least away from a wall after a hit
 constexpr double kWallAlign = 6.0;          // yaw rate a radian off the track's way, on a steep hit (at least)
 constexpr double kWallTurnMax = 5.0;        // and at most that (the original's sharpest is about 4.7)
-constexpr double kWallKeep = 0.1;           // of the speed kept after a wall hit at least (as the original)
 constexpr double kInertiaScale = 1.3;       // times a uniform box's (a car's mass is towards its ends)
 constexpr double kBodyMargin = 40.0;        // the body past the wheel centres, each side
 constexpr double kSlop = 2.0;               // overlap left alone (units)

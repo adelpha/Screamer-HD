@@ -684,16 +684,19 @@ void Car::weighty_wall() {
     }
     const float speed0 = speed;
     add_impulse(float(me.vx - vx0), float(me.vz - vz0));
-    // a tenth of the speed is kept, as the original keeps it: at 0 the gearbox would drop to
-    // neutral and the start's wheelspin (crash state 5) would hold the car against the wall
-    speed = std::max(speed, speed0 * float(impacts::kWallKeep));
+    // as much of the speed is kept as the original keeps (1 - 0.9 steep: a tenth head-on): at 0
+    // the gearbox would drop to neutral and the start's wheelspin (crash state 5) would hold
+    // the car against the wall
+    speed = std::max(speed, float(double(speed0) * (1.0 - 0.9 * steep)));
     // and a nose-on hit turns the car towards the race's way along the track, as the driver
     // would (the impulse alone has no turn in it when it goes through the middle); a car
     // already going the wrong way (past 150 degrees) is turned to the nearer way. At least this
     // fast, whatever the wall's push and the turn the car had did to it.
     double d = std::remainder(double(track_heading) - double(yaw), double(kTwoPi));  // (-pi, pi]
     if (std::fabs(d) > 5.0 * kPi / 6.0) d = std::remainder(d, double(kPi));
-    const double turn = std::clamp(d * impacts::kWallAlign, -impacts::kWallTurnMax, impacts::kWallTurnMax) * steep;
+    // (a crash points the car along the track itself: no turn then)
+    const double turn = crash_state == 2 ? 0.0 : std::clamp(d * impacts::kWallAlign, -impacts::kWallTurnMax, impacts::kWallTurnMax) * steep;
+    if (crash_state == 2) me.w = 0.0;
     if (turn > 0.0) me.w = std::max(me.w, turn);
     else if (turn < 0.0) me.w = std::min(me.w, turn);
     yaw_rate = float(me.w);
