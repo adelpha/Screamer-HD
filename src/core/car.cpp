@@ -689,10 +689,13 @@ void Car::weighty_wall() {
     speed = std::max(speed, speed0 * float(impacts::kWallKeep));
     // and a nose-on hit turns the car towards the race's way along the track, as the driver
     // would (the impulse alone has no turn in it when it goes through the middle); a car
-    // already going the wrong way is turned to the nearer way
+    // already going the wrong way (past 150 degrees) is turned to the nearer way. At least this
+    // fast, whatever the wall's push and the turn the car had did to it.
     double d = std::remainder(double(track_heading) - double(yaw), double(kTwoPi));  // (-pi, pi]
-    if (std::fabs(d) > 2.0 * kPi / 3.0) d = std::remainder(d, double(kPi));
-    me.w += std::clamp(d * impacts::kWallAlign, -2.0, 2.0) * steep * steep;
+    if (std::fabs(d) > 5.0 * kPi / 6.0) d = std::remainder(d, double(kPi));
+    const double turn = std::clamp(d * impacts::kWallAlign, -impacts::kWallTurnMax, impacts::kWallTurnMax) * steep;
+    if (turn > 0.0) me.w = std::max(me.w, turn);
+    else if (turn < 0.0) me.w = std::min(me.w, turn);
     yaw_rate = float(me.w);
     if (jn > impacts::kSoundImpulse) wall_sound = crash_state == 0;
     if (jn > 1500.0) {

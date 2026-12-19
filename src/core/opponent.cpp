@@ -419,8 +419,9 @@ void Race::bumpers(Opponent& o) {
 void Race::check_ground(const Track& track, Opponent& o) {
     const auto g = ground_query(track, o.line_x + o.lateral_x, o.line_z + o.lateral_z);
     if (!g) {
-        if (weighty && (o.lateral_x != 0 || o.lateral_z != 0)) {
-            // (ours, WEIGHTY) knocked off the road's edge: back towards the line, not stopped dead
+        if (weighty) {
+            // (ours, WEIGHTY) off the road's edge (knocked there, or a gap in the ground the
+            // changed race runs over): back towards the line, not stopped dead
             o.lateral_x = o.lateral_x * 4 / 5;
             o.lateral_z = o.lateral_z * 4 / 5;
             o.shove_x = o.shove_z = 0.0f;

@@ -126,11 +126,13 @@ void Race::weighty_position(Opponent& o) {
     // Back to the racing line a while after the last knock, gently; at once where the road bends
     // away under the car (its side towards the offset off the road).
     o.since_contact = float(double(o.since_contact) + dt);
-    bool squeezed = false;
+    o.squeezed = std::max(0.0f, float(double(o.squeezed) - dt));
     if (o.lateral_x != 0 || o.lateral_z != 0) {
         const double ox = o.lateral_x, oz = o.lateral_z, off = std::sqrt(ox * ox + oz * oz);
-        squeezed = !weighty_room(chop(o.line_x + ox + ox / off * o.box_half_w), chop(o.line_z + oz + oz / off * o.box_half_w));
+        if (!weighty_room(chop(o.line_x + ox + ox / off * o.box_half_w), chop(o.line_z + oz + oz / off * o.box_half_w)))
+            o.squeezed = impacts::kCpuOffRoadHold;
     }
+    const bool squeezed = o.squeezed > 0.0f;
     if ((squeezed || (o.since_contact > impacts::kCpuRecoverDelay && len == 0.0)) && (o.lateral_x != 0 || o.lateral_z != 0)) {
         const double ox = o.lateral_x, oz = o.lateral_z, off = std::sqrt(ox * ox + oz * oz);
         const double step = (squeezed ? double(impacts::kCpuOffRoadRecover)
@@ -192,7 +194,7 @@ void Race::weighty_contacts() {
     auto close_to = [](int ax, int az, int bx, int bz) { return std::abs(ax - bx) < 3000 && std::abs(az - bz) < 3000; };
     // the overlap shared out (equal masses), all of it to one car if the other has no room
     auto separate = [&](const impacts::Contact& c, auto&& room_a, auto&& move_a, auto&& room_b, auto&& move_b) {
-        const double d = c.depth - impacts::kSlop;
+        const double d = std::min(c.depth - impacts::kSlop, impacts::kMaxSeparation);
         if (d <= 0.0) return;
         const bool ra = room_a(-c.nx * d * 0.5, -c.nz * d * 0.5), rb = room_b(c.nx * d * 0.5, c.nz * d * 0.5);
         if (ra && rb) {

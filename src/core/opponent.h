@@ -105,6 +105,7 @@ public:
     float shove_x = 0, shove_z = 0, shove_rem_x = 0, shove_rem_z = 0;
     float hit_yaw = 0, hit_yaw_rate = 0, recover_yaw = 0;
     float since_contact = 100.0f;  // s since the last knock or swerve
+    float squeezed = 0;            // s left of steering back from the road's edge
 };
 
 // The race: the player car plus the CPU cars on one track.
