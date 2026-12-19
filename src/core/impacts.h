@@ -31,6 +31,12 @@ constexpr double kWallAlign = 6.0;          // yaw rate a radian off the track's
 constexpr double kWallTurnMax = 5.0;        // and at most that (the original's sharpest is about 4.7)
 constexpr double kInertiaScale = 1.3;       // times a uniform box's (a car's mass is towards its ends)
 constexpr double kBodyMargin = 40.0;        // the body past the wheel centres, each side
+// Car against car the tyres hold the yaw far more than a free box would: a touch on a rear
+// quarter nudges the car instead of swinging it across the road.
+constexpr double kCarYawPlayer = 0.25;      // times the box's 1 / inertia for the player
+constexpr double kCarYawCpu = 0.5;          // and for a CPU car (its driver catches the rest)
+constexpr double kMaxYawKick = 0.6;         // rad/s a car contact adds to the player's yaw rate at most, a frame
+constexpr double kMaxContactYaw = 1.0;      // and contacts take it no further than this (rad/s)
 constexpr double kSlop = 2.0;               // overlap left alone (units)
 constexpr double kMaxSeparation = 120.0;    // overlap taken out at most per frame (a car left inside a spinning one eases out)
 constexpr float kShoveGrip = 0.6f;          // shove worn off at this times the car's grip limit (units/s^2)

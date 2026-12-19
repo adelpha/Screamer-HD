@@ -26,7 +26,7 @@ impacts::Body body_of(const Opponent& o) {
     b.vx = double(o.speed) * o.dir_x + o.shove_x;
     b.vz = double(o.speed) * o.dir_z + o.shove_z;
     b.w = o.hit_yaw_rate;
-    b.inv_i = impacts::inverse_inertia(b.front, b.rear, b.half_w);
+    b.inv_i = impacts::inverse_inertia(b.front, b.rear, b.half_w) * impacts::kCarYawCpu;
     return b;
 }
 
@@ -41,7 +41,7 @@ impacts::Body body_of(const Car& p) {
     b.vx = double(p.speed) * std::sin(double(p.yaw)) + p.shove_x;
     b.vz = -double(p.speed) * std::cos(double(p.yaw)) + p.shove_z;
     b.w = p.yaw_rate;
-    b.inv_i = impacts::inverse_inertia(b.front, b.rear, b.half_w);
+    b.inv_i = impacts::inverse_inertia(b.front, b.rear, b.half_w) * impacts::kCarYawPlayer;
     return b;
 }
 
@@ -68,7 +68,11 @@ void take_velocity(Car& p, const impacts::Body& b) {
     const double vx0 = double(p.speed) * std::sin(double(p.yaw)) + p.shove_x;
     const double vz0 = -double(p.speed) * std::cos(double(p.yaw)) + p.shove_z;
     p.add_impulse(float(b.vx - vx0), float(b.vz - vz0));
-    p.yaw_rate = float(b.w);
+    // the turn a contact gives, limited (a frame, and in all)
+    const double w0 = p.yaw_rate;
+    double w = w0 + std::clamp(b.w - w0, -impacts::kMaxYawKick, impacts::kMaxYawKick);
+    const double cap = std::max(std::fabs(w0), impacts::kMaxContactYaw);
+    p.yaw_rate = float(std::clamp(w, -cap, cap));
 }
 
 void move(Opponent& o, double dx, double dz) {
