@@ -7,6 +7,7 @@
 #include "core/pcx.h"
 #include "core/profiler.h"
 #include "core/texture_pack.h"
+#include "core/ui_art.h"
 #include "core/track.h"
 #include "core/flood_lights.h"
 #include "core/track_mesh.h"
@@ -1985,6 +1986,8 @@ struct GlScene::Impl {
     GLuint backdrop_prog = 0, backdrop_tex = 0;
     GLint u_backdrop_size = -1;
     const PcxImage* backdrop_of = nullptr;
+    std::shared_ptr<const TexturePack> backdrop_pack;  // (its replacement's, made at the picture's size)
+    int backdrop_w = 0, backdrop_h = 0;
     // the uniforms both scene programs have (the triangles' and the track mesh's)
     struct SceneLoc {
         GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1, u_back_off = -1, u_depth_only = -1;
@@ -5491,11 +5494,22 @@ struct GlScene::Impl {
     void draw_sky(const SceneFrame& f) {
         if (f.backdrop && backdrop_prog) {
             // a menu's backdrop instead of the sky
-            if (f.backdrop != backdrop_of) {
+            const bool sized = backdrop_pack && (backdrop_w != f.width || backdrop_h != f.height);
+            if (f.backdrop != backdrop_of || backdrop_pack != pack || sized) {
                 if (backdrop_tex) glDeleteTextures(1, &backdrop_tex);
+                backdrop_tex = 0;
                 backdrop_of = f.backdrop;
-                const RgbaImage img = panorama_rgba(*f.backdrop, f.backdrop->palette());
-                backdrop_tex = make_texture_2d(GL_RGBA8, img.width, img.height, GL_RGBA, GL_UNSIGNED_BYTE, img.pixels.data());
+                backdrop_pack = pack;
+                backdrop_w = f.width;
+                backdrop_h = f.height;
+                if (pack && f.backdrop->ui_key && pack->has(f.backdrop->ui_key)) {
+                    if (const auto own = pack->load(f.backdrop->ui_key); own && own->width > 0 && own->height > 0)
+                        backdrop_tex = make_texture_2d(GL_RGBA8, f.width, f.height, GL_RGBA, GL_UNSIGNED_BYTE, ui_backdrop(*own, *f.backdrop, f.width, f.height).data());
+                }
+                if (!backdrop_tex) {
+                    const RgbaImage img = panorama_rgba(*f.backdrop, f.backdrop->palette());
+                    backdrop_tex = make_texture_2d(GL_RGBA8, img.width, img.height, GL_RGBA, GL_UNSIGNED_BYTE, img.pixels.data());
+                }
             }
             gl::UseProgram(backdrop_prog);
             gl::Uniform2f(u_backdrop_size, float(f.width), float(f.height));

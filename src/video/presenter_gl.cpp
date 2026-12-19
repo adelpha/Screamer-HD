@@ -43,6 +43,9 @@ uniform ivec2 u_flip;
 uniform int u_hud;                             // Framebuffer::hud: its three pictures...
 uniform sampler2D u_hud_index[3], u_hud_cover[3];
 uniform usampler2D u_hud_map;                  // ... and where they go (columns left, middle, right; rows)
+uniform int u_plane_on;                        // Framebuffer::plane: replacement 2D graphics over it all
+uniform sampler2D u_plane;
+uniform float u_plane_bright;
 out vec4 o_color;
 // one of them over c
 vec3 hud_over(vec3 c, sampler2D index, sampler2D cover, int k, ivec2 p, uint row) {
@@ -75,6 +78,10 @@ void main() {
             }
             c *= pow(0.75, float(cover));
         }
+    }
+    if (u_plane_on != 0) {
+        vec4 q = texelFetch(u_plane, p, 0);
+        if (q.a > 0.0) c = q.rgb * u_plane_bright + c * (1.0 - q.a);
     }
     o_color = vec4(c, 1.0);
 }
@@ -196,6 +203,9 @@ public:
             gl::Uniform1i(gl::GetUniformLocation(compose_prog_, ("u_hud_cover[" + std::to_string(k) + "]").c_str()), 7 + k);
         }
         gl::Uniform1i(gl::GetUniformLocation(compose_prog_, "u_hud_map"), 10);
+        gl::Uniform1i(gl::GetUniformLocation(compose_prog_, "u_plane"), 11);
+        cmp_plane_ = gl::GetUniformLocation(compose_prog_, "u_plane_on");
+        cmp_plane_bright_ = gl::GetUniformLocation(compose_prog_, "u_plane_bright");
         cmp_hud_ = gl::GetUniformLocation(compose_prog_, "u_hud");
         cmp_dst_ = gl::GetUniformLocation(compose_prog_, "u_dst");
         cmp_src_ = gl::GetUniformLocation(compose_prog_, "u_src");
@@ -259,7 +269,7 @@ public:
         const bool layered = fb.layered() && scene;
         const HudPictures* const hud = layered && fb.hud && fb.hud->used ? fb.hud.get() : nullptr;
         if (layered) {
-            if (!fb.layer_same || !layer_.known) {
+            if (!fb.layer_same || !layer_.known || (fb.plane() != nullptr) != layer_.plane_known) {
                 pieces_.clear();
                 layer_bytes_ = 0;
                 find_changes(layer_, fb);
@@ -276,6 +286,12 @@ public:
             glBindTexture(GL_TEXTURE_2D, layer_.index);
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_w_, tex_h_, GL_RED, GL_UNSIGNED_BYTE, fb.pixels());
             layer_.known = false;
+            layer_.plane_known = false;
+            if (fb.plane()) {
+                layer_.ensure_plane();
+                glBindTexture(GL_TEXTURE_2D, layer_.plane);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_w_, tex_h_, GL_RGBA, GL_UNSIGNED_BYTE, fb.plane());
+            }
         }
         std::array<uint8_t, 256 * 4> colors;
         for (size_t i = 0; i < 256; ++i) {
@@ -303,6 +319,12 @@ public:
         glBindTexture(GL_TEXTURE_2D, layered ? scene : 0);
         gl::ActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, layer_.cover);
+        gl::Uniform1i(cmp_plane_, fb.plane() ? 1 : 0);
+        if (fb.plane()) {
+            gl::Uniform1f(cmp_plane_bright_, fb.plane_brightness);
+            gl::ActiveTexture(GL_TEXTURE11);
+            glBindTexture(GL_TEXTURE_2D, layer_.plane);
+        }
         gl::Uniform1i(cmp_hud_, hud ? 1 : 0);
         if (hud) {
             for (int k = 0; k < 3; ++k) {
@@ -399,17 +421,26 @@ private:
         return t;
     }
 
-    // What a layer's textures hold: palette indices and cover bytes.
+    // What a layer's textures hold: palette indices and cover bytes, and the full-colour plane over them.
     struct Layer {
-        GLuint index = 0, cover = 0;
+        GLuint index = 0, cover = 0, plane = 0;
         int w = 0, h = 0;
         bool known = false;                         // what follows is what the textures hold
         std::vector<uint32_t> shown;                // Framebuffer::touched
         std::vector<uint8_t> pixels, covers;        // (a copy of them)
+        bool plane_known = false;                   // and the plane's
+        std::vector<uint8_t> planes;
         void destroy() {
             if (index) glDeleteTextures(1, &index);
             if (cover) glDeleteTextures(1, &cover);
-            index = cover = 0;
+            if (plane) glDeleteTextures(1, &plane);
+            index = cover = plane = 0;
+            plane_known = false;
+        }
+        void ensure_plane() {
+            if (plane) return;
+            plane = make_r8(w, h);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         }
         void ensure(int nw, int nh) {
             if (index && w == nw && h == nh) return;
@@ -425,6 +456,7 @@ private:
         GLuint tex;
         const uint8_t* from;
         int stride, x, y, w, h;
+        int bytes = 1;  // a pixel: 1 (red) or 4 (RGBA)
     };
 
     // Where the layer's picture is not what its textures hold: looked for only where this picture or
@@ -443,6 +475,16 @@ private:
         constexpr size_t kRows = 8;
         const uint8_t* const px = fb.pixels();
         const uint8_t* const cv = fb.cover();
+        // (the plane: all of it the first time)
+        const uint8_t* const pl = fb.plane();
+        const bool all_plane = pl && !l.plane_known;
+        if (all_plane) {
+            l.ensure_plane();
+            l.planes.assign(pl, pl + w * h * 4);
+            pieces_.push_back({l.plane, pl, int(w), 0, 0, int(w), int(h), 4});
+            layer_bytes_ += w * h * 4;
+        }
+        l.plane_known = pl != nullptr;
         for (size_t y = 0; y < touched.size(); y += kRows) {
             const size_t y1 = std::min(touched.size(), y + kRows);
             uint32_t m = 0;
@@ -458,7 +500,8 @@ private:
                 const size_t x0 = z * zone, n = std::min(zone, w - x0);
                 bool same = !all;
                 for (size_t k = y; k < y1 && same; ++k)
-                    same = !std::memcmp(px + k * w + x0, l.pixels.data() + k * w + x0, n) && !std::memcmp(cv + k * w + x0, l.covers.data() + k * w + x0, n);
+                    same = !std::memcmp(px + k * w + x0, l.pixels.data() + k * w + x0, n) && !std::memcmp(cv + k * w + x0, l.covers.data() + k * w + x0, n) &&
+                           (!pl || !std::memcmp(pl + (k * w + x0) * 4, l.planes.data() + (k * w + x0) * 4, n * 4));
                 if (same) continue;
                 from = std::min(from, x0);
                 to = std::max(to, x0 + n);
@@ -467,11 +510,16 @@ private:
             for (size_t k = y; k < y1; ++k) {
                 std::memcpy(l.pixels.data() + k * w + from, px + k * w + from, to - from);
                 std::memcpy(l.covers.data() + k * w + from, cv + k * w + from, to - from);
+                if (pl) std::memcpy(l.planes.data() + (k * w + from) * 4, pl + (k * w + from) * 4, (to - from) * 4);
             }
             // (both textures)
             for (const auto& [tex, at] : {std::pair<GLuint, const uint8_t*>{l.index, px}, std::pair<GLuint, const uint8_t*>{l.cover, cv}}) {
                 pieces_.push_back({tex, at + y * w + from, int(w), int(from), int(y), int(to - from), int(y1 - y)});
                 layer_bytes_ += (to - from) * (y1 - y);
+            }
+            if (pl && !all_plane) {
+                pieces_.push_back({l.plane, pl + (y * w + from) * 4, int(w), int(from), int(y), int(to - from), int(y1 - y), 4});
+                layer_bytes_ += (to - from) * (y1 - y) * 4;
             }
         }
     }
@@ -483,15 +531,16 @@ private:
         layer_copy_.resize(layer_bytes_);
         uint8_t* out = layer_copy_.data();
         for (const Piece& p : pieces_)
-            for (int y = 0; y < p.h; ++y, out += p.w) std::memcpy(out, p.from + size_t(y) * size_t(p.stride), size_t(p.w));
+            for (int y = 0; y < p.h; ++y, out += p.w * p.bytes)
+                std::memcpy(out, p.from + size_t(y) * size_t(p.stride) * size_t(p.bytes), size_t(p.w) * size_t(p.bytes));
         if (!layer_pbo_) gl::GenBuffers(1, &layer_pbo_);
         gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, layer_pbo_);
         gl::BufferData(GL_PIXEL_UNPACK_BUFFER, GLsizeiptr(layer_copy_.size()), layer_copy_.data(), GL_STREAM_DRAW);
         size_t at = 0;
         for (const Piece& p : pieces_) {
             glBindTexture(GL_TEXTURE_2D, p.tex);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, p.x, p.y, p.w, p.h, GL_RED, GL_UNSIGNED_BYTE, reinterpret_cast<const void*>(at));
-            at += size_t(p.w) * size_t(p.h);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, p.x, p.y, p.w, p.h, p.bytes == 4 ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, reinterpret_cast<const void*>(at));
+            at += size_t(p.w) * size_t(p.h) * size_t(p.bytes);
         }
         gl::BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     }
@@ -621,7 +670,7 @@ private:
     std::array<Layer, 3> hud_;    // HudPictures
     GLuint hud_map_ = 0;
     uint64_t hud_serial_ = 0;
-    GLint cmp_hud_ = -1;
+    GLint cmp_hud_ = -1, cmp_plane_ = -1, cmp_plane_bright_ = -1;
     GLuint layer_pbo_ = 0;
     std::vector<uint8_t> layer_copy_;
     std::vector<Piece> pieces_;

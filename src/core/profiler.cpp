@@ -483,6 +483,7 @@ void draw_overlay(Framebuffer& fb) {
         if (x < 0 || y < 0 || x >= w || y >= h) return;
         fb.at(x, y) = c;
         fb.touch(x, y, x + 1, y + 1);
+        fb.erase_plane(x, y, x + 1, y + 1);
         if (uint8_t* cover = fb.cover()) cover[size_t(y) * size_t(w) + size_t(x)] = Framebuffer::kCovered;
     };
     // the graph: the last frames, 1 ms = 4 units high, lines at 60 and 144 frames a second

@@ -180,6 +180,7 @@ void HudSurface::pixel(int x, int y, uint8_t c) {
     const int y0 = ys_[size_t(y)], y1 = std::min(fb.height(), std::max(y0 + 1, ys_[size_t(y) + 1]));
     if (x0 >= x1) return;
     fb.touch(x0, y0, x1, y1);
+    if (fb.plane()) fb.erase_plane(x0, y0, x1, y1);
     // (a few bytes a row, most often: written one by one, which is quicker than memset)
     const size_t stride = size_t(fb.width()), n = size_t(x1 - x0);
     const auto put = [&](uint8_t* p, uint8_t v) {
@@ -223,6 +224,7 @@ void HudSurface::run(int x, int y, const uint8_t* c, int n) {
         for (a = std::max(a, 0); a < b; ++a) row[a] = c[i];
     }
     fb.touch(x0, y0, x1, y1);
+    if (fb.plane()) fb.erase_plane(x0, y0, x1, y1);
     const size_t stride = size_t(fb.width()), at = size_t(y0) * stride + size_t(x0);
     uint8_t* const cover = fb.cover();
     for (int py = y0; py < y1; ++py) {
@@ -245,7 +247,76 @@ void HudSurface::line(int x0, int y0, int x1, int y1, uint8_t c) {
     }
 }
 
-void HudSurface::rle(const std::vector<uint8_t>& p) {
+bool HudSurface::replacement(uint64_t key, int x, int y, int w, int h, bool flip) {
+    if (!key || !fb_.art || pictures_ || w <= 0 || h <= 0) return false;
+    key = fb_.art->picture(key);
+    if (!key) return false;
+    // (xs_ and ys_, also past their ends: a logo sliding in)
+    const auto px = [&](int i) { return int(std::floor(float(i) * sx_)); };
+    const auto py = [&](int i) { return int(std::floor(float(i) * sy_)); };
+    const int left = px(x), top = py(y), pw = px(x + w) - left, ph = py(y + h) - top;
+    if (pw <= 0 || ph <= 0) return true;
+    const UiPicture* const pic = fb_.art->scaled(key, pw, ph, w, h, w_ / 320, flip);
+    if (!pic) return false;
+    uint8_t* const plane = fb_.open_plane();
+    const int y0 = std::max({0, top, py(clip_[1])}), y1 = std::min({fb_.height(), top + ph, py(clip_[3])});
+    // the columns [a, b) of it, shown off to the right of where they are
+    const auto columns = [&](int a, int b, int off) {
+        a = std::max({a, left, px(clip_[0]), -off});
+        b = std::min({b, left + pw, px(clip_[2]), fb_.width() - off});
+        if (a >= b) return;
+        for (int r = y0; r < y1; ++r) {
+            const uint8_t* const src = pic->px.data() + size_t(r - top) * size_t(pw) * 4;
+            const uint8_t* const kind = pic->kind.data() + size_t(r - top) * size_t(pic->cells);
+            uint8_t* const dst = plane + (size_t(r) * size_t(fb_.width())) * 4;
+            for (int c = (a - left) / pic->cell; c < pic->cells; ++c) {
+                const int ca = std::max(a, left + c * pic->cell), cb = std::min(b, left + (c + 1) * pic->cell);
+                if (ca >= b) break;
+                if (kind[c] == UiPicture::kEmpty) continue;
+                fb_.touch(ca + off, r, cb + off, r + 1);
+                const uint8_t* s = src + size_t(ca - left) * 4;
+                uint8_t* d = dst + size_t(ca + off) * 4;
+                if (kind[c] == UiPicture::kSolid) {
+                    std::memcpy(d, s, size_t(cb - ca) * 4);
+                    continue;
+                }
+                for (int i = ca; i < cb; ++i, s += 4, d += 4) {
+                    const int under = 255 - s[3];
+                    for (int ch = 0; ch < 4; ++ch) d[ch] = uint8_t(std::min(255, s[ch] + (d[ch] * under + 127) / 255));
+                }
+            }
+        }
+    };
+    if (spare_ && anchor_ == HudAnchor::Sides) {
+        // (offset(): its thirds to the left, in the middle, to the right)
+        columns(left, px(w_ / 3), 0);
+        columns(px(w_ / 3), px(w_ - w_ / 3), spare_ / 2);
+        columns(px(w_ - w_ / 3), left + pw, spare_);
+        return true;
+    }
+    const int off = spare_ ? offset(x) : 0;
+    columns(left, left + pw, off);
+    if (extend_) {
+        // its first and last columns on to the picture's edges
+        for (int r = y0; r < y1; ++r) {
+            const uint8_t* const src = pic->px.data() + size_t(r - top) * size_t(pw) * 4;
+            const auto carry = [&](int a, int b, const uint8_t* s) {
+                a = std::max(a, 0);
+                b = std::min(b, fb_.width());
+                if (a >= b || !s[3]) return;
+                fb_.touch(a, r, b, r + 1);
+                uint8_t* d = plane + (size_t(r) * size_t(fb_.width()) + size_t(a)) * 4;
+                for (int i = a; i < b; ++i, d += 4) std::memcpy(d, s, 4);
+            };
+            if (x == 0) carry(0, left + off, src);
+            if (x + w == w_) carry(left + pw + off, fb_.width(), src + size_t(pw - 1) * 4);
+        }
+    }
+    return true;
+}
+
+void HudSurface::rle(const std::vector<uint8_t>& p, uint64_t key) {
+    if (key && replacement(key, 0, 0, w_, h_)) return;
     size_t i = 0;
     int pos = 0;
     while (i + 4 <= p.size()) {
@@ -270,6 +341,7 @@ void HudSurface::rle(const std::vector<uint8_t>& p) {
 void HudSurface::sprite(const HudSprites& s, int index, int x, int y) {
     if (index < 0 || size_t(index) >= s.sprites.size()) return;
     const HudSprite& sp = s.sprites[size_t(index)];
+    if (fb_.art && replacement(fb_.art->sprite(s.sheet, index), x + sp.x, y + sp.y, sp.w, sp.h)) return;
     for (int r = 0; r < sp.h; ++r)
     {
         const size_t o = size_t(sp.offset) + size_t(r) * size_t(sp.w);
@@ -313,7 +385,17 @@ int HudSurface::text(const HudFonts& f, int x, int y, const std::string& str, in
         int gx = x + (pad ? 1 : 0);
         if (mono) gx = x + (cell - (w + 1)) / 2;
         const int row_bytes = (w + 1) / 2;
-        for (int r = 0; r < fn.height; ++r)
+        bool replaced = false;
+        if (const uint64_t key = fb_.art ? fb_.art->glyph(f.sheet, font, c, mode) : 0) {
+            // (a few letters of the 320x200 set are wide cells with a narrow letter at their left, as the
+            // lap times' colon, where the 640x400 set's, which the files are made from, are the letter only)
+            int rw = w;
+            if (w_ == 320)
+                if (const RgbaImage* const img = fb_.art->image(key); img && img->height > 0 && img->width * fn.height * 3 < w * img->height * 2)
+                    rw = std::max(1, (img->width * fn.height + img->height / 2) / img->height);
+            replaced = replacement(key, mirror_text_ ? 2 * x0 + total - gx - rw : gx, y, rw, fn.height, mirror_text_);
+        }
+        for (int r = 0; r < fn.height && !replaced; ++r)
         {
             uint8_t colors[256];
             int from = 0, len = 0;
@@ -365,6 +447,7 @@ void HudSurface::darken(int x, int y, int w, int h, const std::array<uint8_t, 25
     const int ya = std::max(0, y0), yb = std::min(y1, fb.height());
     if (xa >= xb) return;
     fb.touch(xa, ya, xb, yb);
+    fb.darken_plane(xa, ya, xb, yb);
     // (the table in a local: the bytes written could be anything as far as the compiler knows)
     const std::array<uint8_t, 256> t = table;
     for (int py = ya; py < yb; ++py) {
@@ -389,6 +472,7 @@ void HudSurface::darken_layer(uint8_t* row, uint8_t* cover, int n, const std::ar
 void HudSurface::darken_all(const std::array<uint8_t, 256>& table) {
     const std::array<uint8_t, 256> t = table;
     fb_.touch(0, 0, fb_.width(), fb_.height());
+    fb_.darken_plane(0, 0, fb_.width(), fb_.height());
     for (int y = 0; y < fb_.height(); ++y) {
         uint8_t* const row = &fb_.at(0, y);
         if (uint8_t* const cover = fb_.cover()) {
@@ -414,6 +498,8 @@ bool Hud::load(const std::string& game_dat, bool hires) {
     if (!f || !s) return false;
     fonts = std::move(*f);
     sprites = std::move(*s);
+    fonts.sheet = UiSheet::GameFont;
+    sprites.sheet = UiSheet::GameSprites;
     labels = std::move(*let);
     gauges = std::move(*res);
     if (auto cd = a->read(std::string("CDFRONT") + r + ".PKC")) cdfront = std::move(*cd);
@@ -424,7 +510,8 @@ void Hud::draw_cd_panel(Framebuffer& fb, const CdPanel& p) {
     // pause_menu (STARTH.EXE: every position doubled)
     const int k = scale;
     HudSurface s(fb, k);
-    s.rle(cdfront);
+    static const uint64_t cdfront_key = ui_picture_key("CDFRONT");
+    s.rle(cdfront, cdfront_key);
     // the CD's tracks (font 5, mode 9); the playing one flashes; a second row after ten
     int x = 0, y = 0;
     for (int i = 0; i <= p.last_track - p.first_track; ++i) {
@@ -490,6 +577,7 @@ bool Hud::load_cockpit(const std::string& game_dat, const std::string& id, const
     layout.rpm_x = v(5); layout.rpm_y = v(6);
     for (size_t g = 0; g < 7; ++g) layout.gear[g] = {v(8 + 3 * g), v(9 + 3 * g)};
     cockpit = std::move(*pkc);
+    cockpit_key = ui_picture_key("COCK" + id);
     return true;
 }
 
@@ -517,21 +605,23 @@ void Hud::draw(Framebuffer& fb, const HudState& st, const std::array<uint8_t, 25
     // STARTH.EXE: the same, every position doubled for its 640x400 graphics
     const int k = scale;
     // (the hardware renderer: at its own size, for the graphics card to put on the picture; not with
-    // the dashboard, which reaches from edge to edge under the rest)
-    HudPictures* const pictures = fb.layered() && !(view == 1 && !cockpit.empty()) ? HudSurface::prepare_pictures(fb, k) : nullptr;
+    // the dashboard, which reaches from edge to edge under the rest, nor with replacements of any of
+    // it, which are drawn at the picture's resolution)
+    HudPictures* const pictures = fb.layered() && !(fb.art && fb.art->in_race()) && !(view == 1 && !cockpit.empty()) ? HudSurface::prepare_pictures(fb, k) : nullptr;
     if (pictures) pictures->used = true;
     HudSurface s(fb, k, pictures);
     // On a wide picture (ours) everything stays by its own edge of the screen: lap and times
     // on the left, position and gauges on the right, the time left and messages in the middle.
     // hud_draw_cockpit: the labels, then the gauges of the chosen view.
     s.set_anchor(HudAnchor::Sides);
-    s.rle(labels);
+    static const uint64_t labels_key = ui_picture_key("IMPLET"), gauges_key = ui_picture_key("IMPRES");
+    s.rle(labels, labels_key);
     s.set_anchor(HudAnchor::Centre);
     if (view == 1 && !cockpit.empty()) {
         // The dashboard: speed and rev needles (lerp k 0x5a), the gear as a sprite.
         // (wide: the dashboard in the middle, its outermost columns carried on to the edges)
         s.set_extend(true);
-        s.rle(cockpit);
+        s.rle(cockpit, cockpit_key);
         s.set_extend(false);
         const float speed_target = st.speed / st.maxspd * 4.084070563316345f;
         if (advance) speed_needle_ = (speed_needle_ - speed_target) * pow_table(pow_row, 0x5a) + speed_target;
@@ -544,7 +634,7 @@ void Hud::draw(Framebuffer& fb, const HudState& st, const std::array<uint8_t, 25
         s.sprite(sprites, st.gear + layout.gear_sprite, layout.gear[g][0], layout.gear[g][1]);
     } else if (view == 2) {
         s.set_anchor(HudAnchor::Right);
-        s.rle(gauges);
+        s.rle(gauges, gauges_key);
         char buf[16];
         std::snprintf(buf, sizeof buf, "\x01%03d", int(st.speed * 0.017f));  // km/h
         s.text(fonts, 0x10f * k, 0xbb * k, buf, 2, 7);

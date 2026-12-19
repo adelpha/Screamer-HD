@@ -18,6 +18,7 @@
 // same drawn for 640x400; it is used when the framebuffer has 400 lines or more.
 
 #include "core/framebuffer.h"
+#include "core/ui_art.h"
 
 #include <array>
 #include <cstdint>
@@ -37,6 +38,7 @@ public:
     static std::optional<HudFonts> parse(const std::vector<uint8_t>& fnt);
     std::vector<HudFont> fonts;
     std::vector<uint8_t> data;
+    UiSheet sheet = UiSheet::None;  // which it is, for its letters' replacements (whoever loads it says)
 };
 
 struct HudSprite {
@@ -49,6 +51,7 @@ public:
     static std::optional<HudSprites> parse(const std::vector<uint8_t>& spr);
     std::vector<HudSprite> sprites;
     std::vector<uint8_t> data;
+    UiSheet sheet = UiSheet::None;
 };
 
 // Where the 320 columns sit on a wide picture (Framebuffer::wide; they are then narrower
@@ -79,7 +82,11 @@ public:
     void pixel(int x, int y, uint8_t c);
     void run(int x, int y, const uint8_t* c, int n);       // pixel(x + i, y, c[i]), a whole run at once
     void line(int x0, int y0, int x1, int y1, uint8_t c);  // draw_clipped_line
-    void rle(const std::vector<uint8_t>& pkc);               // rle_copy
+    // rle_copy; key: its ui_picture_key, for its replacement
+    void rle(const std::vector<uint8_t>& pkc, uint64_t key = 0);
+    // (ours) The replacement (Framebuffer::art) of a graphic of w x h pixels at (x, y), in full colour
+    // over what is there (flip: left and right turned round). false: there is none, nothing is drawn.
+    bool replacement(uint64_t key, int x, int y, int w, int h, bool flip = false);
     void sprite(const HudSprites& s, int index, int x, int y);
     // font_draw_string: returns the x after the text.
     int text(const HudFonts& f, int x, int y, const std::string& s, int font, int mode);
@@ -184,6 +191,7 @@ public:
     HudFonts fonts;
     HudSprites sprites;
     std::vector<uint8_t> labels, gauges;  // IMPLET_L.PKC, IMPRES_L.PKC
+    uint64_t cockpit_key = 0;             // cockpit's ui_picture_key
 
 private:
     void draw_needle(HudSurface& s, int cx, int cy, int len, float angle, uint8_t color);
