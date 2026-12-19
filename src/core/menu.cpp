@@ -183,7 +183,10 @@ bool MenuAssets::load(const std::string& menu_dat, const std::string& graf_dat, 
         }
     }
     for (int i = 1; i <= 6; ++i)
-        if (auto c = model("AMAP" + std::to_string(i) + ".3DX")) maps.push_back(std::move(*c));
+        if (auto c = model("AMAP" + std::to_string(i) + ".3DX")) {
+            maps_mirrored.push_back(mirror_model(*c));
+            maps.push_back(std::move(*c));
+        }
     const std::string r(1, res);
     if (auto f = g->read("MENU" + r + ".FNT")) {
         if (auto p = HudFonts::parse(*f)) fonts = std::move(*p);
@@ -282,10 +285,12 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 6;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, bloom
+constexpr size_t kExtValues = 22 + kPaintValues + 7;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, mirror, bloom
+constexpr size_t kBloomSlot = 22 + kPaintValues + 6;  // (ours) BLOOM: after the mirror
 // (the paint of tint groups 1-3 (kPaintOld) first, after it the five settings that came next, then
 // the wheels' (group 4), so the files from before the wheels still read the same)
 constexpr size_t kPaintOld = size_t(kTintCars * kTintSchemes * 3);
+constexpr size_t kMirrorSlot = 22 + kPaintValues + 5;  // the chosen track mirrored: last, after the wheels' paint
 size_t paint_slot(size_t p) {
     const size_t cs = p / size_t(kTintGroups), g = p % size_t(kTintGroups);
     return g < 3 ? 22 + cs * 3 + g : 22 + kPaintOld + 5 + cs;
@@ -360,6 +365,7 @@ bool ChoiceFile::load(const std::string& path) {
     // our settings after the original's bytes
     volume.fill(kVolumeMax);
     music_midi = 0;
+    mirror = 0;
     video = {};
     char magic[4]{};
     int32_t count = 0;
@@ -396,7 +402,8 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == 24 + kPaintOld) video.pure_depth = v != 0;
                 if (i == 25 + kPaintOld) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
                 if (i == 26 + kPaintOld) video.lighting = std::clamp(v, 0, 2);
-                if (i == 22 + kPaintValues + 5) video.bloom = v != 2;  // (2 off; 0: a file from before it)
+                if (i == kMirrorSlot) mirror = v ? 1 : 0;
+                if (i == kBloomSlot) video.bloom = v != 2;  // (2 off; 0: a file from before it)
                 break;
             }
         }
@@ -436,7 +443,8 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[24 + kPaintOld] = video.pure_depth;
     ext[25 + kPaintOld] = video.shadows ? 1 : 2;
     ext[26 + kPaintOld] = video.lighting;
-    ext[22 + kPaintValues + 5] = video.bloom ? 1 : 2;
+    ext[kMirrorSlot] = mirror;
+    ext[kBloomSlot] = video.bloom ? 1 : 2;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -472,7 +480,8 @@ void ChoiceFile::setstr(size_t o, const std::string& v) {
 void Menu::load_choice(const ChoiceFile& c) {
     choice_ = c;
     car = std::max(0, c.get(0x000));
-    track = std::max(0, c.get(0x004));
+    // (ours) CHOICE.DAT's track stays the original's 0..11; a mirrored one is 12 on in ours
+    track = std::clamp(c.get(0x004), 0, kTracks - 1) + (c.mirror ? kTracks : 0);
     name = c.str(0x008);
     if (name.empty()) name = "AAA";
     option_entry(0).value = std::clamp(c.get(0x00c), 0, 2);
@@ -495,13 +504,13 @@ void Menu::load_choice(const ChoiceFile& c) {
     }
     champ_failed = c.get(0x440);
     car = std::min(car, 0xb + cars_unlocked);
-    track = std::min(track, tracks_unlocked + 2);
+    if (track % kTracks > tracks_unlocked + 2) track = track - track % kTracks + tracks_unlocked + 2;
 }
 
 ChoiceFile Menu::save_choice() const {
     ChoiceFile c = choice_;
     c.set(0x000, car);
-    c.set(0x004, track);
+    c.set(0x004, track % kTracks);
     c.setstr(0x008, name);
     c.set(0x00c, option(0));
     c.set(0x010, option(1));
@@ -511,6 +520,7 @@ ChoiceFile Menu::save_choice() const {
     const auto v = volumes();
     std::copy(v.begin(), v.end(), c.volume.begin());
     c.music_midi = music_midi() ? 1 : 0;
+    c.mirror = track >= kTracks ? 1 : 0;
     c.set(0x45c, pages[1][0].max);  // (the difficulty's)
     c.set(0x42c, cars_unlocked);
     c.set(0x454, tracks_unlocked);
@@ -1447,12 +1457,13 @@ void Menu::start_race() {
     // frontend_load_attack_map / frontend_start_race for a normal game
     MenuRace r;
     r.game_mode = game_mode;
-    r.map = track + 1;
+    r.map = track % kTracks + 1;
     if (6 < r.map) {
         r.map -= 6;
         r.mirrored = true;
     }
-    r.race_options = race_options;
+    // (ours) the mirrored tracks (13..24 on the track page): the MIRRO cheat's mirror world
+    r.race_options = race_options | (track >= kTracks ? 0x10 : 0);
     r.car = car;
     r.laps = kLaps[std::clamp(option(2), 0, 3)];
     r.level = option(1) == 3 ? 4 : option(1);
@@ -1822,14 +1833,19 @@ void Menu::handle_keys(const MenuKeys& k) {
         const bool left = key == 4;
         const int step = mode == 2 ? 4000 : 40000;
         int& sel = mode == 2 ? car : track;
-        const int last = mode == 2 ? 0xb + cars_unlocked : tracks_unlocked + 2;
+        const int last = mode == 2 ? 0xb + cars_unlocked : last_track();
         if (cam_t_ < 0.8f && (left ? sel != 0 : sel < last)) {
             sounds.push_back(6);
             cam_t_ = 1.0f;
             last_key_ = key;
             from_[0] = int(cam_.x);
-            to_[0] += left ? step : -step;
-            sel += left ? -1 : 1;
+            // (ours) the mirrored tracks follow the unlocked ones: past the last of those the
+            // camera goes on to the first mirrored track (over any locked ones), and back
+            int to = sel + (left ? -1 : 1);
+            if (mode == 3 && !left && to < kTracks && to > tracks_unlocked + 2) to = kTracks;
+            if (mode == 3 && left && to == kTracks - 1) to = tracks_unlocked + 2;
+            to_[0] -= (to - sel) * step;
+            sel = to;
         }
     } else if (mode == 4 && cam_t_ < 0.1f) {
         last_key_ = key;
@@ -2017,10 +2033,13 @@ void Menu::draw_track_select(MenuUi& s) {
     };
     const int h2 = a_.fonts.fonts.size() > 2 ? a_.fonts.fonts[2].height / s.scale() : 8;
     centre(text(kTrackSelection), 2, 3, 2);
-    if (size_t(track) < a_.track_names.size()) centre(a_.track_names[size_t(track)], h2 * -2 + 200, 2, 2);
+    // (ours) a mirrored track's name in the mirror too
+    s.set_mirror_text(track >= kTracks);
+    if (size_t(track % kTracks) < a_.track_names.size()) centre(a_.track_names[size_t(track % kTracks)], h2 * -2 + 200, 2, 2);
+    s.set_mirror_text(false);
     if (tracks_seen_ < tracks_unlocked && (frame_ & 0x3f) < 0x20) centre(text(kNewTrack), 0x20, 1, 2);
     if (track != 0) s.sprite(a_.sprites, (to_[0] <= from_[0] || cam_t_ <= 0.5f) ? 0 : 2, 8, 100);
-    if (tracks_unlocked + 2 != track) s.sprite(a_.sprites, (from_[0] <= to_[0] || cam_t_ <= 0.5f) ? 1 : 3, 0xee, 100);
+    if (last_track() != track) s.sprite(a_.sprites, (from_[0] <= to_[0] || cam_t_ <= 0.5f) ? 1 : 3, 0xee, 100);
 }
 
 void Menu::draw_name_entry(MenuUi& s) {
@@ -2124,8 +2143,10 @@ void Menu::draw(Framebuffer& fb, Renderer& renderer, float alpha) {
             shown(car_models[i], prev_.car_models[i], a_.cars[i / 2], (i & 1) ? 0xe000 : 0x6000);
         }
     paint_car_ = false;
-    for (size_t i = 0; i < map_models.size(); ++i)
-        if (i % 6 < a_.maps.size()) shown(map_models[i], prev_.map_models[i], a_.maps[i % 6], 0x6000);
+    for (size_t i = 0; i < map_models.size(); ++i) {
+        const auto& maps = i < size_t(kTracks) ? a_.maps : a_.maps_mirrored;  // (ours: 12 on mirrored)
+        if (i % 6 < maps.size()) shown(map_models[i], prev_.map_models[i], maps[i % 6], 0x6000);
+    }
     renderer.finish();
     HudSurface hs(fb, a_.scale());
     MenuUi s(hs, a_.scale());

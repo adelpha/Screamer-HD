@@ -196,6 +196,12 @@ void fit_car_normals(Model& model);
 void set_car_smoothing(float degrees);
 float car_smoothing();
 
+// (ours) The model's mirror image, left to right (x turned round): the parts' corners, centres,
+// placements and normals, each face's corners in the other order (so it faces the same way) and
+// the draw orders swapped to the mirrored view directions. For the mirrored tracks' models on
+// the track selection page; animated parts keep their frames as they are.
+Model mirror_model(const Model& model);
+
 // Parses one object starting at `data` (size bytes available).
 std::optional<Model> parse_model(const uint8_t* data, size_t size);
 

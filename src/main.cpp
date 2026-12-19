@@ -1448,6 +1448,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         auto sound_dat = scr::resolve_game_file(*game_dir, "DATA/SOUND.DAT");
         if (gen && sound_dat && sound_bank.load(*gen, *sound_dat, data ? *data : std::string(), opt.track, opt.speech)) {
             mixer.set_bank(&sound_bank);
+            race_audio.mirror = (opt.race_options & 0x10) != 0;
             if (!opt.attract) race_audio.start(mixer, sound_bank, player->race, int(idx), 0, opt.speech);
         } else {
             SDL_Log("no sound effects (DATA/SOUND.DAT not found)");
@@ -3569,6 +3570,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hs.player_x = c.pos_x;
                     hs.player_z = c.pos_z;
                     hs.player_yaw = c.yaw;
+                    hs.mirror = (opt.race_options & 0x10) != 0;
                     for (const scr::Opponent& o : r.opponents) hs.cpu_cars.push_back({o.pos_x, o.pos_z});
                     // draw_map_objects: the cross-sections of the 17 x 17 cells around the player.
                     for (const scr::TrackSection& ts : track->sections)
