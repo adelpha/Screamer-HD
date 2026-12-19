@@ -276,5 +276,6 @@ picked per cell of the lamps' grid (`flood_cell`), and their shadows' and the su
 first (all alike: the rest are skipped). Two traps: a `const` array indexed in the fragment shader made the picture 3 times
 slower on an RTX 3070 Ti (a uniform array does not), and the 1 ms the GPU shows in "shadows" is waiting for that picture's
 uploads: a ring of buffers takes it out of the profile, but gave no more frames per second on MAP4 and fewer on MAP1. In
-hidden runs the first draw after `SDL_GL_SwapWindow` waits until the GPU is idle (the trace shows the two taking turns).
-Judge by frames per second, not by the GPU's time alone.
+hidden runs the first draw after `SDL_GL_SwapWindow` waits until the GPU is idle, so the two take turns; in a visible window
+they overlap (the GPU idle 1% of the time) and the upload wait is not there either, so hidden runs show fewer frames per
+second than the game gives. Judge by frames per second, not by the GPU's time alone.
