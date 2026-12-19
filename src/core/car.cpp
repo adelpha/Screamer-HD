@@ -667,14 +667,26 @@ void Car::weighty_wall() {
     me.vx = double(speed) * std::sin(double(yaw)) + shove_x;
     me.vz = -double(speed) * std::cos(double(yaw)) + shove_z;
     me.w = yaw_rate;
-    me.inv_i = impacts::inverse_inertia(probe[0].local_z, probe[1].local_z, track_width * 0.5 + impacts::kBodyMargin);
+    me.inv_i = impacts::inverse_inertia(probe[0].local_z, probe[1].local_z, std::abs(track_width) * 0.5 + impacts::kBodyMargin);
     wall.x = c.cx;
     wall.z = c.cz;
     wall.inv_m = 0.0;
     const double vx0 = me.vx, vz0 = me.vz;
     const double jn = impacts::resolve(me, wall, c, impacts::kWallRestitution, impacts::kWallFriction);
     if (jn <= 0.0) return;
+    // never left pressed into the wall: away from it at kWallMinBounce at least
+    // (scaled by how steep the hit is, so that rubbing along a wall stays a grind)
+    const double steep = std::fabs(std::sin(double(yaw) + double(wall_heading)));
+    const double away = -(me.vx * c.nx + me.vz * c.nz), least = impacts::kWallMinBounce * steep;
+    if (away < least) {
+        me.vx -= (least - away) * c.nx;
+        me.vz -= (least - away) * c.nz;
+    }
     add_impulse(float(me.vx - vx0), float(me.vz - vz0));
+    // and a nose-on hit turns the car towards the way along the track (the nearer way), as the
+    // driver would; the impulse alone has no turn in it when it goes through the middle
+    const double d = std::remainder(double(track_heading) - double(yaw), double(kPi));  // (-pi/2, pi/2]
+    me.w += std::clamp(d * impacts::kWallAlign, -2.0, 2.0) * steep * steep;
     yaw_rate = float(me.w);
     if (jn > impacts::kSoundImpulse) wall_sound = crash_state == 0;
     if (jn > 1500.0) {

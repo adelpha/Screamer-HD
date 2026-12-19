@@ -37,7 +37,7 @@ impacts::Body body_of(const Car& p) {
     b.yaw = p.yaw;
     b.front = p.probe[0].local_z;
     b.rear = p.probe[1].local_z;
-    b.half_w = p.track_width * 0.5 + impacts::kBodyMargin;
+    b.half_w = std::abs(p.track_width) * 0.5 + impacts::kBodyMargin;  // (track_width is negative: right minus left)
     b.vx = double(p.speed) * std::sin(double(p.yaw)) + p.shove_x;
     b.vz = -double(p.speed) * std::cos(double(p.yaw)) + p.shove_z;
     b.w = p.yaw_rate;

@@ -126,7 +126,7 @@ TEST_CASE("race: WEIGHTY collisions on MAP1 stay on the road and repeat exactly"
     auto cars = scr::DtrFile(std::string(text->begin(), text->end())).pack_section("CARS_DATA", 0x40, 0x40);
     REQUIRE(cars.has_value());
     const scr::CarSetup setup = scr::car_setup(cars->data(), *model);
-    // the player starts last on the grid and drives into the pack, steering a little
+    // the player starts last on the grid and drives straight into the pack
     auto race_run = [&](bool weighty, int& hits) {
         scr::Race race;
         race.load(*data, "MAP1");
@@ -137,7 +137,6 @@ TEST_CASE("race: WEIGHTY collisions on MAP1 stay on the road and repeat exactly"
         in.accel = 1023;
         hits = 0;
         for (int i = 0; i < 900; ++i) {
-            in.steer = (i / 60) % 3 == 0 ? 600 : 0;
             clock.add_ticks(2);
             clock.begin_frame();
             race.update(*track, in, clock.frame_time(), clock.pow_table_row());
@@ -148,6 +147,7 @@ TEST_CASE("race: WEIGHTY collisions on MAP1 stay on the road and repeat exactly"
     int hits = 0, hits2 = 0;
     const scr::Race r1 = race_run(true, hits), r2 = race_run(true, hits2);
     CHECK(r1.player.weighty);
+    CHECK(hits > 0);  // (it reaches the CPU cars at about frame 500)
     CHECK(hits == hits2);
     CHECK(r1.player.pos_x == r2.player.pos_x);
     CHECK(r1.player.pos_z == r2.player.pos_z);
