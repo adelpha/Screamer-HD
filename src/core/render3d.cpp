@@ -355,6 +355,7 @@ Pose Renderer::placement_pose(size_t i, const Model*& model) const {
     // drawn before the road and its verges, which cover them where the quad pokes
     // through. (Only ground below the eye: flat ceilings overhead keep their depth.)
     if (!pure_depth_ && p.slot != 0 && m.flat && float(p.y + m.flat_y) < cam_->y) pose.depth_bias = -kFlatGroundBias;
+    if (pure_depth_ && ground_sheet(*track_, p) && float(p.y + track_->objects[size_t(p.object)].flat_y) < cam_->y) pose.depth_bias = -kPureFlatGroundBias;
     // The objects the original itself draws early (vis_sort_cells: as if so much further
     // away), the ground sheets and the cliff faces under a road: what lies up to that far
     // behind them is drawn over them. A cliff's top edge stands above the road it carries

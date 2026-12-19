@@ -139,6 +139,9 @@ struct Pose {
 // so the road and its verges, drawn after them in the original, stay on top where the
 // ground pokes up through them.
 constexpr float kFlatGroundBias = 4096.0f;
+// (ours) By depth alone (Renderer::set_pure_depth) they are only this much further away: many lie
+// at exactly the road's height and reach under its edge, where neither would be in front.
+constexpr float kPureFlatGroundBias = 16.0f;
 // Car wheels (Part::wheel) are tested as if this much nearer.
 constexpr float kWheelBias = 64.0f;
 // (ours) a car's bodywork by depth: each part this much nearer for each other part whose centre is

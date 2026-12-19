@@ -135,6 +135,14 @@ struct Track {
     std::vector<ObjectTexture> object_textures;  // per material (object_textures)
 };
 
+// (ours) A flat piece of the scenery (Model::flat) that is no road, by the file's object: also when
+// the pure edits have moved its corners since.
+inline bool ground_sheet(const Track& t, const Placement& p) {
+    if (p.slot == 0 || p.made >= 0 || p.object < 0 || size_t(p.object) >= t.objects.size()) return false;
+    const Model& m = t.objects[size_t(p.object)];
+    return m.flat && !m.has_strips;
+}
+
 // Palette remap to the nearest colour at `factor` brightness, as build_darken_tables does
 // with the 6-bit VGA palette (first match wins).
 std::array<uint8_t, 256> build_darken_table(const uint8_t* rgb6, float factor);

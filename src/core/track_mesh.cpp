@@ -70,6 +70,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
         mesh.ranges[pl].first = uint32_t(mesh.tri_count());
         const bool seal_edges = p.slot == 0 || (m.has_strips && !o.seal_all);
         const bool road = p.slot == 0 || m.has_strips;  // (as Track's road: wherever it is listed)
+        const bool sheet = o.pure_depth && ground_sheet(t, p);
         float bias = 0, flat_y = 1e30f;
         if (!o.pure_depth) {
             if (m.draw_class >= 1 && m.draw_class <= 4) bias = -kClassBias[m.draw_class];
@@ -148,6 +149,8 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                     if (mat && !(u[i] >= 0 && u[i] <= float(mat->width) && v[i] >= 0 && v[i] <= float(mat->height))) clamp = false;
                 }
                 const auto nw = turn(r, float(f.normal[0]) / 16384.0f, float(f.normal[1]) / 16384.0f, float(f.normal[2]) / 16384.0f);
+                // (ground lying on the road's height: under the road; not flat ceilings)
+                const float face_bias = sheet && nw[1] < -0.7f ? -kPureFlatGroundBias : bias;
                 const uint8_t open = o.seal_all ? 0xff : f.open_edges;
                 const bool strip = f.strip && !o.seal_all;
                 const float flat = float(mode == detail::FillMode::Flat && mat && (mat->type >> 1) == 4 ? f.color : mat ? mat->color : 15);
@@ -171,7 +174,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                     mesh.tris.insert(mesh.tris.end(),
                                      {a[0], a[1], a[2], u[0], b[0], b[1], b[2], v[0], c[0], c[1], c[2], u[k], v[k], u[k + 1], v[k + 1], float(bits), nw[0], nw[1], nw[2],
                                       part_number, mat && lib ? float(mat - lib->materials().data()) : -1.0f, o.face_lists ? float(f.lists) : 65535.0f, float(p.animation),
-                                      float(mat ? mat->frames : 0), bias, flat_y, flat, frame, d[0], d[1], d[2], n == 4 ? (k == 1 ? 1.0f : 2.0f) : 0.0f});
+                                      float(mat ? mat->frames : 0), face_bias, flat_y, flat, frame, d[0], d[1], d[2], n == 4 ? (k == 1 ? 1.0f : 2.0f) : 0.0f});
                 }
             }
         }
