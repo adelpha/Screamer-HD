@@ -48,11 +48,16 @@ bool mesh_face(const Model& m, const Part& part, const Face& f, const Material* 
     return true;
 }
 
+bool light_cone_face(const Model& m, const Part& part, const Face& f, const Material* mat) {
+    return !m.car && part.frames.empty() && f.count >= 3 && mat && mat->type == 14;
+}
+
 void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh) {
     static uint64_t serials = 0;
     mesh.serial = ++serials;
     mesh.tris.clear();
     mesh.parts.clear();
+    mesh.cones.clear();
     mesh.ranges.assign(t.placements.size(), {});
     mesh.left.assign(t.placements.size(), 0);
     static constexpr float kClassBias[5] = {0.0f, 6000.0f, 3200.0f, 24000.0f, 800.0f};  // (Renderer::draw_placement_range)
@@ -80,10 +85,34 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                 if (mesh_face(m, part, f, lib ? lib->find(f.material) : nullptr)) any = true;
                 else mesh.left[pl] = 1;
             }
-            if (!any) continue;
             const bool placed = part.angles != std::array<int32_t, 3>{};
             const Mat3 r = placed ? product(rot, placement_rotation(float(part.angles[0]), float(part.angles[1]), float(part.angles[2]))) : rot;
             const auto off = turn(rot, float(part.offset[0]), float(part.offset[1]), float(part.offset[2]));
+            // (ours) the light cones' lamps: at the middle of a cone's top edge (one for its two sides)
+            for (const Face& f : part.faces) {
+                if (!light_cone_face(m, part, f, lib ? lib->find(f.material) : nullptr)) continue;
+                int top = -1, next = -1;
+                for (size_t i = 0; i < f.count; ++i) {
+                    if (f.vtx[i] >= part.vertices.size()) top = next = -2;
+                    if (top == -2) break;
+                    const int y = part.vertices[f.vtx[i]].y;
+                    if (top < 0 || y > part.vertices[f.vtx[size_t(top)]].y) next = top, top = int(i);
+                    else if (next < 0 || y > part.vertices[f.vtx[size_t(next)]].y) next = int(i);
+                }
+                if (top < 0 || next < 0) continue;
+                const Vec3i16 &a = part.vertices[f.vtx[size_t(top)]], &b = part.vertices[f.vtx[size_t(next)]];
+                auto mid = turn(r, (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f);
+                auto along = turn(r, float(b.x - a.x), float(b.y - a.y), float(b.z - a.z));
+                const auto across = turn(r, float(f.normal[0]) / 16384.0f, float(f.normal[1]) / 16384.0f, float(f.normal[2]) / 16384.0f);
+                const float len = std::sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
+                if (len < 1.0f) continue;
+                const float at[3] = {float(p.x) + mid[0] + off[0], float(p.y) + mid[1] + off[1], float(p.z) + mid[2] + off[2]};
+                bool seen = false;
+                for (size_t k = 0; k < mesh.cones.size() && !seen; k += TrackMesh::kConeFloats)
+                    seen = std::fabs(mesh.cones[k] - at[0]) + std::fabs(mesh.cones[k + 1] - at[1]) + std::fabs(mesh.cones[k + 2] - at[2]) < 50.0f;
+                if (!seen) mesh.cones.insert(mesh.cones.end(), {at[0], at[1], at[2], across[0], across[1], across[2], along[0] / len, along[1] / len, along[2] / len});
+            }
+            if (!any) continue;
             std::vector<std::array<float, 3>> local(part.vertices.size());
             for (size_t i = 0; i < local.size(); ++i) local[i] = {float(part.vertices[i].x), float(part.vertices[i].y), float(part.vertices[i].z)};
             if (welds)

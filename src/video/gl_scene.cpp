@@ -8,6 +8,7 @@
 #include "core/profiler.h"
 #include "core/texture_pack.h"
 #include "core/track.h"
+#include "core/flood_lights.h"
 #include "core/track_mesh.h"
 
 #include <SDL3/SDL.h>
@@ -59,6 +60,9 @@ constexpr int kScreenUnit = 32;  // (ours) the live screen's picture
 constexpr int kMoonUnit = 33;    // (ours) the moon's picture (the sky's programs only)
 constexpr float kMoonRadius = 0.0262f;  // (ours) the moon's size in the sky: tan of half its width (3 degrees across)
 constexpr int kBakeUnit = 30;
+constexpr int kFloodUnit = 36;  // (ours) the floodlights' shadow maps
+constexpr int kMaxFloods = 32;  // (ours) floodlights with a shadow map of their own (as in the shader); more: baked as the other lamps
+constexpr int kPatchUnit = 34;  // (ours) the animated lamps' patches: their atlas, their tables (two)
 // (ours) a texture with holes over less than this share of it is a solid surface (a wall's
 // battlements), lit on its side towards the sun only; more (a tree's, a fence's) a card, lit from either
 constexpr float kSolidHoles = 0.2f;  // (ours) the baked light: the lightmap, the triangles' patches (two)
@@ -111,12 +115,14 @@ flat out int v_plain;
 flat out int v_face;
 flat out int v_tri;
 flat out float v_emit;
+flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
 out vec2 v_uv;
 void main() {
     v_face = 0;
     v_tri = -1;
     v_plain = 0;
     v_emit = -1.0;
+    v_bloom = -1.0;
     v_uv = vec2(0.0);
     gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
     v_iz = a_izuv.x;
@@ -153,6 +159,8 @@ uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera),
 uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows
 uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
 flat out float v_emit;           // its emission map's layer (-1: none)
+flat out float v_bloom;          // (ours) its glow map's layer (-1: none)
+uniform int u_bloom;             // (ours) the bloom's pass: only what has a glow map
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -206,6 +214,7 @@ void main() {
     v_shadow = -1;
     v_plain = 0;
     v_emit = -1.0;
+    v_bloom = -1.0;
     // the face's draw lists, by where the eye is in the part's own space
     int lists = int(t5.y);
     if (lists != 65535) {
@@ -242,6 +251,7 @@ void main() {
         m1 = texelFetch(u_mats, mi * 3 + 1);      // layer size, material size
     }
     int group = int(m0.x), layer = 0;
+    if (u_bloom != 0 && (bits & 131072) == 0 && (group < 0 || m0.w >= 0.0)) { hide(); return; }  // (the bloom's pass: what has a glow map alone, or glows: a floodlight's disc)
     float flat_color = t6.z;
     if (group >= 0) {
         int frames = int(t5.w), anim = int(t5.z), have = int(m0.z);
@@ -249,7 +259,8 @@ void main() {
         if (frame < 0) frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
         layer = int(m0.y) + f;
-        if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
+        if (m0.w != 0.0) v_emit = abs(m0.w) - 1.0 + float(f);
+        if (m0.w < 0.0) v_bloom = v_emit + float(have);  // (the glow maps after the emission maps)
         if ((bits & 32) != 0) flags |= 4;         // texels
         vec4 m2 = texelFetch(u_mats, mi * 3 + 2);  // (its gloss map: glass)
         if (m2.w < 0.0) flags |= 16384;            // (a solid surface with a few holes: not a card)
@@ -339,6 +350,8 @@ void main() {
     if ((bits & 16384) != 0) flags |= 1024;  // sheltered (a tunnel): little light from the sky
     if ((bits & 32768) != 0) flags |= 2048;  // lit as its upper side (a flat of the track editor's)
     flags |= 4096;                           // the side seen: v_nz's
+    if ((bits & 65536) != 0) flags |= 32768;   // (ours) its flat colour as red, green, blue (the floodlights' rig)
+    if ((bits & 131072) != 0) flags |= 65536;  // (ours) glowing, unlit: a floodlight's disc
     v_fill = ivec4(max(group, 0), layer, mode, flags);
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
     // (the way out, for the glass, the road's sheen and the lighting)
@@ -362,8 +375,10 @@ uniform vec4 u_lens;
 uniform int u_anim;
 uniform int u_first;       // the first of the list that is drawn
 uniform int u_ground;      // the bodywork below the ground counts as on it (Fill::ground)
+uniform int u_bloom;       // (ours) the bloom's pass: only what has a glow map
 uniform vec2 u_size;
 flat out float v_emit;
+flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -427,6 +442,7 @@ void main() {
     v_shadow = int(p5.z);
     v_plain = 0;
     v_emit = -1.0;
+    v_bloom = -1.0;
     v_ground = 0.0;
     int lists = int(t5.y);
     if (lists != 65535 && ((lists >> list_of(-(origin * rot))) & 1) == 0) { hide(); return; }
@@ -462,6 +478,7 @@ void main() {
         m2 = texelFetch(u_mats, mi * 3 + 2);
     }
     int group = int(m0.x), layer = 0;
+    if (u_bloom != 0 && (group < 0 || m0.w >= 0.0)) { hide(); return; }  // (the bloom's pass: what has a glow map alone)
     float flat_color = t5.w;
     if (group >= 0) {
         int frames = int(t5.z), anim = int(p3.y), have = int(m0.z);
@@ -471,7 +488,8 @@ void main() {
                                      : (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
         layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
-        if (m0.w > 0.0) v_emit = m0.w - 1.0 + float(f);
+        if (m0.w != 0.0) v_emit = abs(m0.w) - 1.0 + float(f);
+        if (m0.w < 0.0) v_bloom = v_emit + float(have);  // (the glow maps after the emission maps)
         if ((bits & 32) != 0) flags |= 4;
         if (m2.w < 0.0) flags |= 16384;  // (a solid surface with a few holes: not a card)
         bool glossed = m2.y >= 0.0 && f < 24 && ((int(m2.z) >> f) & 1) != 0;
@@ -793,6 +811,8 @@ uniform int u_fog;            // the fade as fog towards the sky (else the dithe
 uniform int u_a2c;            // multisampled: transparent texels by alpha to coverage
 uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
 flat in float v_emit;         // (ours) the emission map's layer (-1: none)
+flat in float v_bloom;        // (ours) the glow map's layer (-1: none)
+uniform int u_bloom;          // (ours) the bloom's pass: each pixel's glow, where what has one shows
 uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
 uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
 uniform float u_lamp_dim;     // (ours) how much the open sky outshines the lamps (0.75 by day, less at night)
@@ -1045,12 +1065,69 @@ vec3 lamps_at(vec3 p, vec3 n, bool cards) {
         }
         // (to nothing at its reach, where it gives next to nothing)
         float x = dd / rr, win = clamp(1.0 - x * x, 0.0, 1.0);
-        sum += lamp_texel(i + 3).rgb * ((direct + fill) * win * win);
+        vec4 rgb = lamp_texel(i + 3);
+        if (rgb.w > 0.0) win *= sqrt(pow(out_of, rgb.w));  // (ours) a beam (Lamp::focus; win is squared)
+        sum += rgb.rgb * ((direct + fill) * win * win);
     }
     return sum;
 }
 #else
 vec3 lamps_at(vec3 p, vec3 n, bool cards) { return vec3(0.0); }
+#endif
+)" R"(
+// (ours) The floodlights (LIGHTS.TXT): spotlights, each with a shadow map of the track of its own,
+// drawn once; on the track and on what moves alike. (Their light off what is round them: in the
+// lightmap; what has none, a car: some of it as from a point.)
+#ifdef FLOODS
+uniform sampler2DArrayShadow u_flood;
+uniform ivec2 u_floods;       // where they start in u_ldata (texels), how many (0: none)
+uniform int u_flood_mask;     // those whose light gets into the picture (a bit each)
+const float kFloodNear = 60.0;  // (as Impl::kFloodNear)
+vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
+    vec3 sum = vec3(0.0);
+    vec3 w = p + u_cam_world;
+    for (int k = 0; k < u_floods.y; ++k) {
+        if ((u_flood_mask & (1 << k)) == 0) continue;
+        int i = u_floods.x + k * 4;
+        vec4 at = lamp_texel(i), way = lamp_texel(i + 1);  // its middle, its reach; the way it shines, its focus
+        vec3 d = at.xyz - w;
+        float dd = dot(d, d), rr = at.w * at.w;
+        if (dd >= rr) continue;
+        float id = inversesqrt(max(dd, 1.0)), out_of = -dot(d, way.xyz) * id;
+        vec4 side = lamp_texel(i + 2);                     // across it, tan of half its map's view
+        float edge = inversesqrt(1.0 + side.w * side.w);   // (the cosine at the edge of its map's circle)
+        if (out_of <= edge) continue;
+        vec4 rgb = lamp_texel(i + 3);                      // its light times its area, its area
+        vec3 nn = n;
+        if (cards && dot(nn, d) < 0.0) nn = -nn;
+        float ndl = dot(nn, d) * id;
+        float direct = max(ndl, 0.0) / (3.14159265 * (dd + rgb.w)) * out_of;
+        float fill = baked ? 0.0 : kLampFill * out_of / (3.14159265 * (dd + rgb.w)) * (0.6 + 0.4 * ndl);
+        float x = dd / rr, win = 1.0 - x * x;
+        float much = win * win * pow(out_of, way.w) * smoothstep(edge, mix(edge, 1.0, 0.15), out_of);
+        if (direct > 0.0) {
+            // (looked up from off the surface, the further the more the light grazes it: csm_at)
+            float size = float(textureSize(u_flood, 0).x);
+            float texel = 2.0 * side.w * dot(-d, way.xyz) / size;
+            float slope = sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05);
+            vec3 q = nn * (texel * (1.5 + min(1.5 * slope, 8.0)) + 4.0) - d;
+            float z = dot(q, way.xyz);
+            vec3 high = cross(way.xyz, side.xyz);
+            vec2 t = vec2(dot(q, side.xyz), dot(q, high)) / (z * side.w) * 0.5 + 0.5;
+            float depth = (at.w - at.w * kFloodNear / max(z, kFloodNear)) / (at.w - kFloodNear);
+            float lit = 0.0;
+            for (int s = 0; s < 12; ++s) {
+                float r = sqrt((float(s) + 0.5) / 12.0) * 2.0 / size, b = float(s) * 2.3999632;
+                lit += texture(u_flood, vec4(t + r * vec2(cos(b), sin(b)), float(k), depth));
+            }
+            direct *= lit / 12.0;
+        }
+        sum += rgb.rgb * ((direct + fill) * much);
+    }
+    return sum;
+}
+#else
+vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) { return vec3(0.0); }
 #endif
 // (ours) The track's baked light (core/light_bake.h): each triangle of the track mesh its patch of
 // the lightmap, holding the lamps' light (with their shadows and a bounce) and the sky it sees.
@@ -1059,6 +1136,12 @@ uniform sampler2D u_bake;     // the lightmap: the lamps' light, the sky seen
 uniform sampler2D u_charts;   // 3 texels a triangle: its patch's corner (world) and x; first way and y; second way and size
 uniform int u_baked;
 flat in int v_tri;
+#ifdef PATCHES
+uniform sampler2D u_patch;    // (ours) the animated lamps' patches (their light, colour 1)
+uniform isampler2D u_pdata;   // the animated lamps' colours now (as floats' bits); per triangle its first entry, how many; the entries: lamp, x, y
+uniform ivec2 u_pdata_at;     // where the triangles' and the entries' start (0: none)
+ivec4 pdata(int i) { return texelFetch(u_pdata, ivec2(i & 1023, i >> 10), 0); }
+#endif
 // (n: the side seen; the back of a face has none)
 vec4 baked_at(vec3 p, vec3 n) {
     if (u_baked == 0 || v_tri < 0) return vec4(-1.0);
@@ -1069,16 +1152,56 @@ vec4 baked_at(vec3 p, vec3 n) {
     if (dot(cross(r1.xyz, r2.xyz), n) <= 0.0) return vec4(-1.0);
     vec3 d = p + u_cam_world - r0.xyz;
     vec2 size = vec2(mod(r2.w, 4096.0), floor(r2.w / 4096.0));
-    vec2 uv = clamp(vec2(dot(d, r1.xyz), dot(d, r2.xyz)), vec2(0.5), size - 0.5) + vec2(r0.w, r1.w);
-    return texture(u_bake, uv / vec2(textureSize(u_bake, 0)));
+    vec2 at = clamp(vec2(dot(d, r1.xyz), dot(d, r2.xyz)), vec2(0.5), size - 0.5);
+    vec4 b = texture(u_bake, (at + vec2(r0.w, r1.w)) / vec2(textureSize(u_bake, 0)));
+#ifdef PATCHES
+    // (ours) the animated lamps' light here: each one's patch of the triangle times its colour now
+    if (u_pdata_at.x > 0) {
+        ivec4 ix = pdata(u_pdata_at.x + v_tri);
+        for (int k = 0; k < ix.y; ++k) {
+            ivec4 e = pdata(u_pdata_at.y + ix.x + k);
+            vec3 rgb = intBitsToFloat(pdata(e.x).xyz);
+            if (rgb == vec3(0.0)) continue;
+            b.rgb += texture(u_patch, (at + vec2(e.yz)) / vec2(textureSize(u_patch, 0))).r * rgb;
+        }
+    }
+#endif
+    return b;
 }
 #else
 vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
 #endif
+)" R"(
 // The light on a surface: the sky's and the ground's from all round, the sun's where it is not in a
 // shadow (sun: how much of it gets here) and the lamps', with a gentle knee for the brightest.
 // cards: transparent texels (leaves, fences): lit from either side.
 // (baked: the lamps' light and the sky seen from the lightmap; a < 0: none)
+// (ours) The cars' headlights (SceneFrame::headlights): spotlights, a soft edge between 12 and 28
+// degrees off their way, as bright as a point's light (falling off softly near it) out to 1500, then
+// more gently (nearer 1 / distance: the road well ahead lit), to nothing at their reach
+// (--headlight-reach); a little of it whichever way the surface faces.
+uniform int u_hl_n;
+uniform vec4 u_hl[32];  // two each: where (from the camera), how bright; the way it shines, how far
+vec3 headlights_at(vec3 p, vec3 n, bool cards) {
+    float sum = 0.0;
+    for (int i = 0; i < u_hl_n; ++i) {
+        vec4 at = u_hl[i * 2];
+        vec3 d = at.xyz - p;
+        float dd = dot(d, d);
+        float reach2 = u_hl[i * 2 + 1].w * u_hl[i * 2 + 1].w;
+        if (dd >= reach2) continue;
+        vec3 l = d * inversesqrt(max(dd, 1.0));
+        float spot = smoothstep(0.883, 0.978, -dot(l, u_hl[i * 2 + 1].xyz));  // (cos 28, cos 12 degrees)
+        if (spot <= 0.0) continue;
+        float ndl = dot(n, l);
+        if (cards) ndl = abs(ndl);
+        float lambert = clamp(ndl, 0.0, 1.0) * 0.75 + 0.25 * smoothstep(-0.2, 0.0, ndl);
+        float x = dd / reach2, win = 1.0 - x * x;
+        float far_on = 1.0 + max(sqrt(dd) - 1500.0, 0.0) / 2500.0;
+        sum += spot * lambert * win * win * far_on * at.w / (dd + 250000.0);
+    }
+    return sum * vec3(1.0, 0.94, 0.84);
+}
 vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, vec4 baked, bool car) {
     float ndl = dot(n, u_sun);
     // (a car's side turned away from the sun is in its own body's shadow: as dark as its shadow on the
@@ -1090,6 +1213,8 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, 
     // (what moves keeps some of the sky's light off what is under it too)
     vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
     l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - u_lamp_dim * open);  // (in the open the day outshines them)
+    l += floods_at(p, n, cards, baked.a >= 0.0) * (1.0 - u_lamp_dim * open);
+    if (u_hl_n > 0) l += headlights_at(p, n, cards) * (1.0 - u_lamp_dim * open);
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
 }
@@ -1218,12 +1343,20 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
     if (dot(n, v) > 0.0) n = -n;
     vec3 r = reflect(v, n);
     vec3 x = p - texelFetch(u_probe_data, ivec2(probe * 2, 0), 0).xyz;
-    vec3 h = r;
     float b = dot(x, r), xx = dot(x, x);
-    for (int k = 0; k < 2; ++k) {
-        float dist = exp2(textureLod(u_probe_dist, probe_uv(probe, h), 0.0).r);
-        dist = max(dist, length(x) * 1.2);
-        h = x + r * (-b + sqrt(max(b * b - xx + dist * dist, 0.0)));
+    // (a pane as far from its probe as what the probe sees beyond it, or nearly: one probe for a whole
+    // street of windows, as in MAP4's city. Going by the distances there bends the picture round on
+    // itself, as on a ball about the pane: the way the reflection goes is all that is used there.)
+    float seen = exp2(textureLod(u_probe_dist, probe_uv(probe, r), 0.0).r);
+    float by_distance = 1.0 - smoothstep(0.3, 0.7, sqrt(xx) / max(seen, 1.0));
+    vec3 h = r * max(seen, 1000.0);  // (far enough that the faces' 128 does not count)
+    if (by_distance > 0.0) {
+        for (int k = 0; k < 2; ++k) {
+            float dist = exp2(textureLod(u_probe_dist, probe_uv(probe, h), 0.0).r);
+            dist = max(dist, length(x) * 1.2);
+            h = x + r * (-b + sqrt(max(b * b - xx + dist * dist, 0.0)));
+        }
+        h = mix(r * length(h), h, by_distance);
     }
     vec3 env = textureLod(u_probes, probe_uv(probe, h), 0.0).rgb;
     float facing = clamp(dot(-v, n), 0.0, 1.0);
@@ -1289,6 +1422,23 @@ void main() {
         o_mul = vec4(0.0);
         return;
     }
+    if (u_bloom != 0) {  // (ours, drawn again: its glow map where it is what shows, as the mask)
+        gl_FragDepth += 0.5 / 131072.0;
+        if ((flags & 65536) != 0) {  // (ours) a floodlight's disc: its light's colour
+            int p = int(v_fill2.w);
+            o_add = vec4(vec3((p >> 16) & 255, (p >> 8) & 255, p & 255) / 255.0 * 1.5 * (1.0 - fog), 1.0);
+            o_mul = vec4(0.0);
+            return;
+        }
+        if (v_bloom < 0.0 || mode >= 2 || (flags & 4) == 0) discard;
+        vec2 bu = uv;
+        if ((flags & 1) != 0) bu = u_linear != 0 ? clamp(bu, vec2(0.5), size - vec2(0.5)) : clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
+        else bu -= size * floor(bu / size);
+        if (mode == 1 && sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
+        o_add = vec4(sample_group(group, vec3(bu / v_layer, v_bloom), gx, gy).rgb * (1.0 - fog), 1.0);
+        o_mul = vec4(0.0);
+        return;
+    }
 
     vec3 fog_rgb = fog > 0.0 ? sky_color(gl_FragCoord.xy) : vec3(0.0);
 #ifdef SHADOWS
@@ -1335,7 +1485,16 @@ void main() {
     if (u_dist != 0) far_alpha = dist_alpha(length(vec3((u_proj.x - gl_FragCoord.x) / iz / u_proj.z, (u_proj.y - gl_FragCoord.y) / iz / u_proj.w, 128.0 - 1.0 / iz)));
     int rc = (flags >> 5) & 3;
     if (mode == 2 || (flags & 4) == 0) {  // flat
-        vec3 flat_surface = car_surface(mix(texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, -1.0);
+        vec3 flat_rgb = texelFetch(u_palette, ivec2(int(v_fill2.w), 0), 0).rgb;
+        if ((flags & 32768) != 0) {  // (ours) the floodlights' rig: its own colour
+            int p = int(v_fill2.w);
+            flat_rgb = vec3((p >> 16) & 255, (p >> 8) & 255, p & 255) / 255.0;
+            if ((flags & 65536) != 0) {  // (a lamp's disc: at full brightness, whatever the light)
+                o_add = vec4(mix(flat_rgb, fog_rgb, fog), 1.0);
+                return;
+            }
+        }
+        vec3 flat_surface = car_surface(mix(flat_rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, -1.0);
         if (u_sheen > 0.0 && (flags & 256) != 0) flat_surface = road_sheen(flat_surface, iz, (flags & 512) != 0);
         o_add = vec4(mix(flat_surface, fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
@@ -1371,9 +1530,11 @@ void main() {
     float gloss = (flags & 128) == 0 ? -1.0 : v_fill2.w < 0.0 ? 0.0 : sample_group(group, vec3(uv / v_layer, v_fill2.w), gx, gy).r;  // (its layer, where a flat polygon has its colour)
     vec3 surface = car_surface(mix(c.rgb, vec3(0.75), u_lamps_only) * (screen ? vec3(1.0) : g_light), rc, iz, gloss);
     if (u_lighting > 0.0 && v_emit >= 0.0 && !screen) {
-        // (its emission map: those texels glow in their own colour, whatever the light)
-        vec3 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy).rgb;
-        surface = mix(surface, max(surface, e) + e * 0.25, u_lighting);
+        // (its emission map: those texels glow in their own colour, whatever the light; its alpha,
+        // the full-brightness map: those show the texture's own colour, unlit)
+        vec4 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy);
+        surface = mix(surface, max(surface, e.rgb) + e.rgb * 0.25, u_lighting);
+        surface = mix(surface, c.rgb, e.a * u_lighting);
     }
 #ifdef GLASS
     if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10 && !screen) surface = glass(surface, gloss, iz, -10 - v_shadow);
@@ -1521,6 +1682,36 @@ void main() {
 
 // The sky: the background panorama (or the sky colour) under everything, as
 // Renderer::draw_background_rows works it out for each pixel.
+// (ours) The bloom (_bloom glow maps): the glow drawn beside the picture made smaller and softer
+// step by step (each a half of the last: four taps about the middle and the middle), then larger
+// again, each step's added to the one above (eight taps on a wider ring), and the largest added
+// onto the picture.
+constexpr const char* kBloomDownFs = R"(#version 330 core
+uniform sampler2D u_src;
+uniform vec2 u_src_size, u_dst_size;
+out vec4 o_color;
+void main() {
+    vec2 uv = gl_FragCoord.xy / u_dst_size, h = 1.0 / u_src_size;
+    vec3 s = texture(u_src, uv).rgb * 4.0;
+    s += texture(u_src, uv + vec2(-h.x, -h.y)).rgb + texture(u_src, uv + vec2(h.x, -h.y)).rgb;
+    s += texture(u_src, uv + vec2(-h.x, h.y)).rgb + texture(u_src, uv + vec2(h.x, h.y)).rgb;
+    o_color = vec4(s / 8.0, 1.0);
+}
+)";
+constexpr const char* kBloomUpFs = R"(#version 330 core
+uniform sampler2D u_src;
+uniform vec2 u_src_size, u_dst_size;
+uniform float u_gain;
+out vec4 o_color;
+void main() {
+    vec2 uv = gl_FragCoord.xy / u_dst_size, h = 1.0 / u_src_size;
+    vec3 s = texture(u_src, uv + vec2(-2.0 * h.x, 0.0)).rgb + texture(u_src, uv + vec2(2.0 * h.x, 0.0)).rgb;
+    s += texture(u_src, uv + vec2(0.0, -2.0 * h.y)).rgb + texture(u_src, uv + vec2(0.0, 2.0 * h.y)).rgb;
+    s += (texture(u_src, uv + vec2(-h.x, -h.y)).rgb + texture(u_src, uv + vec2(h.x, -h.y)).rgb) * 2.0;
+    s += (texture(u_src, uv + vec2(-h.x, h.y)).rgb + texture(u_src, uv + vec2(h.x, h.y)).rgb) * 2.0;
+    o_color = vec4(s / 12.0 * u_gain, 1.0);
+}
+)";
 constexpr const char* kSkyVs = R"(#version 330 core
 flat out int v_face;
 void main() {
@@ -1602,9 +1793,12 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
-        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1;
+        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1;
+        GLint u_hl_n = -1, u_hl = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
+            u_hl_n = gl::GetUniformLocation(p, "u_hl_n");
+            u_hl = gl::GetUniformLocation(p, "u_hl");
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
             u_above_texel = gl::GetUniformLocation(p, "u_above_texel");
             u_lighting = gl::GetUniformLocation(p, "u_lighting");
@@ -1623,6 +1817,12 @@ struct GlScene::Impl {
             u_baked = gl::GetUniformLocation(p, "u_baked");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_bake"), kBakeUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_charts"), kBakeUnit + 1);
+            u_pdata_at = gl::GetUniformLocation(p, "u_pdata_at");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_patch"), kPatchUnit);
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_pdata"), kPatchUnit + 1);
+            u_floods = gl::GetUniformLocation(p, "u_floods");
+            u_flood_mask = gl::GetUniformLocation(p, "u_flood_mask");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_flood"), kFloodUnit);
             u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
             u_csm_end = gl::GetUniformLocation(p, "u_csm_end");
             u_csm_on = gl::GetUniformLocation(p, "u_csm_on");
@@ -1796,8 +1996,43 @@ struct GlScene::Impl {
         double c[3], a1[3], a2[3];  // its middle, its half sides (a1 x a2: its front)
         float rgb[3];               // its light: as bright as the emission map, times kLampGain
         double reach;               // (from its middle) where it gives next to nothing
+        double focus = 0;           // a beam (BakeLamp::focus; 0: none)
+        int anim = -1;              // (ours) an animated lamp's number (anim_lamps), -1: always on
+        double lift = 0;            // (ours) BakeLamp::lift
+        int flood = -1;             // (ours) its shadow map's layer (floods), -1: none (baked, or live without shadows)
     };
+    // (ours) The floodlights' shadow maps: the track's depths from each, drawn when the lamps are
+    // found (the track or its textures changed).
+    static constexpr double kFloodNear = 60.0;  // (as in the shader)
+    struct Flood {
+        double at[3], way[3], side[3];
+        double reach, tan;  // (of half its map's view: to where it gives 1/500 of its middle)
+    };
+    std::vector<Flood> floods;
+    bool floods_ok = false;     // the shader has them
+    bool floods_stale = false;  // (their maps: to draw)
+    GLuint flood_tex = 0, flood_fbo = 0;
+    int flood_size = 0, flood_layers = 0;
+    int floods_at = 0;          // (u_floods.x)
+    // (ours) the animated emission maps' lamps: on in the frames of their material showing the
+    // picture they were found in (as the texture's frame is picked: material_frame)
+    struct AnimLamp {
+        size_t lamp;               // in lamps
+        int32_t word;              // the placement's animation word
+        std::vector<uint8_t> on;   // per frame of the material
+        float rgb[3];
+    };
+    std::vector<AnimLamp> anim_lamps;
+    std::vector<uint8_t> anim_lamps_on;  // (as uploaded: 2 unknown)
     static constexpr double kLampGain = 13.0;  // (the emission maps hold lamps far brighter than white)
+    // (ours) the street lamps in place of their light cones: half its width (across the cone's
+    // face) and length (along its top), how far under the cone's top; its colour (a warm white,
+    // as the sodium lamps of a city at night), how bright
+    static constexpr double kStreetLampSize[3] = {60.0, 110.0, 20.0};
+    static constexpr float kStreetLampRgb[3] = {1.0f, 0.82f, 0.59f};
+    static constexpr float kStreetLampGain = 4000.0f;
+    static constexpr double kStreetLampFocus = 16.0;  // (a beam down: half as bright 17 degrees off)
+    static constexpr float kFloodGain = 4000.0f;      // (ours) a floodlight of strength 1: about as bright as a street lamp
     std::vector<Lamp> lamps;
     bool lamps_ok = false;  // (the shader has them)
     bool lamps_stale = true;
@@ -1815,7 +2050,118 @@ struct GlScene::Impl {
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kBakeUnit + k));
             glBindTexture(GL_TEXTURE_2D, bake_tex[k]);
         }
+        for (int k = 0; k < 2 && patch_tex[0]; ++k) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kPatchUnit + k));
+            glBindTexture(GL_TEXTURE_2D, patch_tex[k]);
+        }
+        if (flood_tex) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kFloodUnit));
+            glBindTexture(GL_TEXTURE_2D_ARRAY, flood_tex);
+        }
         gl::ActiveTexture(GL_TEXTURE0);
+    }
+    void draw_floods(const TrackMesh& mesh) {
+        if (!floods_stale) return;
+        floods_stale = false;
+        if (floods.empty()) return;
+        // (called in the middle of other drawing too: everything put back)
+        GLint fbo_was = 0, vp[4]{}, prog = 0, vao_was = 0, func = 0;
+        GLboolean mask = GL_TRUE;
+        glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &fbo_was);
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &prog);
+        glGetIntegerv(0x85B5 /* GL_VERTEX_ARRAY_BINDING */, &vao_was);
+        glGetIntegerv(GL_DEPTH_FUNC, &func);
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &mask);
+        const GLenum caps[] = {GL_SCISSOR_TEST, GL_CULL_FACE, GL_BLEND, GL_STENCIL_TEST, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_DEPTH_TEST, GL_POLYGON_OFFSET_FILL};
+        bool was[std::size(caps)];
+        for (size_t i = 0; i < std::size(caps); ++i) was[i] = glIsEnabled(caps[i]) == GL_TRUE, glDisable(caps[i]);
+        const int layers = int(floods.size()), size = layers <= 8 ? 2048 : layers <= 16 ? 1536 : 1024;
+        if (!flood_tex || layers != flood_layers || size != flood_size) {
+            if (flood_tex) glDeleteTextures(1, &flood_tex);
+            glGenTextures(1, &flood_tex);
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kFloodUnit));
+            glBindTexture(GL_TEXTURE_2D_ARRAY, flood_tex);
+            gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, size, size, layers, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884C /* GL_TEXTURE_COMPARE_MODE */, 0x884E /* GL_COMPARE_REF_TO_TEXTURE */);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884D /* GL_TEXTURE_COMPARE_FUNC */, GL_LEQUAL);
+            flood_layers = layers;
+            flood_size = size;
+        }
+        if (!flood_fbo) gl::GenFramebuffers(1, &flood_fbo);
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, flood_fbo);
+        glDrawBuffer(GL_NONE);
+        glViewport(0, 0, size, size);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(0.0f, 2.0f);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glClearDepth(1.0);
+        ensure_mesh(mesh);
+        gl::UseProgram(csm_prog);
+        bind_scene_textures();
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::Uniform1i(csm_anim_loc, 0);
+        gl::BindVertexArray(sky_vao);
+        bool whole = true;
+        for (int i = 0; i < layers; ++i) {
+            const Flood& l = floods[size_t(i)];
+            const double* s = l.side;
+            const double* way = l.way;
+            const double high[3] = {way[1] * s[2] - way[2] * s[1], way[2] * s[0] - way[0] * s[2], way[0] * s[1] - way[1] * s[0]};
+            float m[16]{};
+            for (int c = 0; c < 3; ++c) {
+                m[c] = float(s[c] / l.tan);
+                m[4 + c] = float(high[c] / l.tan);
+                m[8 + c] = float(way[c] * (l.reach + kFloodNear) / (l.reach - kFloodNear));
+                m[12 + c] = float(way[c]);
+            }
+            m[11] = float(-2.0 * l.reach * kFloodNear / (l.reach - kFloodNear));
+            gl::FramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, flood_tex, 0, i);
+            whole = whole && gl::CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+            glClear(GL_DEPTH_BUFFER_BIT);
+            gl::Uniform3f(csm_cam_loc, float(l.at[0]), float(l.at[1]), float(l.at[2]));
+            gl::UniformMatrix4fv(csm_mat_loc, 1, GL_TRUE, m);
+            glDrawArrays(GL_TRIANGLES, 0, GLsizei(mesh.tri_count() * 3));
+        }
+        if (!whole) SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: the floodlights' shadow maps cannot be drawn into");
+        else SDL_Log("hardware renderer: %d shadow maps of the floodlights (%dx%d)", layers, size, size);
+        for (size_t i = 0; i < std::size(caps); ++i) was[i] ? glEnable(caps[i]) : glDisable(caps[i]);
+        glDepthFunc(GLenum(func));
+        glDepthMask(mask);
+        gl::BindVertexArray(GLuint(vao_was));
+        gl::UseProgram(GLuint(prog));
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(fbo_was));
+        glViewport(vp[0], vp[1], vp[2], vp[3]);
+        bind_lamps();
+    }
+    // those whose light may get into the picture seen from cam: not those whose cone is all behind it
+    // (way: the way it looks; null: every one)
+    int flood_mask(const Camera& cam, const float* way) const {
+        uint32_t mask = 0;
+        for (size_t i = 0; i < floods.size(); ++i) {
+            const Flood& l = floods[i];
+            bool in = !way;
+            if (way) {
+                // (the cone's foremost point along the view: its tip, or on the rim of its end)
+                double tip = 0, along = 0;
+                for (int c = 0; c < 3; ++c) tip += (l.at[c] - double(c == 0 ? cam.x : c == 1 ? cam.y : cam.z)) * double(way[c]), along += l.way[c] * double(way[c]);
+                const double cs = 1.0 / std::sqrt(1.0 + l.tan * l.tan), sn = l.tan * cs;
+                const double most = along > cs ? 1.0 : along * cs + std::sqrt(std::max(0.0, 1.0 - along * along)) * sn;
+                in = tip + std::max(0.0, most * l.reach) > -256.0;
+            }
+            if (in) mask |= 1u << i;
+        }
+        return int(mask);
     }
     // (ours) The baked light (core/light_bake.h): the lamps' light on the track (their shadows, a
     // bounce) and the sky each face sees, made on a thread of its own (the live lamps and the
@@ -1825,10 +2171,15 @@ struct GlScene::Impl {
     bool bake_wait = false;   // made at once (headless: the same picture every time)
     std::thread bake_thread;
     std::atomic<bool> bake_cancel{false}, bake_finished{false};
+    std::atomic<int> bake_progress{-1};  // (ours) how far the bake under way is (0..1000; -1: none)
+    std::atomic<int> bake_busy{std::max(1, int(std::thread::hardware_concurrency()) - 2)};  // (ours) the bake's threads at work at most (0: all)
     std::unique_ptr<LightBake> bake_result;
     uint64_t bake_key = 0;    // of the bake under way or shown
     bool baked = false;       // the lightmap is up
     GLuint bake_tex[2]{};
+    bool patches_ok = false;  // (ours) the shader has the animated lamps' patches
+    GLuint patch_tex[2]{};
+    int pdata_at[2]{};        // (u_pdata_at; 0: no patches)
     void stop_bake() {
         if (bake_thread.joinable()) {
             bake_cancel = true;
@@ -1837,6 +2188,7 @@ struct GlScene::Impl {
         bake_cancel = false;
         bake_finished = false;
         bake_result.reset();
+        bake_progress = -1;
     }
     void upload_bake(const LightBake& b) {
         if (!bake_tex[0]) glGenTextures(2, bake_tex);
@@ -1858,6 +2210,35 @@ struct GlScene::Impl {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kRow, GLsizei(charts.size() / 4 / kRow), 0, GL_RGBA, GL_FLOAT, charts.data());
+        // (ours) the animated lamps' patches: the atlas; the lamps' colours (set each picture:
+        // anim_frame), the triangles' first entries and counts, the entries
+        pdata_at[0] = pdata_at[1] = 0;
+        if (patches_ok && !b.patch_list.empty()) {
+            if (!patch_tex[0]) glGenTextures(2, patch_tex);
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kPatchUnit));
+            glBindTexture(GL_TEXTURE_2D, patch_tex[0]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, 0x822D /* GL_R16F */, b.patch_width, b.patch_height, 0, GL_RED, 0x140B /* GL_HALF_FLOAT */, b.patch_texels.data());
+            const size_t lamps_n = ((anim_lamps.size() + kRow - 1) / kRow) * kRow + kRow;  // (at least a row: the triangles' start > 0)
+            const size_t tris = b.patch_index.size() / 2, list = b.patch_list.size() / 4;
+            std::vector<int32_t> data((lamps_n + tris + list + kRow - 1) / kRow * kRow * 4, 0);
+            for (size_t t = 0; t < tris; ++t) data[(lamps_n + t) * 4] = b.patch_index[t * 2], data[(lamps_n + t) * 4 + 1] = b.patch_index[t * 2 + 1];
+            std::copy(b.patch_list.begin(), b.patch_list.end(), data.begin() + std::ptrdiff_t((lamps_n + tris) * 4));
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kPatchUnit + 1));
+            glBindTexture(GL_TEXTURE_2D, patch_tex[1]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32I, kRow, GLsizei(data.size() / 4 / kRow), 0, GL_RGBA_INTEGER, GL_INT, data.data());
+            pdata_at[0] = int(lamps_n);
+            pdata_at[1] = int(lamps_n + tris);
+            anim_lamps_on.assign(anim_lamps.size(), 2);  // (the colours: set again)
+            SDL_Log("hardware renderer: %zu patches of %zu animated lamps (%dx%d texels)", list, anim_lamps.size(), b.patch_width, b.patch_height);
+        }
         gl::ActiveTexture(GL_TEXTURE0);
         baked = true;
     }
@@ -1867,6 +2248,10 @@ struct GlScene::Impl {
             BakeLamp b{};
             for (int c = 0; c < 3; ++c) b.c[c] = l.c[c], b.a1[c] = l.a1[c], b.a2[c] = l.a2[c], b.rgb[c] = l.rgb[c];
             b.reach = l.reach;
+            b.focus = l.focus;
+            b.anim = patches_ok ? l.anim : -1;  // (no patches: in the lightmap, always on)
+            b.lift = l.lift;
+            b.live = l.flood >= 0;
             bl.push_back(b);
         }
         const uint64_t key = light_bake_key(mesh, bl);
@@ -1878,49 +2263,75 @@ struct GlScene::Impl {
         SDL_snprintf(name, sizeof name, "%016llx.bin", static_cast<unsigned long long>(key));
         const std::string path = bake_dir.empty() ? std::string() : bake_dir + name;
         auto result = std::make_unique<LightBake>();
+        const uint64_t t_load = SDL_GetTicksNS();
         if (!path.empty() && load_light_bake(*result, path, key)) {
             upload_bake(*result);
-            SDL_Log("hardware renderer: baked light from %s", path.c_str());
+            std::error_code ec;
+            std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);  // (used: kept the longest)
+            SDL_Log("hardware renderer: baked light from %s (%.0f ms)", path.c_str(), double(SDL_GetTicksNS() - t_load) / 1e6);
             return;
         }
+        bake_progress = 0;
         if (bake_wait) {
+            // (made at once, all threads but one; its progress in the log when it is kept: --bake-dir, --bake-all)
             const uint64_t t0 = SDL_GetTicks();
-            if (bake_lights(mesh, bl, *result)) {
+            bool ok = false;
+            std::thread worker([&] { ok = bake_lights(mesh, bl, *result, 0, nullptr, &bake_progress); });
+            for (int told = 0; !path.empty() && told < 1000;) {
+                SDL_Delay(100);
+                const int p = bake_progress.load();
+                if (p >= told + 100 || p >= 1000) {
+                    told = p / 100 * 100;
+                    SDL_Log("hardware renderer: lighting the track... %d%%", told / 10);
+                }
+                if (p >= 1000) break;
+            }
+            worker.join();
+            bake_progress = -1;
+            if (ok) {
+                result->key = key;
                 upload_bake(*result);
                 SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f; %.1f s %.1f s %.1f s)", static_cast<unsigned long long>(SDL_GetTicks() - t0), result->width,
                         result->height, double(result->texel), double(result->seconds[0]), double(result->seconds[1]), double(result->seconds[2]));
+                if (!path.empty()) keep_bake(*result, path);
             }
             return;
         }
         bake_result = std::move(result);
         bake_thread = std::thread([this, m = mesh, bl, path, key, res = bake_result.get()]() {
             const uint64_t t0 = SDL_GetTicks();
-            // (two hardware threads left to the game: its input, sound and drawing keep up)
-            const int threads = std::max(1, int(std::thread::hardware_concurrency()) - 2);
-            if (!bake_lights(m, bl, *res, threads, &bake_cancel)) return;
+            // (all threads but one; while the race is on, two left to the game: its input, sound and
+            // drawing keep up; bake_give_way)
+            if (!bake_lights(m, bl, *res, 0, &bake_cancel, &bake_progress, &bake_busy)) return;
             res->key = key;
             SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f)", static_cast<unsigned long long>(SDL_GetTicks() - t0), res->width,
                     res->height, double(res->texel));
-            if (!path.empty()) {
-                // (kept: the newest few)
-                std::error_code ec;
-                const std::filesystem::path dir = std::filesystem::path(path).parent_path();
-                std::filesystem::create_directories(dir, ec);
-                if (!save_light_bake(*res, path)) SDL_Log("hardware renderer: cannot keep the baked light in %s", path.c_str());
-                std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> kept;
-                for (const auto& e : std::filesystem::directory_iterator(dir, ec))
-                    if (e.path().extension() == ".bin") kept.push_back({e.last_write_time(ec), e.path()});
-                std::sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-                for (size_t i = 12; i < kept.size(); ++i) std::filesystem::remove(kept[i].second, ec);
-            }
+            if (!path.empty()) keep_bake(*res, path);
             bake_finished = true;
         });
+    }
+    // (ours) a bake on disk; kept: the newest used, at most 64 of them and 3 GB in all
+    static void keep_bake(const LightBake& b, const std::string& path) {
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(path).parent_path();
+        std::filesystem::create_directories(dir, ec);
+        if (!save_light_bake(b, path)) SDL_Log("hardware renderer: cannot keep the baked light in %s", path.c_str());
+        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> kept;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+            if (e.path().extension() == ".bin") kept.push_back({e.last_write_time(ec), e.path()});
+        std::sort(kept.begin(), kept.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+        uintmax_t bytes = 0;
+        for (size_t i = 0; i < kept.size(); ++i) {
+            bytes += std::filesystem::file_size(kept[i].second, ec);
+            if (i > 0 && (i >= 64 || bytes > uintmax_t(3) << 30)) std::filesystem::remove(kept[i].second, ec);
+        }
     }
     // (each frame) the bake, if it is done
     void poll_bake() {
         if (!bake_finished) return;
         bake_thread.join();
         bake_finished = false;
+        bake_progress = -1;
         if (bake_result) upload_bake(*bake_result);
         bake_result.reset();
     }
@@ -1935,6 +2346,8 @@ struct GlScene::Impl {
         lamps_mesh = &mesh;
         lamps_serial = mesh.serial;
         lamps.clear();
+        floods.clear();
+        floods_stale = false;
         lamp_grid[0] = lamp_grid[1] = 0;
         if (!lib) return;
         // (each the sums of the glowing texels' places and their squares, weighted by how bright)
@@ -1946,23 +2359,16 @@ struct GlScene::Impl {
         const size_t step = size_t(TrackMesh::kTriTexels) * 4;
         const auto& mats = lib->materials();
         constexpr int kN = 12;
-        for (size_t t = 0; t + step <= mesh.tris.size(); t += step) {
-            const float* v = mesh.tris.data() + t;
-            const int mi = int(v[20]);
-            if (mi < 0 || size_t(mi) >= emit_cpu.size() || emit_cpu[size_t(mi)].pixels.empty()) continue;
-            if ((int(v[15]) & 7) >= 3) continue;
-            const RgbaImage& img = emit_cpu[size_t(mi)];
-            const int s = emit_scale[size_t(mi)];
-            const Material& m = mats[size_t(mi)];
-            if (m.width <= 0 || m.height <= 0) continue;
+        // the glow of a face (v: its texels) in the picture img (at scale s): false, none
+        const auto glow_of = [&](const float* v, const RgbaImage& img, int s, Glow& g) -> bool {
             const float* o = mesh.parts.data() + size_t(v[19]) * size_t(TrackMesh::kPartTexels) * 4;
             const double A[3] = {o[0] + v[0], o[1] + v[1], o[2] + v[2]}, B[3] = {o[0] + v[4], o[1] + v[5], o[2] + v[6]}, C[3] = {o[0] + v[8], o[1] + v[9], o[2] + v[10]};
             const double ta[2] = {v[3], v[7]}, tb[2] = {v[11], v[12]}, tc[2] = {v[13], v[14]};
             const double ab[3] = {B[0] - A[0], B[1] - A[1], B[2] - A[2]}, ac[3] = {C[0] - A[0], C[1] - A[1], C[2] - A[2]};
             const double cr[3] = {ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]};
             const double area = 0.5 * std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
-            if (area <= 0) continue;
-            Glow g{};
+            if (area <= 0) return false;
+            g = Glow{};
             int n = 0;
             for (int i = 0; i < kN; ++i)
                 for (int j = 0; j + i < kN; ++j) {
@@ -1988,106 +2394,258 @@ struct GlScene::Impl {
                     g.ss[3] += p[0] * p[1] * lum, g.ss[4] += p[0] * p[2] * lum, g.ss[5] += p[1] * p[2] * lum;
                     g.w += lum;
                 }
-            if (g.w <= 0 || n == 0) continue;
+            if (g.w <= 0 || n == 0) return false;
             for (int c = 0; c < 3; ++c) {
                 g.e[c] *= area / n;  // (the light of the whole face)
                 g.n[c] = -v[16 + c];  // (its outside)
             }
             g.power = 0.3 * g.e[0] + 0.59 * g.e[1] + 0.11 * g.e[2];
             g.spacing = std::sqrt(area / n);
-            raw.push_back(g);
-        }
-        // one rectangle: those in one plane, facing one way, beside each other
-        std::sort(raw.begin(), raw.end(), [](const Glow& a, const Glow& b) { return a.power > b.power; });
-        std::vector<Glow> merged;
-        constexpr double kBeside = 300.0;
-        for (const Glow& g : raw) {
-            Glow* into = nullptr;
-            for (Glow& q : merged) {
-                if (q.n[0] * g.n[0] + q.n[1] * g.n[1] + q.n[2] * g.n[2] < 0.95) continue;
-                double plane = 0;
-                bool beside = true;
-                for (int c = 0; c < 3; ++c) {
-                    plane += q.n[c] * (g.mean(c) - q.mean(c));
-                    beside = beside && g.lo[c] < q.hi[c] + kBeside && g.hi[c] > q.lo[c] - kBeside;
-                }
-                if (beside && std::abs(plane) < 40.0) {
-                    into = &q;
-                    break;
-                }
-            }
-            if (!into) {
-                merged.push_back(g);
+            return true;
+        };
+        // (ours) the animated emission maps' glow: apart, per material, picture and animation word
+        struct AnimGroup {
+            int mi, pic;
+            int32_t word;
+            std::vector<Glow> raw;
+        };
+        std::vector<AnimGroup> groups_anim;
+        for (size_t t = 0; t + step <= mesh.tris.size(); t += step) {
+            const float* v = mesh.tris.data() + t;
+            const int mi = int(v[20]);
+            if (mi < 0 || size_t(mi) >= emit_cpu.size() || emit_cpu[size_t(mi)].pixels.empty()) continue;
+            if ((int(v[15]) & 7) >= 3) continue;
+            const Material& m = mats[size_t(mi)];
+            if (m.width <= 0 || m.height <= 0) continue;
+            const int s = emit_scale[size_t(mi)];
+            const auto& frames = emit_cpu_frames[size_t(mi)];
+            const int fixed = int(v[27]);
+            if (frames.empty() || fixed >= 0) {
+                const RgbaImage& img = frames.empty() ? emit_cpu[size_t(mi)] : frames[size_t(fixed) % frames.size()];
+                Glow g{};
+                if (!img.pixels.empty() && glow_of(v, img, s, g)) raw.push_back(g);
                 continue;
             }
-            into->w += g.w;
-            into->power += g.power;
-            into->spacing = std::max(into->spacing, g.spacing);
-            for (int c = 0; c < 3; ++c) {
-                into->s[c] += g.s[c];
-                into->e[c] += g.e[c];
-                into->lo[c] = std::min(into->lo[c], g.lo[c]);
-                into->hi[c] = std::max(into->hi[c], g.hi[c]);
+            const auto& firsts = emit_pic_frame[size_t(mi)];
+            const int32_t word = int32_t(v[22]);
+            for (int pic = 0; pic < int(firsts.size()); ++pic) {
+                const RgbaImage& img = frames[size_t(firsts[size_t(pic)])];
+                Glow g{};
+                if (img.pixels.empty() || !glow_of(v, img, s, g)) continue;
+                AnimGroup* into = nullptr;
+                for (AnimGroup& q : groups_anim)
+                    if (q.mi == mi && q.pic == pic && q.word == word) into = &q;
+                if (!into) {
+                    groups_anim.push_back({mi, pic, word, {}});
+                    into = &groups_anim.back();
+                }
+                into->raw.push_back(g);
             }
-            for (int c = 0; c < 6; ++c) into->ss[c] += g.ss[c];
         }
-        for (const Glow& g : merged) {
-            const double mu[3] = {g.mean(0), g.mean(1), g.mean(2)};
-            const double cov[3][3] = {{g.ss[0] / g.w - mu[0] * mu[0], g.ss[3] / g.w - mu[0] * mu[1], g.ss[4] / g.w - mu[0] * mu[2]},
-                                      {g.ss[3] / g.w - mu[0] * mu[1], g.ss[1] / g.w - mu[1] * mu[1], g.ss[5] / g.w - mu[1] * mu[2]},
-                                      {g.ss[4] / g.w - mu[0] * mu[2], g.ss[5] / g.w - mu[1] * mu[2], g.ss[2] / g.w - mu[2] * mu[2]}};
-            double nl[3] = {g.n[0], g.n[1], g.n[2]};
-            const double len = std::sqrt(nl[0] * nl[0] + nl[1] * nl[1] + nl[2] * nl[2]);
-            if (len < 1e-6) continue;
-            for (double& c : nl) c /= len;
-            // two ways along its plane, then those its glow spreads most and least along
-            const double up[3] = {std::abs(nl[1]) < 0.9 ? 0.0 : 1.0, std::abs(nl[1]) < 0.9 ? 1.0 : 0.0, 0.0};
-            double t1[3] = {nl[1] * up[2] - nl[2] * up[1], nl[2] * up[0] - nl[0] * up[2], nl[0] * up[1] - nl[1] * up[0]};
-            const double l1 = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
-            for (double& c : t1) c /= l1;
-            const double t2[3] = {nl[1] * t1[2] - nl[2] * t1[1], nl[2] * t1[0] - nl[0] * t1[2], nl[0] * t1[1] - nl[1] * t1[0]};
-            const auto quad = [&](const double* a, const double* b) {
-                double r = 0;
-                for (int i = 0; i < 3; ++i)
-                    for (int j = 0; j < 3; ++j) r += a[i] * cov[i][j] * b[j];
-                return r;
-            };
-            const double c11 = quad(t1, t1), c22 = quad(t2, t2), c12 = quad(t1, t2);
-            const double mid = 0.5 * (c11 + c22), dev = std::sqrt(0.25 * (c11 - c22) * (c11 - c22) + c12 * c12);
-            const double th = 0.5 * std::atan2(2.0 * c12, c11 - c22), cs = std::cos(th), sn = std::sin(th);
-            // (a texel sampled stands for a patch about as wide as the samples are apart)
-            const double patch = g.spacing * g.spacing / 12.0;
-            const double h1 = std::max(std::sqrt(3.0 * (std::max(mid + dev, 0.0) + patch)), 4.0);
-            const double h2 = std::max(std::sqrt(3.0 * (std::max(mid - dev, 0.0) + patch)), 4.0);
+        // the lamps of glows: one rectangle for those in one plane, facing one way, beside each other
+        const auto make_lamps = [&](std::vector<Glow> raw_in) {
+            // one rectangle: those in one plane, facing one way, beside each other
+            std::sort(raw_in.begin(), raw_in.end(), [](const Glow& a, const Glow& b) { return a.power > b.power; });
+            std::vector<Glow> merged;
+            constexpr double kBeside = 300.0;
+            for (const Glow& g : raw_in) {
+                Glow* into = nullptr;
+                for (Glow& q : merged) {
+                    if (q.n[0] * g.n[0] + q.n[1] * g.n[1] + q.n[2] * g.n[2] < 0.95) continue;
+                    double plane = 0;
+                    bool beside = true;
+                    for (int c = 0; c < 3; ++c) {
+                        plane += q.n[c] * (g.mean(c) - q.mean(c));
+                        beside = beside && g.lo[c] < q.hi[c] + kBeside && g.hi[c] > q.lo[c] - kBeside;
+                    }
+                    if (beside && std::abs(plane) < 40.0) {
+                        into = &q;
+                        break;
+                    }
+                }
+                if (!into) {
+                    merged.push_back(g);
+                    continue;
+                }
+                into->w += g.w;
+                into->power += g.power;
+                into->spacing = std::max(into->spacing, g.spacing);
+                for (int c = 0; c < 3; ++c) {
+                    into->s[c] += g.s[c];
+                    into->e[c] += g.e[c];
+                    into->lo[c] = std::min(into->lo[c], g.lo[c]);
+                    into->hi[c] = std::max(into->hi[c], g.hi[c]);
+                }
+                for (int c = 0; c < 6; ++c) into->ss[c] += g.ss[c];
+            }
+            for (const Glow& g : merged) {
+                const double mu[3] = {g.mean(0), g.mean(1), g.mean(2)};
+                const double cov[3][3] = {{g.ss[0] / g.w - mu[0] * mu[0], g.ss[3] / g.w - mu[0] * mu[1], g.ss[4] / g.w - mu[0] * mu[2]},
+                                          {g.ss[3] / g.w - mu[0] * mu[1], g.ss[1] / g.w - mu[1] * mu[1], g.ss[5] / g.w - mu[1] * mu[2]},
+                                          {g.ss[4] / g.w - mu[0] * mu[2], g.ss[5] / g.w - mu[1] * mu[2], g.ss[2] / g.w - mu[2] * mu[2]}};
+                double nl[3] = {g.n[0], g.n[1], g.n[2]};
+                const double len = std::sqrt(nl[0] * nl[0] + nl[1] * nl[1] + nl[2] * nl[2]);
+                if (len < 1e-6) continue;
+                for (double& c : nl) c /= len;
+                // two ways along its plane, then those its glow spreads most and least along
+                const double up[3] = {std::abs(nl[1]) < 0.9 ? 0.0 : 1.0, std::abs(nl[1]) < 0.9 ? 1.0 : 0.0, 0.0};
+                double t1[3] = {nl[1] * up[2] - nl[2] * up[1], nl[2] * up[0] - nl[0] * up[2], nl[0] * up[1] - nl[1] * up[0]};
+                const double l1 = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+                for (double& c : t1) c /= l1;
+                const double t2[3] = {nl[1] * t1[2] - nl[2] * t1[1], nl[2] * t1[0] - nl[0] * t1[2], nl[0] * t1[1] - nl[1] * t1[0]};
+                const auto quad = [&](const double* a, const double* b) {
+                    double r = 0;
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j) r += a[i] * cov[i][j] * b[j];
+                    return r;
+                };
+                const double c11 = quad(t1, t1), c22 = quad(t2, t2), c12 = quad(t1, t2);
+                const double mid = 0.5 * (c11 + c22), dev = std::sqrt(0.25 * (c11 - c22) * (c11 - c22) + c12 * c12);
+                const double th = 0.5 * std::atan2(2.0 * c12, c11 - c22), cs = std::cos(th), sn = std::sin(th);
+                // (a texel sampled stands for a patch about as wide as the samples are apart)
+                const double patch = g.spacing * g.spacing / 12.0;
+                const double h1 = std::max(std::sqrt(3.0 * (std::max(mid + dev, 0.0) + patch)), 4.0);
+                const double h2 = std::max(std::sqrt(3.0 * (std::max(mid - dev, 0.0) + patch)), 4.0);
+                Lamp l{};
+                for (int c = 0; c < 3; ++c) {
+                    l.a1[c] = (cs * t1[c] + sn * t2[c]) * h1;
+                    l.a2[c] = (-sn * t1[c] + cs * t2[c]) * h2;
+                    l.c[c] = mu[c] + nl[c] * 2.0;  // (just off the face: the face itself behind it)
+                }
+                const double front[3] = {l.a1[1] * l.a2[2] - l.a1[2] * l.a2[1], l.a1[2] * l.a2[0] - l.a1[0] * l.a2[2], l.a1[0] * l.a2[1] - l.a1[1] * l.a2[0]};
+                if (front[0] * nl[0] + front[1] * nl[1] + front[2] * nl[2] < 0)
+                    for (double& c : l.a2) c = -c;
+                const double rect = 4.0 * h1 * h2;
+                for (int c = 0; c < 3; ++c) l.rgb[c] = float(g.e[c] / rect * kLampGain);
+                // (its light far off: as a point's, its power over pi times the distance squared)
+                const double dim = std::sqrt(g.power * kLampGain / (3.14159265 * 0.0016));
+                l.reach = std::clamp(dim, 500.0, 6000.0) + h1 + h2;
+                lamps.push_back(l);
+            }
+        };
+        make_lamps(raw);
+        // the street lamps (their light cones, which are not drawn): a lamp facing down at each
+        // cone's top, as large as the lamp's head; not where an emission map has one already
+        const size_t emit_lamps = lamps.size();
+        size_t cone_lamps = 0;
+        for (size_t ci = 0; ci + TrackMesh::kConeFloats <= mesh.cones.size(); ci += TrackMesh::kConeFloats) {
+            const float* q = mesh.cones.data() + ci;
+            bool taken = false;
+            for (size_t i = 0; i < emit_lamps && !taken; ++i) {
+                const double dx = lamps[i].c[0] - q[0], dy = lamps[i].c[1] - q[1], dz = lamps[i].c[2] - q[2];
+                taken = dx * dx + dy * dy + dz * dz < 300.0 * 300.0;
+            }
+            if (taken) continue;
             Lamp l{};
             for (int c = 0; c < 3; ++c) {
-                l.a1[c] = (cs * t1[c] + sn * t2[c]) * h1;
-                l.a2[c] = (-sn * t1[c] + cs * t2[c]) * h2;
-                l.c[c] = mu[c] + nl[c] * 2.0;  // (just off the face: the face itself behind it)
+                l.a1[c] = q[3 + c] * kStreetLampSize[0];
+                l.a2[c] = q[6 + c] * kStreetLampSize[1];
+                l.c[c] = q[c];
             }
-            const double front[3] = {l.a1[1] * l.a2[2] - l.a1[2] * l.a2[1], l.a1[2] * l.a2[0] - l.a1[0] * l.a2[2], l.a1[0] * l.a2[1] - l.a1[1] * l.a2[0]};
-            if (front[0] * nl[0] + front[1] * nl[1] + front[2] * nl[2] < 0)
+            l.c[1] -= kStreetLampSize[2];  // (under the head)
+            const double front = l.a1[2] * l.a2[0] - l.a1[0] * l.a2[2];  // (its y)
+            if (front > 0)
                 for (double& c : l.a2) c = -c;
-            const double rect = 4.0 * h1 * h2;
-            for (int c = 0; c < 3; ++c) l.rgb[c] = float(g.e[c] / rect * kLampGain);
-            // (its light far off: as a point's, its power over pi times the distance squared)
-            const double dim = std::sqrt(g.power * kLampGain / (3.14159265 * 0.0016));
-            l.reach = std::clamp(dim, 500.0, 6000.0) + h1 + h2;
+            for (int c = 0; c < 3; ++c) l.rgb[c] = kStreetLampRgb[c] * kStreetLampGain;
+            l.focus = kStreetLampFocus;
+            const double power = 4.0 * kStreetLampSize[0] * kStreetLampSize[1] * kStreetLampGain * (0.3 * kStreetLampRgb[0] + 0.59 * kStreetLampRgb[1] + 0.11 * kStreetLampRgb[2]);
+            l.reach = std::clamp(std::sqrt(power / (3.14159265 * 0.0016)), 500.0, 6000.0) + kStreetLampSize[0] + kStreetLampSize[1];
+            lamps.push_back(l);
+            ++cone_lamps;
+        }
+        if (cone_lamps) SDL_Log("hardware renderer: %zu street lamps in place of their light cones", cone_lamps);
+        // (ours) the floodlights (core/flood_lights.h): a lamp just in front of each one's disc,
+        // as large, shining where it is aimed, in a cone (focus: a tenth as bright at its edge)
+        for (size_t fi = 0; fi + TrackMesh::kFloodFloats <= mesh.floods.size(); fi += TrackMesh::kFloodFloats) {
+            const float* q = mesh.floods.data() + fi;
+            const double aim[3] = {q[3], q[4], q[5]};
+            const double up[3] = {0, 1, 0}, side[3] = {1, 0, 0};
+            const double* other = std::fabs(aim[1]) < 0.9 ? up : side;
+            double a1[3] = {aim[1] * other[2] - aim[2] * other[1], aim[2] * other[0] - aim[0] * other[2], aim[0] * other[1] - aim[1] * other[0]};
+            const double l1 = std::sqrt(a1[0] * a1[0] + a1[1] * a1[1] + a1[2] * a1[2]);
+            for (double& c : a1) c /= l1;
+            const double a2[3] = {aim[1] * a1[2] - aim[2] * a1[1], aim[2] * a1[0] - aim[0] * a1[2], aim[0] * a1[1] - aim[1] * a1[0]};
+            Lamp l{};
+            // (a square inside the disc, as bright whatever the size)
+            const double half = q[12] * 0.35, per_area = double(kFloodDisc) * kFloodDisc / (4.0 * half * half);
+            for (int c = 0; c < 3; ++c) {
+                l.c[c] = q[c] + aim[c] * 30.0;
+                l.a1[c] = a1[c] * half;
+                l.a2[c] = a2[c] * half;
+            }
+            // (a1 x a2: the way it shines)
+            const double front[3] = {l.a1[1] * l.a2[2] - l.a1[2] * l.a2[1], l.a1[2] * l.a2[0] - l.a1[0] * l.a2[2], l.a1[0] * l.a2[1] - l.a1[1] * l.a2[0]};
+            if (front[0] * aim[0] + front[1] * aim[1] + front[2] * aim[2] < 0)
+                for (double& c : l.a2) c = -c;
+            for (int c = 0; c < 3; ++c) l.rgb[c] = float(q[6 + c] / 255.0 * q[9] * kFloodGain * per_area);
+            const double edge = std::cos(double(q[10]) * 0.5 * 3.14159265 / 180.0);
+            l.focus = std::clamp(std::log(0.1) / std::log(std::clamp(edge, 0.01, 0.9999)), 0.5, 2000.0);
+            const double power = double(kFloodDisc) * kFloodDisc * kFloodGain * double(q[9]) * (0.3 * q[6] + 0.59 * q[7] + 0.11 * q[8]) / 255.0;
+            l.reach = std::clamp(std::sqrt(power / (3.14159265 * 0.0016)), 500.0, 24000.0) + half;
+            l.lift = 12.0;  // (low over the road: its bumps do not shadow it)
+            if (floods_ok && csm_prog && mesh_ok && int(floods.size()) < kMaxFloods) {
+                l.flood = int(floods.size());
+                Flood s{};
+                for (int c = 0; c < 3; ++c) s.at[c] = l.c[c], s.way[c] = aim[c], s.side[c] = a1[c];
+                s.reach = l.reach;
+                const double cs = std::pow(0.002, 1.0 / l.focus);
+                s.tan = std::clamp(std::sqrt(1.0 - cs * cs) / cs, 0.05, 2.5);  // (at most 136 degrees across)
+                floods.push_back(s);
+                floods_stale = true;
+            }
             lamps.push_back(l);
         }
+        if (!mesh.floods.empty()) SDL_Log("hardware renderer: %zu floodlights", mesh.floods.size() / TrackMesh::kFloodFloats);
+        // (ours) the animated emission maps' lamps, after the others
+        anim_lamps.clear();
+        anim_lamps_on.clear();
+        for (const AnimGroup& q : groups_anim) {
+            const size_t from = lamps.size();
+            make_lamps(q.raw);
+            const auto& pic = emit_pic[size_t(q.mi)];
+            for (size_t i = from; i < lamps.size(); ++i) {
+                // (a lamp the same in another picture of the material: one lamp, on in both)
+                AnimLamp* same = nullptr;
+                for (AnimLamp& b : anim_lamps) {
+                    const Lamp& o = lamps[b.lamp];
+                    if (b.word == q.word && b.on.size() == pic.size() && std::memcmp(o.c, lamps[i].c, sizeof o.c) == 0 && std::memcmp(o.a1, lamps[i].a1, sizeof o.a1) == 0 &&
+                        std::memcmp(o.a2, lamps[i].a2, sizeof o.a2) == 0 && std::memcmp(o.rgb, lamps[i].rgb, sizeof o.rgb) == 0)
+                        same = &b;
+                }
+                if (same) {
+                    for (size_t f = 0; f < pic.size(); ++f) same->on[f] = same->on[f] || pic[f] == q.pic;
+                    lamps.erase(lamps.begin() + std::ptrdiff_t(i));
+                    --i;
+                    continue;
+                }
+                AnimLamp a{};
+                a.lamp = i;
+                a.word = q.word;
+                a.on.resize(pic.size());
+                for (size_t f = 0; f < pic.size(); ++f) a.on[f] = pic[f] == q.pic ? 1 : 0;
+                for (int c = 0; c < 3; ++c) a.rgb[c] = lamps[i].rgb[c];
+                lamps[i].anim = int(anim_lamps.size());
+                anim_lamps.push_back(std::move(a));
+            }
+        }
+        if (!anim_lamps.empty()) SDL_Log("hardware renderer: %zu lamps of animated emission maps", anim_lamps.size());
+        anim_lamps_on.assign(anim_lamps.size(), 2);
         if (baked_ok) start_bake(mesh);
         if (lamps.empty()) return;
         // the grid
         double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
         for (const Lamp& l : lamps) {
+            if (l.flood >= 0) continue;  // (floods_at)
             lo[0] = std::min(lo[0], l.c[0] - l.reach), hi[0] = std::max(hi[0], l.c[0] + l.reach);
             lo[1] = std::min(lo[1], l.c[2] - l.reach), hi[1] = std::max(hi[1], l.c[2] + l.reach);
         }
+        if (lo[0] > hi[0]) lo[0] = lo[1] = 0.0, hi[0] = hi[1] = 1.0;  // (floodlights alone)
         const double cell = std::max({1024.0, (hi[0] - lo[0]) / 512.0, (hi[1] - lo[1]) / 512.0});
         const int gw = int(std::ceil((hi[0] - lo[0]) / cell)), gh = int(std::ceil((hi[1] - lo[1]) / cell));
         std::vector<std::vector<int32_t>> cells(size_t(gw) * size_t(gh));
         for (size_t i = 0; i < lamps.size(); ++i) {
             const Lamp& l = lamps[i];
+            if (l.flood >= 0) continue;
             const int x0 = std::max(0, int((l.c[0] - l.reach - lo[0]) / cell)), x1 = std::min(gw - 1, int((l.c[0] + l.reach - lo[0]) / cell));
             const int z0 = std::max(0, int((l.c[2] - l.reach - lo[1]) / cell)), z1 = std::min(gh - 1, int((l.c[2] + l.reach - lo[1]) / cell));
             for (int z = z0; z <= z1; ++z)
@@ -2107,7 +2665,7 @@ struct GlScene::Impl {
             most = std::max(most, cells[k].size());
         }
         constexpr int kRow = 1024;  // (as in the shader)
-        std::vector<float> data(((lamps.size() * 4 + kRow - 1) / kRow) * kRow * 4, 0.0f);
+        std::vector<float> data((((lamps.size() + floods.size()) * 4 + kRow - 1) / kRow) * kRow * 4, 0.0f);
         for (size_t i = 0; i < lamps.size(); ++i) {
             const Lamp& l = lamps[i];
             float* q = data.data() + i * 16;
@@ -2118,6 +2676,25 @@ struct GlScene::Impl {
                 q[12 + c] = l.rgb[c];
             }
             q[3] = float(l.reach);
+            q[15] = float(l.focus);
+        }
+        // (ours) the floodlights, after them (floods_at in the shader)
+        floods_at = int(lamps.size()) * 4;
+        for (const Lamp& l : lamps) {
+            if (l.flood < 0) continue;
+            const Flood& s = floods[size_t(l.flood)];
+            float* q = data.data() + (lamps.size() + size_t(l.flood)) * 16;
+            const double area = 4.0 * std::sqrt(l.a1[0] * l.a1[0] + l.a1[1] * l.a1[1] + l.a1[2] * l.a1[2]) * std::sqrt(l.a2[0] * l.a2[0] + l.a2[1] * l.a2[1] + l.a2[2] * l.a2[2]);
+            for (int c = 0; c < 3; ++c) {
+                q[c] = float(s.at[c]);
+                q[4 + c] = float(s.way[c]);
+                q[8 + c] = float(s.side[c]);
+                q[12 + c] = float(l.rgb[c] * area);
+            }
+            q[3] = float(s.reach);
+            q[7] = float(l.focus);
+            q[11] = float(s.tan);
+            q[15] = float(area);
         }
         list.resize(((list.size() + kRow - 1) / kRow) * kRow + (list.empty() ? kRow : 0), 0);
         if (!lamp_tex[0]) glGenTextures(3, lamp_tex);
@@ -2140,8 +2717,44 @@ struct GlScene::Impl {
         lamp_grid_at[2] = float(1.0 / cell);
         SDL_Log("hardware renderer: %zu lamps from %zu glowing faces; a grid of %dx%d cells of %.0f, up to %zu lamps in one", lamps.size(), raw.size(), gw, gh, cell, most);
     }
+    // (ours) the animated lamps this picture: on or off as their material's frame (the live lamps'
+    // colours, and the patches' when the light is baked)
+    void anim_frame(int32_t anim_counter) {
+        for (size_t i = 0; i < anim_lamps.size() && i < anim_lamps_on.size(); ++i) {
+            const AnimLamp& a = anim_lamps[i];
+            if (a.on.empty()) continue;
+            const int f = std::clamp(material_frame(int(a.on.size()), a.word, anim_counter), 0, int(a.on.size()) - 1);
+            const uint8_t on = a.on[size_t(f)];
+            if (anim_lamps_on[i] == on) continue;
+            anim_lamps_on[i] = on;
+            const float rgb[4] = {on ? a.rgb[0] : 0.0f, on ? a.rgb[1] : 0.0f, on ? a.rgb[2] : 0.0f, float(lamps[a.lamp].focus)};
+            constexpr int kRow = 1024;  // (as in the shader)
+            if (lamp_tex[0]) {
+                const int at = int(a.lamp) * 4 + 3;
+                gl::ActiveTexture(GLenum(GL_TEXTURE0 + kLampUnit));
+                glBindTexture(GL_TEXTURE_2D, lamp_tex[0]);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, at % kRow, at / kRow, 1, 1, GL_RGBA, GL_FLOAT, rgb);
+            }
+            if (pdata_at[0] > 0 && patch_tex[1]) {
+                int32_t bits[4]{};
+                std::memcpy(bits, rgb, sizeof bits);
+                bits[3] = 0;
+                gl::ActiveTexture(GLenum(GL_TEXTURE0 + kPatchUnit + 1));
+                glBindTexture(GL_TEXTURE_2D, patch_tex[1]);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, int(i) % kRow, int(i) / kRow, 1, 1, GL_RGBA_INTEGER, GL_INT, bits);
+            }
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
+    // (ours) the cars' headlights this picture (SceneFrame::headlights; none in the cube's faces)
+    static constexpr int kMaxHeadlights = 16;
+    static constexpr float kHeadlightPower = 1.2e7f;
+    float hl_reach = 18000.0f;  // (--headlight-reach)
+    int hl_now = 0;
+    float hl_data[kMaxHeadlights * 8]{};
     // the lighting's uniforms for the program in use, seen from cam (csm: the cascades too)
-    void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm) {
+    // (way: the way it looks, if it is one view: flood_mask)
+    void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm, const float* way = nullptr) {
         if (l.u_lighting < 0) return;
         gl::Uniform1f(l.u_lighting, lighting);
         gl::Uniform1f(l.u_lamps_only, lighting > 0 && lamps_only ? 1.0f : 0.0f);
@@ -2162,6 +2775,15 @@ struct GlScene::Impl {
         gl::Uniform4f(l.u_lgrid, lamp_grid_at[0], lamp_grid_at[1], lamp_grid_at[2], 0.0f);
         gl::Uniform2i(l.u_lgrid_n, lamp_grid[0], lamp_grid[1]);
         gl::Uniform1i(l.u_baked, baked ? 1 : 0);
+        if (l.u_pdata_at >= 0) gl::Uniform2i(l.u_pdata_at, baked ? pdata_at[0] : 0, baked ? pdata_at[1] : 0);
+        if (l.u_floods >= 0) {
+            gl::Uniform2i(l.u_floods, floods_at, int(floods.size()));
+            gl::Uniform1i(l.u_flood_mask, flood_mask(cam, way));
+        }
+        if (l.u_hl_n >= 0) {
+            gl::Uniform1i(l.u_hl_n, hl_now);
+            if (hl_now > 0) gl::Uniform4fv(l.u_hl, hl_now * 2, hl_data);
+        }
         if (l.u_csm_end < 0) return;
         const bool on = csm && csm_ready;
         gl::Uniform4f(l.u_csm_end, kCsmEnd[0], kCsmEnd[1], kCsmEnd[2], kCsmEnd[3]);
@@ -2590,6 +3212,7 @@ struct GlScene::Impl {
     // replacement textures (core/texture_pack.h); remade when they change
     std::shared_ptr<const TexturePack> pack;
     bool pack_changed = false;
+    std::shared_ptr<const FloodFrame> flood_frame;  // (set_flood_frame; its entries: the two after the materials')
     size_t replaced = 0;
     struct Group {
         GLuint tex = 0;
@@ -2602,9 +3225,14 @@ struct GlScene::Impl {
         int tint_layer = -1;   // its frames tinted (tint layers: the player's car), after the others
         int gloss_layer = -1;  // its frames' gloss maps (TexturePack::load_gloss), after those
         int emit_layer = -1;   // its frames' emission maps (TexturePack::load_emit), after those
+        bool bloom = false;    // its frames' glow maps (TexturePack::load_bloom) after the emission maps
     };
     // (ours) each material's first emission map (premultiplied, at its scale), for the lamps
     std::vector<RgbaImage> emit_cpu;
+    // (ours) those whose emission maps differ between frames: each frame's picture (empty: no glow),
+    // the picture each frame shows (distinct ones numbered from 0) and a frame showing each
+    std::vector<std::vector<RgbaImage>> emit_cpu_frames;
+    std::vector<std::vector<int>> emit_pic, emit_pic_frame;
     std::vector<int> emit_scale;
     std::vector<Entry> entries;  // by material index
     // What a change of palette alone needs (repalette): per material, the palette indices its
@@ -2707,6 +3335,7 @@ struct GlScene::Impl {
             mesh_serial = mesh.serial;
             fill_buffer_texture(0, mesh.tris.data(), mesh.tris.size() * sizeof(float));
             fill_buffer_texture(1, mesh.parts.data(), mesh.parts.size() * sizeof(float));
+            mesh_glow = !mesh.floods.empty();
         }
         ensure_mats();
     }
@@ -2716,6 +3345,11 @@ struct GlScene::Impl {
         std::vector<float> m;
         for (size_t i = 0; i < entries.size(); ++i) {
             const Entry& e = entries[i];
+            if (i >= lib->materials().size()) {  // (the floodlights' picture: a card with no gloss)
+                const float pw = float(flood_frame->color.width), ph = float(flood_frame->color.height);
+                m.insert(m.end(), {float(e.group), float(e.layer), 1.0f, float(e.bloom ? -(e.emit_layer + 1) : e.emit_layer + 1), e.lw, e.lh, pw, ph, -1.0f, -1.0f, 0.0f, 0.0f});
+                continue;
+            }
             const Material& mat = lib->materials()[i];
             // (which of its first frames have a gloss map: so many bits a float holds exactly)
             int gloss = 0;
@@ -2731,7 +3365,7 @@ struct GlScene::Impl {
                     for (int u = 0; u < mat.width; ++u) holes += lib->texel(mat, u, v, 0) == 0;
                 if (float(holes) < kSolidHoles * float(mat.width) * float(mat.height)) solid = -1.0f;
             }
-            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), float(e.emit_layer + 1), e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
+            m.insert(m.end(), {float(e.group), float(e.layer), float(e.frames), float(e.bloom ? -(e.emit_layer + 1) : e.emit_layer + 1), e.lw, e.lh, float(std::max(1, mat.width)), float(std::max(1, mat.height)), float(e.tint_layer),
                                float(e.gloss_layer), float(gloss), matte ? 1.0f : solid});
         }
         fill_buffer_texture(2, m.data(), m.size() * sizeof(float));
@@ -2763,9 +3397,146 @@ struct GlScene::Impl {
         if (ms_depth) gl::DeleteRenderbuffers(1, &ms_depth);
         fbo = color = depth = ms_fbo = ms_color = ms_depth = 0;
         free_blur();
+        free_bloom();
         w = h = samples = 0;
         drawn = false;
     }
+
+    // (ours) The bloom (_bloom glow maps, set_bloom): each pixel's glow drawn beside the picture
+    // (the track's and the moving objects' faces that have a glow map, again, where they are what
+    // shows), then made soft and wide (a chain of smaller pictures, down and up) and added on.
+    float bloom_strength = 1.0f;
+    bool bloom_any = false;  // some material has a glow map (else none of this is done)
+    bool mesh_glow = false;  // (ours) the mesh has floodlights' discs, which glow
+    bool bloom_ok = false;
+    GLuint bloom_tex = 0, bloom_fbo = 0, bloom_ms = 0, bloom_down = 0, bloom_up = 0;
+    GLint bloom_down_loc[2]{-1, -1}, bloom_up_loc[3]{-1, -1, -1};
+    GLint bloom_track_loc = -1, bloom_object_loc = -1;
+    static constexpr int kBloomLevels = 10;
+    GLuint bloom_chain[kBloomLevels]{}, bloom_chain_fbo[kBloomLevels]{};
+    int bloom_w[kBloomLevels]{}, bloom_h[kBloomLevels]{}, bloom_levels = 0;
+    void free_bloom() {
+        if (bloom_fbo) gl::DeleteFramebuffers(1, &bloom_fbo);
+        if (bloom_tex) glDeleteTextures(1, &bloom_tex);
+        if (bloom_ms) gl::DeleteRenderbuffers(1, &bloom_ms);
+        for (int i = 0; i < kBloomLevels; ++i) {
+            if (bloom_chain_fbo[i]) gl::DeleteFramebuffers(1, &bloom_chain_fbo[i]);
+            if (bloom_chain[i]) glDeleteTextures(1, &bloom_chain[i]);
+            bloom_chain_fbo[i] = bloom_chain[i] = 0;
+        }
+        bloom_fbo = bloom_tex = bloom_ms = 0;
+        bloom_levels = 0;
+        bloom_ok = false;
+    }
+    bool ensure_bloom() {
+        if (bloom_ok) return true;
+        if (!fbo) return false;
+        const auto linear = [](GLuint t) {
+            glBindTexture(GL_TEXTURE_2D, t);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        };
+        bloom_tex = make_texture_2d(GL_RGBA16F, w, h, GL_RGBA, GL_FLOAT, nullptr);
+        linear(bloom_tex);
+        gl::GenFramebuffers(1, &bloom_fbo);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, bloom_fbo);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloom_tex, 0);
+        bool ok = gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        // (the glow beside the picture: drawn into with glDrawBuffers)
+        if (samples) {
+            gl::GenRenderbuffers(1, &bloom_ms);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, bloom_ms);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA16F, w, h);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
+            gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_RENDERBUFFER, bloom_ms);
+        } else {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, bloom_tex, 0);
+        }
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        // the chain: halves down to about an 11th of the picture's height (as wide a halo, in parts
+        // of the picture, at any size)
+        bloom_levels = std::clamp(int(std::log2(double(h) / 11.0)), 2, kBloomLevels);
+        int cw = w, ch = h;
+        for (int i = 0; i < bloom_levels && ok; ++i) {
+            cw = std::max(1, (cw + 1) / 2);
+            ch = std::max(1, (ch + 1) / 2);
+            bloom_w[i] = cw;
+            bloom_h[i] = ch;
+            bloom_chain[i] = make_texture_2d(GL_RGBA16F, cw, ch, GL_RGBA, GL_FLOAT, nullptr);
+            linear(bloom_chain[i]);
+            gl::GenFramebuffers(1, &bloom_chain_fbo[i]);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, bloom_chain_fbo[i]);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloom_chain[i], 0);
+            ok = gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        }
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (ok && !bloom_down) {
+            bloom_down = gl::make_program("bloom down", vertex_source(kSkyVs, false).c_str(), kBloomDownFs);
+            bloom_up = gl::make_program("bloom up", vertex_source(kSkyVs, false).c_str(), kBloomUpFs);
+            if (bloom_down && bloom_up) {
+                gl::UseProgram(bloom_down);
+                gl::Uniform1i(gl::GetUniformLocation(bloom_down, "u_src"), 0);
+                bloom_down_loc[0] = gl::GetUniformLocation(bloom_down, "u_src_size");
+                bloom_down_loc[1] = gl::GetUniformLocation(bloom_down, "u_dst_size");
+                gl::UseProgram(bloom_up);
+                gl::Uniform1i(gl::GetUniformLocation(bloom_up, "u_src"), 0);
+                bloom_up_loc[0] = gl::GetUniformLocation(bloom_up, "u_src_size");
+                bloom_up_loc[1] = gl::GetUniformLocation(bloom_up, "u_dst_size");
+                bloom_up_loc[2] = gl::GetUniformLocation(bloom_up, "u_gain");
+            }
+        }
+        if (!ok || !bloom_down || !bloom_up) {
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no bloom");
+            free_bloom();
+            bloom_strength = 0;
+            return false;
+        }
+        bloom_ok = true;
+        return true;
+    }
+    // The glow made soft and wide and added onto the picture (fbo's, resolved).
+    void draw_bloom(const SceneFrame& f) {
+        const gl::GpuZone z("bloom");
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        gl::BindVertexArray(sky_vao);
+        gl::ActiveTexture(GL_TEXTURE0);
+        // down
+        glDisable(GL_BLEND);
+        gl::UseProgram(bloom_down);
+        for (int i = 0; i < bloom_levels; ++i) {
+            const int sw = i ? bloom_w[i - 1] : f.width, sh = i ? bloom_h[i - 1] : f.height;
+            gl::BindFramebuffer(GL_FRAMEBUFFER, bloom_chain_fbo[i]);
+            glViewport(0, 0, bloom_w[i], bloom_h[i]);
+            glBindTexture(GL_TEXTURE_2D, i ? bloom_chain[i - 1] : bloom_tex);
+            gl::Uniform2f(bloom_down_loc[0], float(sw), float(sh));
+            gl::Uniform2f(bloom_down_loc[1], float(bloom_w[i]), float(bloom_h[i]));
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        // up, each step added to the one above, and the largest onto the picture: as bright, all
+        // told, as the strength (each step's glow about as bright as the one it came from)
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        gl::UseProgram(bloom_up);
+        for (int i = bloom_levels - 1; i >= 0; --i) {
+            const bool last = i == 0;
+            gl::BindFramebuffer(GL_FRAMEBUFFER, last ? fbo : bloom_chain_fbo[i - 1]);
+            const int dw = last ? f.width : bloom_w[i - 1], dh = last ? f.height : bloom_h[i - 1];
+            glViewport(0, 0, dw, dh);
+            glBindTexture(GL_TEXTURE_2D, bloom_chain[i]);
+            gl::Uniform2f(bloom_up_loc[0], float(bloom_w[i]), float(bloom_h[i]));
+            gl::Uniform2f(bloom_up_loc[1], float(dw), float(dh));
+            gl::Uniform1f(bloom_up_loc[2], last ? kBloomGain * bloom_strength / float(bloom_levels) : kBloomSpread);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glDisable(GL_BLEND);
+        gl::BindVertexArray(0);
+        glViewport(0, 0, f.width, f.height);
+    }
+    static constexpr float kBloomGain = 1.6f;    // (the glow, all its steps told, against its maps)
+    static constexpr float kBloomSpread = 1.3f;  // (each smaller step's part of it, against the one above: the wide halo)
 
     // The motion blur (ours): the road's 1 / z and how much of a pixel it covers (the mask, drawn
     // with the picture's samples, then resolved), and a copy of the picture to blur from.
@@ -3422,6 +4193,10 @@ struct GlScene::Impl {
         entries.assign(mats.size(), Entry{});
         mades.assign(mats.size(), Made{});
         emit_cpu.assign(mats.size(), RgbaImage{});
+        emit_cpu_frames.assign(mats.size(), {});
+        emit_pic.assign(mats.size(), {});
+        emit_pic_frame.assign(mats.size(), {});
+        bloom_any = false;
         emit_scale.assign(mats.size(), 1);
         lamps_stale = true;
         build_textures(t, t0);
@@ -3628,7 +4403,10 @@ struct GlScene::Impl {
         };
         std::vector<std::vector<std::vector<std::pair<int, RgbaImage>>>> layers(mats.size());
         std::vector<std::vector<RgbaImage>> gloss(mats.size());  // (empty images: frames without one)
-        std::vector<std::vector<RgbaImage>> emit(mats.size());   // (the same)
+        std::vector<std::vector<RgbaImage>> emit(mats.size());   // (the same; their alpha: the full-brightness map)
+        std::vector<char> emit_lights(mats.size(), 0);           // (an emission map of its own: it makes lamps)
+        std::vector<std::vector<RgbaImage>> lamp_maps(mats.size());  // (with _light maps: what makes the lamps, emission and light maps added; else the emission maps)
+        std::vector<std::vector<RgbaImage>> bloom(mats.size());  // (the glow maps, premultiplied; empty images: none)
         if (pack && !pack->empty()) {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
@@ -3641,11 +4419,46 @@ struct GlScene::Impl {
                 std::vector<RgbaImage> imgs(static_cast<size_t>(frames));
                 std::vector<std::vector<std::pair<int, RgbaImage>>> lay(static_cast<size_t>(frames));
                 int s = 1;
-                bool any = false, any_layers = false, any_gloss = false, any_emit = false;
-                std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames));
+                bool any = false, any_layers = false, any_gloss = false, any_emit = false, any_fb = false, any_bloom = false;
+                std::vector<RgbaImage> gl_imgs(static_cast<size_t>(frames)), em_imgs(static_cast<size_t>(frames)), fb_imgs(static_cast<size_t>(frames));
+                std::vector<RgbaImage> bl_imgs(static_cast<size_t>(frames)), li_imgs(static_cast<size_t>(frames));
+                bool any_light = false;
+                // (a frame without an _emit, _fullbright or _bloom map of its own takes that of another
+                // frame showing the same picture before the one for all frames: the frame list often
+                // repeats pictures, which texextract writes once)
+                const auto same_picture = [&](int f, auto own) {
+                    if (own(h, f)) return f;
+                    for (int k = 0; k < frames; ++k)
+                        if (k != f && m.frame_pixels[size_t(k)] == m.frame_pixels[size_t(f)] && own(h, k)) return k;
+                    return f;
+                };
                 for (int f = 0; f < frames; ++f) {
-                    if (pack->has_emit(h, f)) {
-                        if (auto img = pack->load_emit(h, f); img && img->width > 0 && img->height > 0) {
+                    const int fb_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_fullbright(hh, k); });
+                    const int bl_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_bloom(hh, k); });
+                    const int em_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_emit(hh, k); });
+                    const int li_f = same_picture(f, [&](uint64_t hh, int k) { return pack->own_light(hh, k); });
+                    if (pack->has_light(h, li_f)) {
+                        if (auto img = pack->load_light(h, li_f); img && img->width > 0 && img->height > 0) {
+                            li_imgs[size_t(f)] = std::move(*img);
+                            any_light = true;
+                        }
+                    }
+                    if (pack->has_bloom(h, bl_f)) {
+                        if (auto img = pack->load_bloom(h, bl_f); img && img->width > 0 && img->height > 0) {
+                            s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
+                            bl_imgs[size_t(f)] = std::move(*img);
+                            any_bloom = true;
+                        }
+                    }
+                    if (pack->has_fullbright(h, fb_f)) {
+                        if (auto img = pack->load_fullbright(h, fb_f); img && img->width > 0 && img->height > 0) {
+                            s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
+                            fb_imgs[size_t(f)] = std::move(*img);
+                            any_fb = true;
+                        }
+                    }
+                    if (pack->has_emit(h, em_f)) {
+                        if (auto img = pack->load_emit(h, em_f); img && img->width > 0 && img->height > 0) {
                             s = std::max(s, std::clamp(int(std::lround(double(img->width) / m.width)), 1, 16));
                             em_imgs[size_t(f)] = std::move(*img);
                             any_emit = true;
@@ -3709,7 +4522,7 @@ struct GlScene::Impl {
                     imgs[size_t(f)] = std::move(*img);
                     any = true;
                 }
-                if (!any && !any_layers && !any_gloss && !any_emit) return;
+                if (!any && !any_layers && !any_gloss && !any_emit && !any_fb && !any_bloom && !any_light) return;
                 const bool holes = texture_has_holes(m);
                 mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
@@ -3733,7 +4546,56 @@ struct GlScene::Impl {
                         for (size_t i = 0; i + 3 < img.pixels.size(); i += 4)  // (premultiplied: black or clear gives no light)
                             for (int c = 0; c < 3; ++c) img.pixels[i + size_t(c)] = uint8_t((img.pixels[i + size_t(c)] * img.pixels[i + 3] + 127) / 255);
                     }
+                }
+                if (any_light) {
+                    // (ours) the light maps: lamps alone, the emission maps' light added to theirs
+                    std::vector<RgbaImage> lm(static_cast<size_t>(frames));
+                    for (int f = 0; f < frames; ++f) {
+                        RgbaImage li = li_imgs[size_t(f)];
+                        const RgbaImage& em = em_imgs[size_t(f)];
+                        if (!li.pixels.empty()) {
+                            li = resample(li, m.width * s, m.height * s);
+                            for (size_t i = 0; i + 3 < li.pixels.size(); i += 4)  // (premultiplied, as the emission maps)
+                                for (int c = 0; c < 3; ++c) li.pixels[i + size_t(c)] = uint8_t((li.pixels[i + size_t(c)] * li.pixels[i + 3] + 127) / 255);
+                        }
+                        if (li.pixels.empty()) lm[size_t(f)] = em;
+                        else {
+                            if (!em.pixels.empty())
+                                for (size_t i = 0; i + 3 < li.pixels.size() && i + 3 < em.pixels.size(); i += 4)
+                                    for (int c = 0; c < 3; ++c) li.pixels[i + size_t(c)] = uint8_t(std::min(255, li.pixels[i + size_t(c)] + em.pixels[i + size_t(c)]));
+                            lm[size_t(f)] = std::move(li);
+                        }
+                    }
+                    lamp_maps[mi] = std::move(lm);
+                    emit_lights[mi] = 1;
+                }
+                if (any_emit || any_fb) {
+                    // (the emission map's alpha: the full-brightness map, nothing where there is none)
+                    for (int f = 0; f < frames; ++f) {
+                        RgbaImage& img = em_imgs[size_t(f)];
+                        const RgbaImage& fb = fb_imgs[size_t(f)];
+                        if (img.pixels.empty() && fb.pixels.empty()) continue;
+                        if (img.pixels.empty()) {
+                            img.width = m.width * s;
+                            img.height = m.height * s;
+                            img.pixels.assign(size_t(img.width) * size_t(img.height) * 4, 0);
+                        }
+                        if (fb.pixels.empty()) {
+                            for (size_t i = 3; i < img.pixels.size(); i += 4) img.pixels[i] = 0;
+                            continue;
+                        }
+                        const RgbaImage mask = resample(fb, img.width, img.height);
+                        for (size_t i = 3; i < img.pixels.size(); i += 4) img.pixels[i] = mask.pixels[i];
+                    }
                     emit[mi] = std::move(em_imgs);
+                    emit_lights[mi] = any_emit || any_light;
+                }
+                if (any_bloom) {
+                    // (the glow maps' layers follow the emission maps', which they need: none, if there are none)
+                    for (RgbaImage& img : bl_imgs)
+                        if (!img.pixels.empty()) img = resample(img, m.width * s, m.height * s);
+                    bloom[mi] = std::move(bl_imgs);
+                    if (emit[mi].empty()) emit[mi].assign(size_t(frames), RgbaImage{});
                 }
                 repl[mi] = std::move(imgs);
                 if (any_layers) layers[mi] = std::move(lay);
@@ -3777,6 +4639,9 @@ struct GlScene::Impl {
             want[mi] = {pot(m.width * scale[mi]), pot(m.height * scale[mi])};
             count[want[mi]] += std::max(1, int(m.frame_pixels.size()));
         }
+        // (the floodlights' picture: front, brightness, bloom, back)
+        const std::pair<int, int> flood_want = flood_frame ? std::pair{pot(flood_frame->color.width), pot(flood_frame->color.height)} : std::pair{0, 0};
+        if (flood_frame) count[flood_want] += 4;
         std::map<std::pair<int, int>, std::pair<int, int>> into;  // size -> the layer size used
         for (const auto& c : count) into[c.first] = c.first;
         for (;;) {
@@ -3830,6 +4695,28 @@ struct GlScene::Impl {
                 entries[mi].emit_layer = g.layers;
                 g.layers += frames;
             }
+            if (!bloom[mi].empty()) {
+                entries[mi].bloom = true;
+                g.layers += frames;
+                bloom_any = true;
+            }
+        }
+        if (flood_frame) {
+            const std::pair<int, int> size = into[flood_want];
+            auto it = group_of.find(size);
+            if (it == group_of.end()) {
+                it = group_of.emplace(size, int(groups.size())).first;
+                groups.push_back({0, size.first, size.second, 0});
+            }
+            Group& g = groups[size_t(it->second)];
+            Entry front{it->second, g.layers, 1, float(g.w), float(g.h)}, back = front;
+            front.emit_layer = g.layers + 1;
+            front.bloom = !flood_frame->bloom.pixels.empty();
+            bloom_any = bloom_any || front.bloom;
+            back.layer = g.layers + 3;
+            g.layers += 4;
+            entries.push_back(front);
+            entries.push_back(back);
         }
         std::vector<std::vector<uint8_t>> pixels(groups.size());  // per group, all layers
         for (size_t gi = 0; gi < groups.size(); ++gi)
@@ -3872,6 +4759,17 @@ struct GlScene::Impl {
             }
         };
         parallel(mats.size(), make);
+        if (flood_frame) {
+            const Entry& e = entries[mats.size()];
+            const Group& g = groups[size_t(e.group)];
+            const RgbaImage* layer[4] = {&flood_frame->color, &flood_frame->bright, &flood_frame->bloom, &flood_frame->back};
+            for (size_t k = 0; k < 4; ++k) {
+                if (layer[k]->pixels.empty()) continue;
+                std::vector<uint8_t> px = layer[k]->pixels;
+                if (k == 0 || k == 3) dilate(px.data(), layer[k]->width, layer[k]->height);
+                tile(pixels[size_t(e.group)].data() + (size_t(e.layer) + k) * size_t(g.w) * size_t(g.h) * 4, g, px.data(), layer[k]->width, layer[k]->height);
+            }
+        }
         parallel(mats.size(), [&](size_t mi) {
             if (gloss[mi].empty()) return;
             const Entry& e = entries[mi];
@@ -3896,17 +4794,57 @@ struct GlScene::Impl {
         }
         // the emission maps (frames without one: nothing)
         parallel(mats.size(), [&](size_t mi) {
-            if (emit[mi].empty()) return;
+            if (emit[mi].empty() && lamp_maps[mi].empty()) return;
             const Entry& e = entries[mi];
             const Group& g = groups[size_t(e.group)];
             for (size_t f = 0; f < emit[mi].size(); ++f) {
                 const RgbaImage& img = emit[mi][f];
                 if (img.pixels.empty()) continue;
                 tile(pixels[size_t(e.group)].data() + size_t(e.emit_layer + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
-                if (emit_cpu[mi].pixels.empty()) {
+            }
+            // what makes its lamps: the emission maps, or with light maps those added to them
+            const std::vector<RgbaImage>& lit = lamp_maps[mi].empty() ? emit[mi] : lamp_maps[mi];
+            for (const RgbaImage& img : lit)
+                if (!img.pixels.empty() && emit_cpu[mi].pixels.empty() && emit_lights[mi]) {
                     emit_cpu[mi] = img;
                     emit_scale[mi] = scale[mi];
                 }
+            // (ours) a glow that changes from frame to frame: each picture's lamps of their own
+            if (emit_lights[mi] && lit.size() > 1) {
+                const auto none = [](const RgbaImage& i) {
+                    for (size_t k = 0; k + 3 < i.pixels.size(); k += 4)
+                        if (i.pixels[k] | i.pixels[k + 1] | i.pixels[k + 2]) return false;
+                    return true;
+                };
+                // (the same glow: none in either, or the same colours)
+                const auto glow = [&](const RgbaImage& a, const RgbaImage& b) {
+                    const bool na = none(a), nb = none(b);
+                    if (na || nb) return na == nb;
+                    if (a.width != b.width || a.height != b.height) return false;
+                    for (size_t k = 0; k + 3 < a.pixels.size(); k += 4)
+                        if (a.pixels[k] != b.pixels[k] || a.pixels[k + 1] != b.pixels[k + 1] || a.pixels[k + 2] != b.pixels[k + 2]) return false;
+                    return true;
+                };
+                std::vector<int> pic(lit.size(), -1), first;
+                for (size_t f = 0; f < lit.size(); ++f) {
+                    for (size_t q = 0; q < first.size() && pic[f] < 0; ++q)
+                        if (glow(lit[size_t(first[q])], lit[f])) pic[f] = int(q);
+                    if (pic[f] < 0) {
+                        pic[f] = int(first.size());
+                        first.push_back(int(f));
+                    }
+                }
+                if (first.size() > 1) {
+                    emit_cpu_frames[mi] = lit;
+                    emit_pic[mi] = std::move(pic);
+                    emit_pic_frame[mi] = std::move(first);
+                    emit_scale[mi] = scale[mi];
+                }
+            }
+            for (size_t f = 0; f < bloom[mi].size() && int(f) < e.frames; ++f) {
+                const RgbaImage& img = bloom[mi][f];
+                if (img.pixels.empty()) continue;
+                tile(pixels[size_t(e.group)].data() + size_t(e.emit_layer + e.frames + int(f)) * size_t(g.w) * size_t(g.h) * 4, g, img.pixels.data(), img.width, img.height);
             }
         });
         // the tinted frames, in the colours wanted
@@ -4343,8 +5281,11 @@ bool GlScene::init() {
     const bool csm = fs_units >= 20 && all_units > kCsmUnit;
     d.lamps_ok = csm && fs_units >= 23 && all_units > kLampUnit + 2;
     d.baked_ok = d.lamps_ok && fs_units >= 25 && all_units > kBakeUnit + 1;
+    d.floods_ok = d.baked_ok && fs_units >= 32 && all_units > kFloodUnit;
+    d.patches_ok = d.baked_ok && fs_units >= 27 && all_units > kPatchUnit + 1;
     const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
-                                (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "");
+                                (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "") +
+                                (d.patches_ok ? "#define PATCHES\n" : "") + (d.floods_ok ? "#define FLOODS\n" : "");
     d.glass_ok = fs_units >= 19;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     // (the sky's programs draw the moon's picture; the others, whose fog is the sky, its glow only)
@@ -4371,6 +5312,7 @@ bool GlScene::init() {
             d.track_loc.find(d.track_prog);
             d.track_sky_loc.find(d.track_prog);
             d.track_mesh_loc.find(d.track_prog);
+            d.bloom_track_loc = gl::GetUniformLocation(d.track_prog, "u_bloom");
             d.mesh_ok = true;
             if (units >= kMeshUnit + 6) d.object_prog = gl::make_program("objects", Impl::vertex_source(kObjectVs, false).c_str(), (version + kSkyFunc + kSceneFs).c_str());
             if (d.object_prog) {
@@ -4378,6 +5320,7 @@ bool GlScene::init() {
                 d.object_loc.find(d.object_prog);
                 d.object_sky_loc.find(d.object_prog);
                 d.object_obj_loc.find(d.object_prog);
+                d.bloom_object_loc = gl::GetUniformLocation(d.object_prog, "u_bloom");
                 if (fs_units >= 17 && units > kShadowUnit) d.shadow_prog = gl::make_program("shadows", kShadowVs, kShadowFs);
                 if (d.shadow_prog) {
                     const GLuint sp = d.shadow_prog;
@@ -4492,6 +5435,12 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
 }
 
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
+void GlScene::set_flood_frame(std::shared_ptr<const FloodFrame> frame) {
+    if (frame == d_->flood_frame) return;
+    d_->flood_frame = std::move(frame);
+    d_->pack_changed = true;
+}
+void GlScene::set_headlight_reach(float reach) { d_->hl_reach = std::max(1000.0f, reach); }
 void GlScene::set_live_screen(int material, bool into) {
     d_->screen_mat = material;
     d_->screen_into = into && material >= 0;
@@ -4505,6 +5454,7 @@ void GlScene::set_moon(bool on) {
     d_->moon = on;
 }
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
+void GlScene::set_bloom(float strength) { d_->bloom_strength = std::max(0.0f, strength); }
 void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
 void GlScene::set_fresnel(float head_on, float glancing) {
     d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
@@ -4519,6 +5469,12 @@ void GlScene::set_lighting(float strength, bool lamps_only) {
     d_->lighting = std::clamp(strength, 0.0f, 1.0f);
     d_->lamps_only = lamps_only;
 }
+
+int GlScene::bake_progress() const {
+    const Impl& d = *d_;
+    return d.bake_thread.joinable() && !d.bake_finished ? std::max(0, d.bake_progress.load()) : -1;
+}
+void GlScene::bake_give_way(bool on) { d_->bake_busy = on ? std::max(1, int(std::thread::hardware_concurrency()) - 2) : bake_threads_most(); }
 
 void GlScene::set_bake(const std::string& dir, bool wait) {
     d_->bake_dir = dir;
@@ -4761,7 +5717,9 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::ActiveTexture(GL_TEXTURE0);
     }
     d.bind_lamps();
-    if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh);
+    if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
+    if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter);
+    d.hl_now = 0;  // (no headlights in the cube)
     d.light_uniforms(l, cams[0], !d.probing);
     float views[6 * 9];
     for (int i = 0; i < 6; ++i) {
@@ -4857,6 +5815,25 @@ void GlScene::draw_picture(const SceneFrame& f) {
     const gl::GpuZone gpu_zone(d.cube_face >= 0 ? "cube face" : "scene");
     const int ns = d.quality.msaa > 0 && !d.screen_pass ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
     const bool cube = d.cube_face >= 0;  // (a face of the reflections' cube: set_cube_face)
+    // (ours) the headlights: the nearest first, as many as the shader takes
+    d.hl_now = 0;
+    if (!cube && !d.screen_pass && f.headlights && d.lighting > 0) {
+        const std::vector<float>& h = *f.headlights;
+        const size_t n = h.size() / size_t(SceneFrame::kHeadlightFloats);
+        std::vector<std::pair<float, size_t>> order;
+        for (size_t i = 0; i < n; ++i) {
+            const float* q = h.data() + i * size_t(SceneFrame::kHeadlightFloats);
+            order.push_back({q[0] * q[0] + q[1] * q[1] + q[2] * q[2], i});
+        }
+        std::sort(order.begin(), order.end());
+        for (size_t k = 0; k < order.size() && d.hl_now < Impl::kMaxHeadlights; ++k) {
+            const float* q = h.data() + order[k].second * size_t(SceneFrame::kHeadlightFloats);
+            float* o = d.hl_data + d.hl_now * 8;
+            o[0] = q[0], o[1] = q[1], o[2] = q[2], o[3] = Impl::kHeadlightPower;
+            o[4] = q[3], o[5] = q[4], o[6] = q[5], o[7] = d.hl_reach;
+            ++d.hl_now;
+        }
+    }
     if (!f.track || !f.cam || f.width <= 0 || f.height <= 0) return;
     if (cube ? !d.ensure_cube(f.width, f.height) : !d.ensure_target(f.width, f.height, ns)) return;
     const int samples = cube ? 0 : d.samples;
@@ -4869,7 +5846,8 @@ void GlScene::draw_picture(const SceneFrame& f) {
         d.ensure_objects(f);
         d.draw_shadows(f);
         d.draw_csm(f);
-        if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh);
+        if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
+        if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter);
     }
     if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio();
     else if (!f.backdrop) d.studio_made = false;  // (a race: its cube is drawn again)
@@ -5017,7 +5995,11 @@ void GlScene::draw_picture(const SceneFrame& f) {
             }
         }
         d.sky_uniforms(f, sky);
-        d.light_uniforms(l, *f.cam, true);
+        {
+            const Mat3 looks = view_matrix(*f.cam);  // (it looks down its -z)
+            const float ahead[3] = {-looks.m[2][0], -looks.m[2][1], -looks.m[2][2]};
+            d.light_uniforms(l, *f.cam, true, ahead);
+        }
     };
     if (cube_bound) {
         gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCubeUnit));
@@ -5353,6 +6335,49 @@ void GlScene::draw_picture(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
+    // (ours) the glow maps' glow where they show, again, beside the picture (none of it without them)
+    const bool bloom = !cube && !d.screen_pass && !f.backdrop && (d.bloom_any || (mesh && d.mesh_glow)) && d.bloom_strength > 0 && (mesh || objects) && d.ensure_bloom();
+    if (bloom) {
+        const gl::GpuZone z("bloom glow");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        glViewport(0, 0, f.width, f.height);
+        const GLenum glow_buffer = GL_COLOR_ATTACHMENT2;
+        gl::DrawBuffers(1, &glow_buffer);
+        const float zero[4] = {0, 0, 0, 0};
+        gl::ClearBufferfv(GL_COLOR, 0, zero);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        d.bind_scene_textures();
+        gl::BindVertexArray(d.sky_vao);
+        if (mesh) {
+            gl::UseProgram(d.track_prog);
+            for (int i = 0; i < 3; ++i) {
+                gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+                glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
+            }
+            gl::ActiveTexture(GL_TEXTURE0);
+            gl::Uniform1i(d.bloom_track_loc, 1);
+            gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
+            gl::Uniform1i(d.bloom_track_loc, 0);
+        }
+        if (objects && d.list_plain.count) {
+            gl::UseProgram(d.object_prog);
+            d.bind_objects();
+            gl::Uniform1i(d.object_obj_loc.first, d.list_plain.first);
+            gl::Uniform1i(d.object_obj_loc.ground, 0);
+            gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
+            gl::Uniform1i(d.bloom_object_loc, 1);
+            glDrawArrays(GL_TRIANGLES, 0, d.list_plain.count * 3);
+            gl::Uniform1i(d.bloom_object_loc, 0);
+        }
+        const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
+        gl::DrawBuffers(1, &picture_buffer);
+        glDepthMask(GL_TRUE);
+    }
     if (!cube) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
         glViewport(0, 0, f.width, f.height);
@@ -5410,9 +6435,16 @@ void GlScene::draw_picture(const SceneFrame& f) {
             gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
         }
+        if (bloom) {
+            glReadBuffer(GL_COLOR_ATTACHMENT2);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.bloom_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
     }
     if (blur) d.draw_blur(f);
     else if (!d.screen_pass) d.blur_have_prev = false;
+    if (bloom) d.draw_bloom(f);
     if (flare) d.draw_flare(f);
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {

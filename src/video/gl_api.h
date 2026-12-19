@@ -13,6 +13,7 @@ namespace scr::gl {
     X(PFNGLBINDBUFFERPROC, BindBuffer)                                         \
     X(PFNGLBINDFRAMEBUFFERPROC, BindFramebuffer)                               \
     X(PFNGLBINDVERTEXARRAYPROC, BindVertexArray)                               \
+    X(PFNGLBLENDCOLORPROC, BlendColor)                                         \
     X(PFNGLBLITFRAMEBUFFERPROC, BlitFramebuffer)                               \
     X(PFNGLBUFFERDATAPROC, BufferData)                                         \
     X(PFNGLBUFFERSUBDATAPROC, BufferSubData)                                   \

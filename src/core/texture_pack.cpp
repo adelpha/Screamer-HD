@@ -141,7 +141,10 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
             if (w == "notint") *layer = 0;
             else if (w == "gloss") *layer = kGlossLayer;
             else if (w == "emit") *layer = kEmitLayer;
+            else if (w == "light") *layer = kLightLayer;
             else if (w == "glow") *layer = kGlowLayer;
+            else if (w == "fullbright") *layer = kFullbrightLayer;
+            else if (w == "bloom") *layer = kBloomLayer;
             else if (w == "tintwheel") *layer = kTintWheels;
             else if (w.size() == 5 && w.compare(0, 4, "tint") == 0 && w[4] >= '1' && w[4] < char('1' + kTintGroups)) *layer = w[4] - '0';
             else if (w.size() == 4 && w.compare(0, 3, "hue") == 0 && w[3] >= '1' && w[3] < char('1' + kTintGroups)) *layer = kHueLayer + w[3] - '0';
@@ -183,6 +186,10 @@ TexturePack TexturePack::scan(const std::string& dir) {
             p.moon_ = f.string();
             continue;
         }
+        if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".png") == 0 && lower.find("_floodframe") != std::string::npos) {
+            p.flood_frames_.emplace(lower.substr(0, lower.size() - 4), f.string());
+            continue;
+        }
         uint64_t hash;
         int frame, layer;
         if (!parse_texture_name(f.filename().string(), hash, frame, &layer)) continue;
@@ -194,8 +201,20 @@ TexturePack TexturePack::scan(const std::string& dir) {
             p.emit_[hash].emplace(frame, f.string());
             continue;
         }
+        if (layer == kLightLayer) {
+            p.light_[hash].emplace(frame, f.string());
+            continue;
+        }
         if (layer == kGlowLayer) {
             p.glow_[hash].emplace(frame, f.string());
+            continue;
+        }
+        if (layer == kFullbrightLayer) {
+            p.fullbright_[hash].emplace(frame, f.string());
+            continue;
+        }
+        if (layer == kBloomLayer) {
+            p.bloom_[hash].emplace(frame, f.string());
             continue;
         }
         if (layer >= 0) {
@@ -223,7 +242,10 @@ TexturePack TexturePack::scan(const std::string& dir) {
     for (const auto& l : p.layers_) p.files_.try_emplace(l.first);  // (has(): there is something)
     for (const auto& l : p.gloss_) p.files_.try_emplace(l.first);
     for (const auto& l : p.emit_) p.files_.try_emplace(l.first);
+    for (const auto& l : p.light_) p.files_.try_emplace(l.first);
     for (const auto& l : p.glow_) p.files_.try_emplace(l.first);
+    for (const auto& l : p.fullbright_) p.files_.try_emplace(l.first);
+    for (const auto& l : p.bloom_) p.files_.try_emplace(l.first);
     return p;
 }
 
@@ -240,6 +262,125 @@ bool TexturePack::has_gloss(uint64_t hash, int frame) const {
 bool TexturePack::has_emit(uint64_t hash, int frame) const {
     const auto it = emit_.find(hash);
     return it != emit_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+bool TexturePack::has_fullbright(uint64_t hash, int frame) const {
+    const auto it = fullbright_.find(hash);
+    return it != fullbright_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+std::optional<RgbaImage> TexturePack::load_fullbright(uint64_t hash, int frame) const {
+    const auto it = fullbright_.find(hash);
+    if (it == fullbright_.end()) return std::nullopt;
+    auto f = it->second.find(frame);
+    if (f == it->second.end()) f = it->second.find(-1);
+    if (f == it->second.end()) return std::nullopt;
+    SurfacePtr s = load_image_rgba(f->second);
+    if (!s) {
+        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
+        return std::nullopt;
+    }
+    RgbaImage img;
+    img.width = s->w;
+    img.height = s->h;
+    img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
+    bool clear = false;  // (any transparent texel: the mask is the alpha, else the brightness)
+    for (int y = 0; y < s->h; ++y) {
+        const uint8_t* row = static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch);
+        for (int x = 0; x < s->w; ++x) clear = clear || row[x * 4 + 3] < 255;
+    }
+    for (int y = 0; y < s->h; ++y) {
+        const uint8_t* row = static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch);
+        for (int x = 0; x < s->w; ++x) {
+            const uint8_t* px = row + x * 4;
+            uint8_t* out = img.pixels.data() + (size_t(y) * size_t(s->w) + size_t(x)) * 4;
+            out[0] = out[1] = out[2] = 255;
+            out[3] = clear ? px[3] : uint8_t((px[0] * 77 + px[1] * 150 + px[2] * 29 + 128) >> 8);
+        }
+    }
+    return img;
+}
+
+bool TexturePack::has_bloom(uint64_t hash, int frame) const {
+    const auto it = bloom_.find(hash);
+    return it != bloom_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+std::optional<RgbaImage> TexturePack::load_bloom(uint64_t hash, int frame) const {
+    const auto it = bloom_.find(hash);
+    if (it == bloom_.end()) return std::nullopt;
+    auto f = it->second.find(frame);
+    if (f == it->second.end()) f = it->second.find(-1);
+    if (f == it->second.end()) return std::nullopt;
+    SurfacePtr s = load_image_rgba(f->second);
+    if (!s) {
+        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
+        return std::nullopt;
+    }
+    RgbaImage img;
+    img.width = s->w;
+    img.height = s->h;
+    img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
+    bool clear = false;  // (any transparent texel: the strength is the alpha, else the brightness)
+    for (int y = 0; y < s->h; ++y) {
+        const uint8_t* row = static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch);
+        for (int x = 0; x < s->w; ++x) clear = clear || row[x * 4 + 3] < 255;
+    }
+    for (int y = 0; y < s->h; ++y) {
+        const uint8_t* row = static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch);
+        for (int x = 0; x < s->w; ++x) {
+            const uint8_t* px = row + x * 4;
+            uint8_t* out = img.pixels.data() + (size_t(y) * size_t(s->w) + size_t(x)) * 4;
+            // (without transparency the colour is the glow as it is: black none, bright strong)
+            const int a = clear ? px[3] : 255;
+            for (int c = 0; c < 3; ++c) out[c] = uint8_t((px[c] * a + 127) / 255);
+            out[3] = 255;
+        }
+    }
+    return img;
+}
+
+std::shared_ptr<const FloodFrame> TexturePack::load_flood_frame(const std::string& track) const {
+    std::string name = track + "_floodframe";
+    for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+    const auto file = [&](const char* suffix) {
+        const auto it = flood_frames_.find(name + suffix);
+        return it == flood_frames_.end() ? std::string() : it->second;
+    };
+    if (file("").empty()) return nullptr;
+    // (read as the other textures' maps are)
+    TexturePack p;
+    p.files_[1][-1] = file("");
+    auto color = p.load(1);
+    if (!color || color->width <= 0 || color->height <= 0 || color->width > 4096 || color->height > 4096) return nullptr;
+    auto out = std::make_shared<FloodFrame>();
+    out->color = std::move(*color);
+    const int w = out->color.width, h = out->color.height;
+    const auto fit = [&](std::optional<RgbaImage> img) {
+        if (!img || img->width <= 0 || img->height <= 0) return RgbaImage{};
+        return img->width == w && img->height == h ? std::move(*img) : resample(*img, w, h);
+    };
+    if (const std::string f = file("_bloom"); !f.empty()) {
+        p.bloom_[1][-1] = f;
+        out->bloom = fit(p.load_bloom(1, 0));
+    }
+    if (const std::string f = file("_fullbright"); !f.empty()) {
+        p.fullbright_[1][-1] = f;
+        out->bright = fit(p.load_fullbright(1, 0));
+        for (size_t i = 0; i + 3 < out->bright.pixels.size(); i += 4) out->bright.pixels[i] = out->bright.pixels[i + 1] = out->bright.pixels[i + 2] = 0;
+    }
+    if (out->bright.pixels.empty()) {
+        // (its lamps are on: where it blooms, the strongest of it wholly)
+        out->bright = {w, h, std::vector<uint8_t>(size_t(w) * size_t(h) * 4)};
+        const std::vector<uint8_t>& b = out->bloom.pixels;
+        int most = 1;
+        for (size_t i = 0; i + 3 < b.size(); i += 4) most = std::max({most, int(b[i]), int(b[i + 1]), int(b[i + 2])});
+        for (size_t i = 0; i + 3 < b.size(); i += 4) out->bright.pixels[i + 3] = uint8_t(std::max({b[i], b[i + 1], b[i + 2]}) * 255 / most);
+    }
+    out->back = out->color;
+    for (size_t i = 0; i + 3 < out->back.pixels.size(); i += 4)
+        for (size_t c = 0; c < 3; ++c) out->back.pixels[i + c] = uint8_t(out->back.pixels[i + c] * (300 - out->bright.pixels[i + 3]) / 300);
+    return out;
 }
 
 std::vector<int> TexturePack::glow_frames(uint64_t hash) const {
@@ -267,6 +408,18 @@ std::optional<RgbaImage> TexturePack::load_glow(uint64_t hash, int frame) const 
         std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
                     size_t(s->w) * 4);
     return img;
+}
+
+bool TexturePack::has_light(uint64_t hash, int frame) const {
+    const auto it = light_.find(hash);
+    return it != light_.end() && (it->second.count(frame) || it->second.count(-1));
+}
+
+std::optional<RgbaImage> TexturePack::load_light(uint64_t hash, int frame) const {
+    // (read as an emission map is)
+    TexturePack p;
+    if (const auto it = light_.find(hash); it != light_.end()) p.emit_[hash] = it->second;
+    return p.load_emit(hash, frame);
 }
 
 std::optional<RgbaImage> TexturePack::load_emit(uint64_t hash, int frame) const {

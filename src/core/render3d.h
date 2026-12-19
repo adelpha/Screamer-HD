@@ -15,16 +15,20 @@
 //   12-13 mat12_draw  flat darken: new = darken[old] (build_darken_tables, x0.6)
 //   14-15 mat14_draw  translucent: new = shade_table[texel * 256 + old] (MAPn.SMG)
 
+#include "core/flood_lights.h"
 #include "core/framebuffer.h"
 #include "core/render3d_fill.h"
 #include "core/track.h"
 
 #include <array>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <vector>
 
 namespace scr {
+
+struct FloodFrame;  // (core/texture_pack.h)
 
 struct Camera {
     float x = 0, y = 0, z = 0;
@@ -222,6 +226,10 @@ struct SceneFrame {
     static constexpr int kObjectTexels = 6;
     const std::vector<SceneObject>* objects = nullptr;
     const std::vector<float>* object_parts = nullptr;
+    // (ours, Renderer::set_headlights) the cars' headlights, kHeadlightFloats each: where (from
+    // the camera, world axes), the way they shine (world, unit)
+    static constexpr int kHeadlightFloats = 6;
+    const std::vector<float>* headlights = nullptr;
     std::vector<SceneBatch> batches;
 };
 class SceneSink {
@@ -256,6 +264,11 @@ public:
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
     virtual void set_glass(bool) {}
+    // (ours) how far the cars' headlights reach (--headlight-reach)
+    virtual void set_headlight_reach(float) {}
+    // (ours) the picture of the floodlights' rig (TexturePack::load_flood_frame; null: none): the two
+    // materials after the track's own
+    virtual void set_flood_frame(std::shared_ptr<const FloodFrame>) {}
     // (ours) A live screen in the scenery: the faces of the track's material number `material` (-1:
     // none) show a picture of the race instead of their texture. into: the next draw_scene()s draw
     // that picture (from the screen's own camera, into a picture of their own), not the view.
@@ -274,6 +287,8 @@ public:
     virtual void set_moon(bool /* on */) {}
     // (ours) A glow about the cars' brake lights while they brake: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
+    // (ours) How strong the glow about the textures' glow maps (_bloom) is (0: none).
+    virtual void set_bloom(float /* strength */) {}
     // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)
     virtual void set_self_shadow(float /* offset */) {}
     // (ours) --fresnel: the paint's reflection head on (times its amount) and at the most glancing angle
@@ -288,6 +303,10 @@ public:
     // (ours) The lighting's baked light (core/light_bake.h): kept in dir ("": not kept); wait: made
     // at once, before the frame that needs it (else on a thread, the live lamps until it is done).
     virtual void set_bake(const std::string& /* dir */, bool /* wait */) {}
+    // (ours) How far the bake under way on its thread is (0..1000; -1: none); give_way: two of the
+    // computer's threads left to the game (as while racing), else all of them (the loading screen).
+    virtual int bake_progress() const { return -1; }
+    virtual void bake_give_way(bool /* on */) {}
     // (testing) a face of the cube as drawn: RGBA, top row first
     virtual bool read_cube_face(int, std::vector<uint8_t>&, int&, int&) { return false; }
 };
@@ -383,12 +402,33 @@ public:
     // (with a sink that takes it) The placements as a mesh kept on the graphics card; off: as triangles
     // made on the CPU every frame.
     void set_static_mesh(bool on) { static_mesh_ = on; }
+    // (ours) The street lamps' see-through light cones (light_cone_face); off where the hardware
+    // renderer's lamps light the road instead.
+    void set_light_cones(bool on) { light_cones_ = on; }
+    // (ours) The cars' headlights as lights (SceneFrame::headlights) in place of their see-through
+    // beams (the night track's cars' material type 14 faces), for a sink that lights the scene.
+    void set_headlights(bool on) { headlights_on_ = on; }
+    // (ours) The floodlights of the track (core/flood_lights.h): their rig is in the mesh, drawn
+    // whatever is in view; the mesh is made again when they change.
+    // (the picture's size, 0: none; its materials are the two after the track's own)
+    void set_flood_lights(const std::vector<FloodLight>& lights, int picture_w = 0, int picture_h = 0) {
+        if (lights == floods_ && picture_w == flood_w_ && picture_h == flood_h_) return;
+        floods_ = lights;
+        flood_w_ = picture_w;
+        flood_h_ = picture_h;
+        ++floods_version_;
+    }
     // Shares the mesh of another renderer (the cube's the main view's).
     void share_mesh(const Renderer& from) {
         mesh_ = from.mesh_;
         mesh_of_ = from.mesh_of_;
         mesh_version_ = from.mesh_version_;
         mesh_options_ = from.mesh_options_;
+        mesh_floods_ = from.mesh_floods_;
+        floods_ = from.floods_;
+        flood_w_ = from.flood_w_;
+        flood_h_ = from.flood_h_;
+        floods_version_ = from.floods_version_;
         pure_depth_ = from.pure_depth_;
         seal_all_edges_ = from.seal_all_edges_;
         weld_joints_ = from.weld_joints_;
@@ -397,6 +437,8 @@ public:
         textures_ = from.textures_;
         clamp_edges_ = from.clamp_edges_;
         static_mesh_ = from.static_mesh_;
+        light_cones_ = from.light_cones_;
+        headlights_on_ = from.headlights_on_;
     }
 
     // (ours) The rest of another renderer's settings (cars, mipmaps, detail, the sky's tilt), for
@@ -588,11 +630,25 @@ private:
     SceneSink* sink_ = nullptr;
     bool trace_ = false;
     bool static_mesh_ = true;
+    bool light_cones_ = true;
+    bool headlights_on_ = false;
+    std::vector<float> headlights_;
+    // a car model's headlights, from its beams' faces: the part, and per light where it is and the
+    // way it shines (the part's own axes)
+    struct HeadlightModel {
+        int part = -1;
+        std::vector<std::array<float, 6>> lights;
+    };
+    std::unordered_map<const Model*, HeadlightModel> headlight_models_;
+    const HeadlightModel& headlight_model(const Model& model);
     bool use_mesh_ = false;  // this frame: the placements from mesh_
     std::shared_ptr<TrackMesh> mesh_;
     const Track* mesh_of_ = nullptr;
     uint64_t mesh_version_ = 0;
     std::array<bool, 7> mesh_options_{};
+    std::vector<FloodLight> floods_;
+    int flood_w_ = 0, flood_h_ = 0;
+    uint64_t floods_version_ = 0, mesh_floods_ = 0;
     std::vector<std::array<int, 2>> mesh_ranges_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> object_meshes_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> animated_meshes_;  // (animated_only)

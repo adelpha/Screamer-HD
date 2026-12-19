@@ -99,17 +99,28 @@ struct HueStat {
 // by the picked colour's against the group's mean.
 Rgb8 hue_texel(Rgb8 c, const HueStat& st, Rgb8 want);
 
+// (ours) The picture of the floodlights' rig (core/flood_lights.h), TRACK_floodframe.png: one for each
+// light, seen from the front; and from behind (its lamps dark).
+struct FloodFrame {
+    RgbaImage color, back;
+    RgbaImage bright;  // (rgb: none; alpha: how much shows unlit: _fullbright, else where it blooms)
+    RgbaImage bloom;   // (premultiplied, as load_bloom; empty: none)
+};
+
 class TexturePack {
 public:
     // Every replacement under dir (recursively). Empty if the folder is missing.
     static TexturePack scan(const std::string& dir);
-    bool empty() const { return files_.empty() && studio_.empty() && moon_.empty(); }
+    bool empty() const { return files_.empty() && studio_.empty() && moon_.empty() && flood_frames_.empty(); }
     // studio.png in the folder: what the cars reflect on the car select, all round in one picture
     // (twice as wide as high, straight up along its top edge). Empty: none.
     const std::string& studio() const { return studio_; }
     // moon.png in the folder: the moon drawn in place of the sun on the night track (square, the
     // moon filling it, transparent round it). Empty: none.
     const std::string& moon() const { return moon_; }
+    // (ours) TRACK_floodframe.png, anywhere in the folder, with its _bloom and _fullbright maps
+    // (null: none, or it cannot be read).
+    std::shared_ptr<const FloodFrame> load_flood_frame(const std::string& track) const;
     size_t size() const { return files_.size(); }
     const std::string& dir() const { return dir_; }
     // A replacement for the texture's frame (a file for that frame, else one for them all).
@@ -131,6 +142,28 @@ public:
     // colour and light what is near; black or transparent: nothing), or one for them all.
     bool has_emit(uint64_t hash, int frame) const;
     std::optional<RgbaImage> load_emit(uint64_t hash, int frame) const;
+    // (ours) A light map for the texture's frame (_light: as _emit, its opaque texels light what is
+    // near in their colour, but the texture is drawn as it is), or one for them all.
+    bool has_light(uint64_t hash, int frame) const;
+    std::optional<RgbaImage> load_light(uint64_t hash, int frame) const;
+    // (ours) A full-brightness map for the texture's frame (_fullbright: how much of each texel shows
+    // the texture's own colour unlit, by its alpha, or by its brightness if it has no transparent
+    // texels), or one for them all. Unlike _emit it lights nothing else.
+    bool has_fullbright(uint64_t hash, int frame) const;
+    // (the mask in the alpha of each texel, the colour white)
+    std::optional<RgbaImage> load_fullbright(uint64_t hash, int frame) const;
+    // (ours) A glow map for the texture's frame (_bloom: its colour the glow's, its alpha how strong,
+    // or, in a picture without transparent texels, its brightness), or one for them all: the hardware
+    // renderer's bloom, a soft halo of that colour about those texels (lit signs, neon).
+    bool has_bloom(uint64_t hash, int frame) const;
+    // (premultiplied: each texel's colour times how strong, alpha 255)
+    std::optional<RgbaImage> load_bloom(uint64_t hash, int frame) const;
+    bool any_bloom() const { return !bloom_.empty(); }
+    // (whether the frame has an _emit, _fullbright or _bloom map of its own, not just the one for all frames)
+    bool own_emit(uint64_t hash, int frame) const { return own(emit_, hash, frame); }
+    bool own_light(uint64_t hash, int frame) const { return own(light_, hash, frame); }
+    bool own_fullbright(uint64_t hash, int frame) const { return own(fullbright_, hash, frame); }
+    bool own_bloom(uint64_t hash, int frame) const { return own(bloom_, hash, frame); }
     // (ours) Where a car's brake lights are (_glow: its opaque texels), for the hardware renderer's
     // brake light glow; the frames whose maps there are (-1: one for them all).
     std::vector<int> glow_frames(uint64_t hash) const;
@@ -150,6 +183,10 @@ public:
     std::string path(uint64_t hash, int frame = 0) const;
 
 private:
+    static bool own(const std::map<uint64_t, std::map<int, std::string>>& maps, uint64_t hash, int frame) {
+        const auto it = maps.find(hash);
+        return it != maps.end() && it->second.count(frame) > 0;
+    }
     std::string dir_;
     // per hash: the file for every frame (key -1: for all frames)
     std::map<uint64_t, std::map<int, std::string>> files_;
@@ -159,10 +196,16 @@ private:
     std::map<uint64_t, std::map<int, std::vector<std::string>>> gloss_;  // (a layer's part each, or one)
     // per hash and frame: the emission map
     std::map<uint64_t, std::map<int, std::string>> emit_;
+    std::map<uint64_t, std::map<int, std::string>> light_;  // (_light)
+    // per hash and frame: the full-brightness map
+    std::map<uint64_t, std::map<int, std::string>> fullbright_;
+    // per hash and frame: the glow map
+    std::map<uint64_t, std::map<int, std::string>> bloom_;
     // per hash and frame: the brake lights' map
     std::map<uint64_t, std::map<int, std::string>> glow_;
     TintTable tints_;
     std::string studio_;
+    std::map<std::string, std::string> flood_frames_;  // (by name, small letters, without .png: map4_floodframe_bloom)
     std::string moon_;
 };
 
@@ -170,11 +213,16 @@ private:
 // by box filtering, else bilinear.
 RgbaImage resample(const RgbaImage& img, int w, int h);
 
-// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit][_anything].png": the hash, the frame (-1: none)
-// and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer: _gloss, kEmitLayer: _emit).
+// Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit|_light|_glow|_fullbright|_bloom][_anything].png": the
+// hash, the frame (-1: none) and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer:
+// _gloss, kEmitLayer: _emit, kGlowLayer: _glow, kFullbrightLayer: _fullbright, kBloomLayer: _bloom,
+// kLightLayer: _light).
 constexpr int kGlossLayer = 100;
 constexpr int kEmitLayer = 101;
 constexpr int kGlowLayer = 102;  // _glow
+constexpr int kFullbrightLayer = 103;  // _fullbright
+constexpr int kBloomLayer = 104;       // _bloom
+constexpr int kLightLayer = 105;       // _light
 bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
 
 } // namespace scr

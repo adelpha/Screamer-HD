@@ -39,6 +39,8 @@ struct TrackMesh {
         kRoad = 8192,        // (ours) the road and its painted lines, facing up: the motion blur's
         kSheltered = 16384,  // (ours) in a tunnel or the like (Placement::reflection): no sun
         kUpLit = 32768,      // (ours) Face::up_lit: lit as its upper side, whichever side is seen
+        kRgbFlat = 65536,    // (ours) a flat face's colour is red << 16 | green << 8 | blue, not the palette's (the floodlights' rig)
+        kGlow = 131072,      // (ours) unlit, at full brightness, and glowing (bloom): a floodlight's disc
     };
     std::vector<float> tris, parts;
     struct Range {
@@ -48,11 +50,26 @@ struct TrackMesh {
     std::vector<uint8_t> left;      // per placement: something of it is left to the CPU
     std::vector<uint32_t> left_list;  // those placements
     uint64_t serial = 0;            // a new one each time
+    // (ours) The light cones' lamps (light_cone_face), kConeFloats each: the middle of the cone's
+    // top edge (world), the way across the cone's face (its normal) and the way along that edge
+    // (world, unit). For the hardware renderer's lamps in place of the cones.
+    static constexpr int kConeFloats = 9;
+    std::vector<float> cones;
+    // (ours) The floodlights (core/flood_lights.h), kFloodFloats each: where (world), the way they
+    // shine (unit), colour (0-255), strength, cone (degrees), row, disc width; and their rig's
+    // triangles, at the end, drawn whatever is in view.
+    static constexpr int kFloodFloats = 13;
+    std::vector<float> floods;
+    Range rig;
     size_t tri_count() const { return tris.size() / (size_t(kTriTexels) * 4); }
 };
 
 // Whether the face is in the mesh (else the CPU draws it).
 bool mesh_face(const Model& m, const Part& part, const Face& f, const Material* mat);
+// (ours) A street lamp's light cone: a see-through light face (material type 14) of a part of the
+// track's placements that stays where it is placed (MAP4's lamps; not the smoke and the like, which
+// are no placements). The hardware renderer, lit, puts a lamp there instead.
+bool light_cone_face(const Model& m, const Part& part, const Face& f, const Material* mat);
 
 struct TrackMeshOptions {
     bool pure_depth = false, seal_all = false, weld_joints = true, folded = true, face_lists = true, textures = true, clamp_edges = true;

@@ -54,7 +54,7 @@ enum : int {
     kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
     kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
     kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure, kTxShadows, kTxShadowsSoft,
-    kTxLighting, kTxLightingOn, kTxLightingLamps,
+    kTxLighting, kTxLightingOn, kTxLightingLamps, kTxBloom, kTxBloomOn,
 };
 const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUSIC", "CD MUSIC", "MIDI MUSIC", "VIDEO",
                                  "FULLSCREEN OFF", "FULLSCREEN ON", "WIDESCREEN OFF", "WIDESCREEN ON", "RES",
@@ -67,7 +67,8 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
                                  "TEXTURES ORIGINAL", "TEXTURES CUSTOM", "REFLECTIONS OFF", "REFLECTIONS LOW",
                                  "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE",
-                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS ONLY"};
+                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS ONLY",
+                                 "BLOOM OFF", "BLOOM ON"};
 
 // The VIDEO page's steps: view distance (times the original's far clip; 0: no limit) and the
 // frame limit (0: none).
@@ -116,7 +117,8 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxSpec, 1234, 1, 1},      // the sun's highlights on them
          {kOwnText + kTxDepth, 1234, 0, 1},     // Renderer::set_pure_depth
          {kOwnText + kTxShadows, 1234, 1, 1},   // soft shadows (video::Quality)
-         {kOwnText + kTxLighting, 1234, 0, 2}},  // lit by the sun, the sky and lamps, with the track's own shadows (SceneSink::set_lighting)
+         {kOwnText + kTxLighting, 1234, 0, 2},  // lit by the sun, the sky and lamps, with the track's own shadows (SceneSink::set_lighting)
+         {kOwnText + kTxBloom, 1234, 1, 1}},    // the glow about the textures' glow maps (SceneSink::set_bloom)
         // 10 (ours) CONTROLS, 11 its KEYBOARD and 12 its CONTROLLER pages (one line per action,
         // the text from Menu::bind_text)
         {{kOwnText + kTxKeyboard, kActionKeyboard, 0, 0},
@@ -283,11 +285,14 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 6;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, mirror
+constexpr size_t kExtValues = 22 + kPaintValues + 7;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror
 // (the paint of tint groups 1-3 (kPaintOld) first, after it the five settings that came next, then
 // the wheels' (group 4), so the files from before the wheels still read the same)
 constexpr size_t kPaintOld = size_t(kTintCars * kTintSchemes * 3);
-constexpr size_t kMirrorSlot = 22 + kPaintValues + 5;  // the chosen track mirrored: last, after the wheels' paint
+constexpr size_t kBloomSlot = 22 + kPaintValues + 5;   // (ours) BLOOM: after the wheels' paint
+// the chosen track mirrored: last. (Two builds both wrote their own in the slot above, bloom 1 on, 2
+// off, or mirror 0, 1: read as bloom either is harmless, as the mirror a bloom that is on would mirror the track)
+constexpr size_t kMirrorSlot = 22 + kPaintValues + 6;
 size_t paint_slot(size_t p) {
     const size_t cs = p / size_t(kTintGroups), g = p % size_t(kTintGroups);
     return g < 3 ? 22 + cs * 3 + g : 22 + kPaintOld + 5 + cs;
@@ -400,6 +405,7 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == 25 + kPaintOld) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
                 if (i == 26 + kPaintOld) video.lighting = std::clamp(v, 0, 2);
                 if (i == kMirrorSlot) mirror = v ? 1 : 0;
+                if (i == kBloomSlot) video.bloom = v != 2;  // (2 off; 0: a file from before it)
                 break;
             }
         }
@@ -440,6 +446,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[25 + kPaintOld] = video.shadows ? 1 : 2;
     ext[26 + kPaintOld] = video.lighting;
     ext[kMirrorSlot] = mirror;
+    ext[kBloomSlot] = video.bloom ? 1 : 2;
     const int32_t count = int32_t(ext.size());
     ok = ok && std::fwrite(kExtMagic, 1, 4, f) == 4 && std::fwrite(&count, 4, 1, f) == 1 &&
          std::fwrite(ext.data(), 4, ext.size(), f) == ext.size();
@@ -579,8 +586,8 @@ void Menu::show_records() {
     brightness = 0;
 }
 
-void Menu::draw_loading(Framebuffer& fb, int map) {
-    const PcxImage* bg = a_.backdrop("LOAD" + std::to_string(map));
+void Menu::draw_loading(Framebuffer& fb, int map, int progress, const std::string& label, bool skip) {
+    const PcxImage* bg = loading_picture(map);
     if (!bg) return;
     for (int y = 0; y < fb.height(); ++y) {
         const uint8_t* row = bg->pixels.data() + size_t(y * bg->height / fb.height()) * size_t(bg->width);
@@ -591,6 +598,28 @@ void Menu::draw_loading(Framebuffer& fb, int map) {
     MenuUi s(hs, a_.scale());
     const std::string t = size_t(47) < a_.texts.size() ? a_.texts[47] : "LOADING";
     s.centre(a_.fonts, t, 0x50, 3, 0);
+    if (progress < 0) return;
+    // (ours) how far the loading is: a bar under it filling left to right, and what it is doing
+    const Palette& pal = fb.palette();
+    const auto nearest = [&](int r, int g, int b) {
+        int best = 0, bd2 = 1 << 30;
+        for (int i = 0; i < 256; ++i) {
+            const int dr = pal[size_t(i)].r - r, dg = pal[size_t(i)].g - g, db = pal[size_t(i)].b - b;
+            const int d2 = dr * dr + dg * dg + db * db;
+            if (d2 < bd2) bd2 = d2, best = i;
+        }
+        return uint8_t(best);
+    };
+    const uint8_t edge = nearest(0, 0, 0), empty = nearest(60, 60, 60), full = nearest(255, 255, 255);
+    const int k = a_.scale(), x0 = 80 * k, x1 = 240 * k, y0 = 0x6c * k, y1 = 0x74 * k;
+    const int fill = x0 + 1 + int(int64_t(x1 - x0 - 2) * std::clamp(progress, 0, 1000) / 1000);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const bool border = y == y0 || y == y1 - 1 || x == x0 || x == x1 - 1;
+            hs.pixel(x, y, border ? edge : x < fill ? full : empty);
+        }
+    if (!label.empty()) s.centre(a_.fonts, label, 0x7a, 1, 0);
+    if (skip) s.centre(a_.fonts, "PRESS ESC TO SKIP", 0xb4, 1, 0);
 }
 
 void Menu::setup_records_page() {
@@ -911,6 +940,7 @@ VideoSettings Menu::video() const {
     v.pure_depth = p(kDepthLine).value != 0;
     v.shadows = p(kShadowsLine).value != 0;
     v.lighting = p(kLightingLine).value;
+    v.bloom = p(kBloomLine).value != 0;
     return v;
 }
 
@@ -947,6 +977,7 @@ void Menu::set_video(const VideoSettings& v) {
     p(kDepthLine).value = v.pure_depth ? 1 : 0;
     p(kShadowsLine).value = v.shadows ? 1 : 0;
     p(kLightingLine).value = std::clamp(v.lighting, 0, 2);
+    p(kBloomLine).value = v.bloom ? 1 : 0;
 }
 
 void Menu::set_resolutions(bool widescreen, int w, int h) {

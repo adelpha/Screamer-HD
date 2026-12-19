@@ -193,7 +193,8 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 
 Photo mode (F8): W/S forward and back, A/D sideways, E or Space up, Q or C down, arrow keys
 to look around, Shift moves 5x faster, Ctrl 5x slower. F12 takes the picture; F8 or Esc goes
-back to the race.
+back to the race. N puts the track's sun where the camera looks; K adds a floodlight there
+(Shift+K on a new row), J takes away the nearest (see Floodlights).
 
 **Track edit mode** (Tab in photo mode): fix gaps and misaligned corners of the track by hand.
 The mouse points (hold the right button to look around); WASD and the rest still fly.
@@ -205,6 +206,7 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | F / Shift+F | Pick the face under the mouse (all its corners) / add one |
 | K | Pick all of the piece (its corners and faces) something is picked of |
 | N | Copy the piece something is picked of (only to look at: the car does not drive on it); the copy is picked, to be dragged (DEPTH PURE only) |
+| Shift+N / Ctrl+N | Copy it next to itself along the axis shown (R picks it, Shift+R the piece's own), the way the axis points / the other way: the copy's edge on the piece's, as for a grid of ground pieces. Again to go on (the copy is picked) (DEPTH PURE only) |
 | Drag | Move what is picked across the screen (Shift: up and down; Ctrl: along the ground) |
 | B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
 | V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
@@ -358,6 +360,66 @@ painted on the buildings); it is kept per track in SUNS.TXT beside CHOICE.DAT.
 A car's texture may come with a gloss map, a greyscale picture named like it with `_gloss` after the
 frame (`MV_mauto_21_paint1_<hash>_f0_gloss.png`): white reflects the most, mid grey about what
 paint does without one, black not at all. It replaces nothing by itself.
+
+With the lighting on, any texture (track, scenery, objects, moving ones too) may also come with:
+`_emit` (`MAP1_m10_<hash>_emit.png`): its opaque texels glow in their own colour and light what is
+near; `_light` (`MAP4_m82_<hash>_light.png`, the same kind of picture, per frame or one for all):
+its texels light what is near in their colour as `_emit`'s do (baked, with shadows; one that changes
+between frames switching its lamps as they show), but the texture is drawn as it is (with both, their
+light adds up and only `_emit` glows). Neither lights anything from a moving object; `_fullbright` (`MAP4_m40_<hash>_f0_fullbright.png`, per frame or one for all): a mask of the
+texels that show the texture's own colour at full brightness, whatever the light, and light nothing
+else: its alpha says how much (or, in a picture without transparent texels, its brightness: white
+fully, black not at all); `_bloom` (`MAP4_m129_<hash>_bloom.png`, per frame or one for all): a
+soft halo about the texels, as on a neon or lit sign, in the picture's colour (black: none), its
+alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
+is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
+`--bloom off|on|<strength>`). A car's `_glow` marks its brake lights. With the lighting on,
+MAP4's street lamps light the road with a beam each in place of their see-through light cones,
+and its cars' headlights light the road and the cars ahead in place of their beams
+(`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000
+track units). An `_emit` that changes between a texture's frames lights what is
+round it as it shows: each picture's glow its own lamps, on only in the frames showing it, with
+their shadows.
+
+The lamps' light (with their shadows and a bounce) is baked once per track and kept in
+`LIGHTMAPS` beside CHOICE.DAT (the 64 used last, at most 3 GB); made again when the track or its
+`_emit` maps change. The first time a track is raced that way the race waits on its loading
+screen (LIGHTING TRACK, a bar; about 20 seconds, on all the computer's processors but one, at a
+lower priority); Esc, Enter, Space or a pad's button races at once, the light baking on behind
+it (the lamps without shadows until it is done).
+
+A race loads behind its loading screen, a bar under LOADING saying what it is doing (track, cars,
+sounds, textures, preparing the track, then lighting it if need be); once all is ready the
+loading screen fades into the starting line over 0.8 s, and only then do the countdown and the
+sounds start.
+`screamer --bake-all` bakes every track (both details, mirrored too) ahead, with OPTIONS >
+VIDEO's settings and textures, and quits.
+
+**Floodlights**: spotlights placed by hand, with the lighting on, from a `LIGHTS.TXT` in the
+textures folder (it goes with the textures) and one beside CHOICE.DAT (your own; where it has a
+track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
+shadows sharp enough for a fence's bars (a shadow map for each of a track's first 32; further
+ones are baked with the other lamps), and the cars as they pass (they cast none from these lights). A line a light, `#` for a comment:
+
+    TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
+
+where it is (y up), the way it shines, its colour (0-255), how bright (1: about one of MAP4's
+street lamps; across a track takes a hundred or so), the cone's width in degrees; lights of one
+`row` hang under a dark bar drawn along them (without: a disc alone); `size` is the glowing
+disc's width (140); `to` makes COUNT lights evenly from the first place to the second. In photo
+mode (F8) **K** puts a light where the camera is, shining where it looks, on the row of the last
+one (**Shift+K**: a new row), and **J** takes away the nearest; both are saved at once to your own
+LIGHTS.TXT. A picture of your own takes the place of the bars and discs: `MAP4_floodframe.png`
+(the track's name first; anywhere in the textures folder), drawn once for each light, its middle
+where the light is and facing where it shines, level along the row; clear texels are cut out. It is 4
+times `size` wide, but no wider than from one light of its row to the next, so a row's pictures
+meet end to end. `MAP4_floodframe_bloom.png` is its glow, as the other textures' `_bloom`, and where
+it glows the picture shows at full brightness (or where a `_fullbright` map says). The
+light itself still comes from LIGHTS.TXT: without lights there, no picture is drawn. For
+example, over the grandstands left of MAP4's start straight:
+
+    MAP4 -9000 5830 -30200 aim 0.86 -0.5 0 255 245 220 120 45 row 1 size 360 to -9000 5830 -23000 6
+    MAP4 -9000 5830 -14200 aim 0.86 -0.5 0 255 245 220 120 45 row 2 size 360 to -9000 5830 -7000 6
 
 #### Paint: tintable cars
 
