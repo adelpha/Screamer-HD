@@ -316,7 +316,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
         CHECK(v[0] == 5);
         CHECK(v[1] == 2);  // (lighting)
     }
-    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (29 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting, mirror, bloom
+    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (29 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror
     scr::ChoiceFile d;
     REQUIRE(d.load(path.string()));
     CHECK((d.volume == std::array<int32_t, 4>{3, 0, 7, 10}));
@@ -327,6 +327,20 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     CHECK(d.mirror == 1);
     CHECK(d.paint[scr::TintTable::at(3, 1, 2)] == 5);
     CHECK(d.paint[scr::TintTable::at(3, 1, scr::kTintWheels)] == 7);
+    // a file from before the mirror, its last setting the bloom, on: no mirror
+    {
+        std::FILE* f = std::fopen(path.string().c_str(), "r+b");
+        REQUIRE(f != nullptr);
+        const int32_t count = int32_t(28 + scr::kPaintValues), on = 1;
+        std::fseek(f, 0x464, SEEK_SET);
+        std::fwrite(&count, 4, 1, f);
+        std::fseek(f, long(0x468 + (27 + scr::kPaintValues) * 4), SEEK_SET);
+        std::fwrite(&on, 4, 1, f);
+        std::fclose(f);
+    }
+    REQUIRE(d.load(path.string()));
+    CHECK(d.video.bloom);
+    CHECK(d.mirror == 0);
     // only the four volumes (as the first version wrote them): CD music
     {
         std::FILE* f = std::fopen(path.string().c_str(), "r+b");

@@ -285,12 +285,14 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 7;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, mirror, bloom
-constexpr size_t kBloomSlot = 22 + kPaintValues + 6;  // (ours) BLOOM: after the mirror
+constexpr size_t kExtValues = 22 + kPaintValues + 7;   // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror
 // (the paint of tint groups 1-3 (kPaintOld) first, after it the five settings that came next, then
 // the wheels' (group 4), so the files from before the wheels still read the same)
 constexpr size_t kPaintOld = size_t(kTintCars * kTintSchemes * 3);
-constexpr size_t kMirrorSlot = 22 + kPaintValues + 5;  // the chosen track mirrored: last, after the wheels' paint
+constexpr size_t kBloomSlot = 22 + kPaintValues + 5;   // (ours) BLOOM: after the wheels' paint
+// the chosen track mirrored: last. (Two builds both wrote their own in the slot above, bloom 1 on, 2
+// off, or mirror 0, 1: read as bloom either is harmless, as the mirror a bloom that is on would mirror the track)
+constexpr size_t kMirrorSlot = 22 + kPaintValues + 6;
 size_t paint_slot(size_t p) {
     const size_t cs = p / size_t(kTintGroups), g = p % size_t(kTintGroups);
     return g < 3 ? 22 + cs * 3 + g : 22 + kPaintOld + 5 + cs;

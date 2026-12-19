@@ -86,7 +86,7 @@ private:
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
 // view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
 // texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
-// (after the paint) reflections, highlights, depth, shadows, lighting and whether the chosen track is mirrored.
+// (after the paint) reflections, highlights, depth, shadows, lighting, bloom and whether the chosen track is mirrored.
 constexpr int kVolumeMax = 10;
 
 // The VIDEO page's settings (main applies them; the detail stays in CHOICE.DAT's own bytes).
