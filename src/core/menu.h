@@ -215,6 +215,9 @@ public:
     // The saved state (read_choice_dat) and back (write_choice_dat).
     void load_choice(const ChoiceFile& c);
     ChoiceFile save_choice() const;
+    // (ours) CHOICE.DAT +0x434, the intro demo's next track, as main moved it on (the menu is
+    // kept while the demo runs; without this it would save its old value back over it)
+    void set_demo_track(int t) { choice_.set(0x434, t); }
     // After a race (menu_replay_files): the best lap and, for 3-lap races, the total time go
     // into the track's top five under the player's name.
     // With the race's replay saved, a new total record gets a replay number (1..5, one no

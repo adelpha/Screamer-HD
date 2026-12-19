@@ -4366,6 +4366,7 @@ int main(int argc, char** argv) {
                     const int map = t + 1;
                     choice.set(0x434, t + 1 > 5 ? 0 : t + 1);
                     choice.save(shared.choice_path);
+                    if (shared.menu) shared.menu->set_demo_track(choice.get(0x434));  // (or it saves its old one back)
                     opt.track = "MAP" + std::to_string(map);
                 }
             }
