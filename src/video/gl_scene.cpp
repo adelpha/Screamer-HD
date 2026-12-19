@@ -58,7 +58,8 @@ constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps t
 constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
 constexpr int kScreenUnit = 32;  // (ours) the live screen's picture
 constexpr int kMoonUnit = 33;    // (ours) the moon's picture (the sky's programs only)
-constexpr float kMoonRadius = 0.0262f;  // (ours) the moon's size in the sky: tan of half its width (3 degrees across)
+constexpr float kMoonRadius = 0.0393f;  // (ours) the moon's size in the reflections' sky: tan of half its width (4.5 degrees across)
+constexpr float kMoonPictureRadius = 0.056f;  // (ours) and in the picture, where it is a circle of one size wherever it is: half its width in focal lengths
 constexpr int kBakeUnit = 30;
 constexpr int kFloodUnit = 36;  // (ours) the floodlights' shadow maps
 constexpr int kMaxFloods = 32;  // (ours) floodlights with a shadow map of their own (as in the shader); more: baked as the other lamps
@@ -695,10 +696,11 @@ uniform mat3 u_sky_cam;      // (the picture) its camera -> world
 uniform vec4 u_sun_disc;     // (ours) towards the sun, how bright its disc (0: none)
 uniform vec3 u_sun_shift;    // (ours) the sun's colour against the usual one, less 1 (0: the usual)
 uniform int u_moon_on;        // (ours) the sun is a moon: 1 its picture and a faint white glow, 2 the glow only
-uniform float u_moon_size;   // and its size: tan of half its width
+uniform float u_moon_size;   // and its size: tan of half its width (the picture: half its width in focal lengths)
 uniform float u_moon_show;   // and how much its picture shows (the SUN option, not the track's sun strength: a dim moon light still shows a solid moon)
 #ifdef MOON_SKY
 uniform sampler2D u_moon;    // (the sky's programs) its picture, the moon filling it
+const float kMoonCrop = 0.97;
 #endif
 // the sun in the sky: a small bright disc, a glow round it and a wide faint halo
 vec3 sun_disc(vec3 d) {
@@ -709,28 +711,50 @@ vec3 sun_disc(vec3 d) {
     vec3 glow = vec3(1.0, 0.9, 0.7) * (1.0 + u_sun_shift) * (pow(c, 2000.0) * 0.6 + pow(c, 200.0) * 0.25 + pow(c, 24.0) * 0.12);
     return (vec3(1.0, 0.98, 0.92) * (1.0 + u_sun_shift) * disc * 1.5 + glow) * u_sun_disc.w;
 }
-// the sky's colour c towards d with the sun (or the moon) over it
-vec3 with_sun(vec3 c, vec3 d) {
-    if (u_moon_on == 0) return min(c + sun_disc(d), vec3(1.0));
-    if (u_sun_disc.w <= 0.0) return c;
-    vec3 n = normalize(d), s = u_sun_disc.xyz;
-    float k = dot(n, s);
-#ifdef MOON_SKY
-    // its picture, laid square to the way to it (the picture's top towards the sky's top)
+// Where d falls on the moon: p across it (its edge at length 1, its picture's top up), and the cosine
+// of the angle to it for its glow. In the picture (not the cubes' faces) it is laid out on the screen
+// round where it stands, not in the sky: perspective stretches what is off the middle (and the
+// original's everything, by 1.2 down), which shows on a circle.
+bool on_moon(vec3 d, vec2 ray, out vec2 p, out float k) {
+    vec3 s = u_sun_disc.xyz;
     vec3 right = abs(s.y) < 0.999 ? normalize(cross(s, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
     vec3 up = cross(right, s);
-    vec2 p = vec2(dot(n, right), dot(n, up)) / (max(k, 0.01) * u_moon_size);
-    vec4 m = texture(u_moon, vec2(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y));
-    float inside = 0.0;
-    if (u_moon_on == 1 && k > 0.0 && max(abs(p.x), abs(p.y)) < 1.0) {
-        inside = m.a * min(u_moon_show, 1.0);
+    if (u_sky_dir != 0) {
+        vec3 n = normalize(d);
+        k = dot(n, s);
+        p = vec2(dot(n, right), dot(n, up)) / (max(k, 0.01) * u_moon_size);
+        return k > 0.0;
+    }
+    const vec2 square = vec2(1.0, 1.2);  // (focal lengths across and down -> the same length on the screen)
+    vec3 c = s * u_sky_cam, u = up * u_sky_cam;  // (world -> camera, which looks along -z)
+    p = vec2(2.0);
+    k = 0.0;
+    if (c.z > -0.01) return false;
+    vec2 off = (ray + c.xy / c.z) * square;
+    vec2 top = normalize((c.xy * u.z - u.xy * c.z) * square);  // (the way up the sky there, on the screen)
+    p = vec2(dot(off, vec2(top.y, -top.x)), dot(off, top)) / u_moon_size;
+    k = inversesqrt(1.0 + dot(off, off));
+    return true;
+}
+// the sky's colour c towards d (ray: across the picture) with the sun (or the moon) over it
+vec3 with_sun(vec3 c, vec3 d, vec2 ray) {
+    if (u_moon_on == 0) return min(c + sun_disc(d), vec3(1.0));
+    if (u_sun_disc.w <= 0.0) return c;
+    vec2 p;
+    float k, inside = 0.0;
+    bool ahead = on_moon(d, ray, p, k);
+#ifdef MOON_SKY
+    // its picture, in a circle with a smooth edge (a little of the picture's own rim left out: it
+    // touches the picture's sides, which cut it flat there)
+    float r = length(p), soft = max(fwidth(r), 1e-4);
+    vec4 m = texture(u_moon, vec2(0.5 + 0.5 * kMoonCrop * p.x, 0.5 - 0.5 * kMoonCrop * p.y));
+    if (u_moon_on == 1 && ahead) {
+        inside = m.a * clamp((1.0 - r) / soft + 0.5, 0.0, 1.0) * min(u_moon_show, 1.0);
         c = mix(c, m.rgb, inside);
     }
-#else
-    float inside = 0.0;
 #endif
     // a soft white glow round it (as the SUN option, not the moon's dim light; not over the moon)
-    if (k > 0.0) c += vec3(0.85, 0.9, 1.0) * (pow(k, 3000.0) * 0.4 + pow(k, 600.0) * 0.2 + pow(k, 120.0) * 0.07) * min(u_moon_show, 1.0) * (1.0 - inside);
+    if (ahead) c += vec3(0.85, 0.9, 1.0) * (pow(k, 800.0) * 0.4 + pow(k, 180.0) * 0.2 + pow(k, 120.0) * 0.07) * min(u_moon_show, 1.0) * (1.0 - inside);
     return min(c, vec3(1.0));
 }
 vec3 sky_of(vec3 d) {
@@ -752,14 +776,14 @@ vec3 sky_color(vec2 frag) {
     vec3 ray = vec3((u_sky_proj.x - frag.x) / u_sky_proj.z, (u_sky_proj.y - frag.y) / u_sky_proj.w, -1.0);
     if (u_sky_dir != 0) {
         vec3 d = u_sky_face[v_face] * ray;
-        if (u_has_pano != 0) return with_sun(sky_of(d), d);
-        return with_sun(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb, d);
+        if (u_has_pano != 0) return with_sun(sky_of(d), d, ray.xy);
+        return with_sun(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb, d, ray.xy);
     }
     vec3 d = u_sky_cam * ray;
     vec2 p;
     if (u_has_pano != 0 && u_has_rgb != 0 && sky_pos(frag, p))
-        return with_sun(texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb, d);
-    return with_sun(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb, d);
+        return with_sun(texture(u_pano_rgb, p / vec2(textureSize(u_pano, 0))).rgb, d, ray.xy);
+    return with_sun(texelFetch(u_palette, ivec2(sky_index(frag), 0), 0).rgb, d, ray.xy);
 }
 )";
 
@@ -5064,7 +5088,7 @@ struct GlScene::Impl {
             gl::Uniform4f(s_.sun, sun[0], sun[1], sun[2], strength);
             gl::Uniform3f(s_.sun_shift, sun_rgb[0] - 1.0f, sun_rgb[1] - 1.0f, sun_rgb[2] - 1.0f);
             gl::Uniform1i(s_.moon_on, moon ? (moon_tex ? 1 : 2) : 0);
-            gl::Uniform1f(s_.moon_size, kMoonRadius);
+            gl::Uniform1f(s_.moon_size, count == 6 ? kMoonRadius : kMoonPictureRadius);
             gl::Uniform1f(s_.moon_show, f.backdrop ? 0.0f : sun_disc);
             if (count == 1) {
                 const Mat3 v = view_matrix(cams[0]);
