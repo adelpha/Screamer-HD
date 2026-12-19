@@ -134,3 +134,20 @@ TEST_CASE("light bake: an animated lamp's light goes in its own patches, not the
     CHECK(back.patch_list == anim.patch_list);
     std::filesystem::remove(path);
 }
+
+TEST_CASE("light bake: of a live lamp only the light off what it lights is kept") {
+    const TrackMesh m = floor_mesh(true);
+    BakeLamp l = lamp_over();
+    LightBake baked, live;
+    REQUIRE(bake_lights(m, {l}, baked, 2));
+    l.live = true;
+    REQUIRE(bake_lights(m, {l}, live, 2));
+    CHECK(light_bake_key(m, {l}) != light_bake_key(m, {lamp_over()}));
+    const float below[3] = {100, 0, -300}, above[3] = {0, 1500, 300};
+    const float floor_baked = half_to_float(texel_at(baked, 0, below)[0]), floor_live = half_to_float(texel_at(live, 0, below)[0]);
+    const float roof_baked = half_to_float(texel_at(baked, 3, above)[0]), roof_live = half_to_float(texel_at(live, 3, above)[0]);
+    CHECK(floor_baked > 0.3f);
+    CHECK(floor_live < floor_baked * 0.1f);  // (its own light: the renderer's)
+    CHECK(roof_baked > 0.0005f);             // (off the floor: the same)
+    CHECK(std::abs(roof_live - roof_baked) < roof_baked * 0.25f);
+}

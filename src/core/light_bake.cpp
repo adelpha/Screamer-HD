@@ -300,6 +300,8 @@ struct Patch {
     int w = 0, h = 0, x = 0, y = 0;
     bool charted = false;
     std::vector<int> lamps;  // those that reach it
+    bool fine = false;       // (ours) near what a live lamp lights: its texels no coarser than it is
+    std::vector<int> live;   // (ours) and those of them lit by the renderer (BakeLamp::live)
     bool bounce = false;     // light from the lamps off what is round it
 };
 
@@ -413,6 +415,7 @@ uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamp
         if (l.focus != 0.0) mix(&l.focus, sizeof l.focus);
         if (l.anim >= 0) mix(&l.anim, sizeof l.anim);
         if (l.lift != 0) mix(&l.lift, sizeof l.lift);
+        if (l.live) mix("live", 4);
     }
     return h;
 }
@@ -434,9 +437,10 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                  std::atomic<int>* progress, const std::atomic<int>* busy) {
     const auto stop = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
     if (progress) progress->store(0);
-    bool any_static = false;
+    bool any_static = false, any_live = false;
     int anim_lamps = 0;
     for (const BakeLamp& l : lamps) {
+        any_live = any_live || l.live;
         if (l.anim < 0) any_static = true;
         else anim_lamps = std::max(anim_lamps, l.anim + 1);
     }
@@ -528,6 +532,16 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
             const V3 c = v3(l.c);
             const V3 q{std::clamp(c.x, flo.x, fhi.x), std::clamp(c.y, flo.y, fhi.y), std::clamp(c.z, flo.z, fhi.z)};
             const double dd = dot(q - c, q - c);
+            if (l.live) {
+                // (its cone: out to where it gives next to nothing, and as far past it as its light off things gets)
+                const V3 mid = (flo + fhi) * 0.5, front = norm(cross(v3(l.a1), v3(l.a2))), to = mid - c;
+                const double r = len(fhi - flo) * 0.5, along = dot(to, front), off = len(to - front * along);
+                const double cs = l.focus > 0 ? std::pow(0.002, 1.0 / l.focus) : 0.0, sn = std::sqrt(1.0 - cs * cs);
+                const double past = off * cs - along * sn;  // (how far outside the cone the middle is)
+                if (dd < l.reach * l.reach && past < r) f.live.push_back(int(i));
+                if (dd < (l.reach + kBounceReach * 0.5) * (l.reach + kBounceReach * 0.5) && past < r + kBounceReach * 0.5) f.bounce = f.fine = true;
+                continue;
+            }
             if (dd < l.reach * l.reach) f.lamps.push_back(int(i));
             if (l.anim < 0 && dd < (l.reach + kBounceReach * 0.5) * (l.reach + kBounceReach * 0.5)) f.bounce = true;
         }
@@ -554,6 +568,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
     // elsewhere: the sky seen alone)
     double texel = std::max(12.0, std::sqrt(area_sum * 2.6 / kTargetTexels));
     int width = 0, height = 0;
+    const double texel_first = texel;
     for (int attempt = 0; attempt < 12; ++attempt) {
         double total = 0;
         for (Patch& f : faces) {
@@ -563,7 +578,11 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                 const double pu = dot(p - f.a, f.u), pv = dot(p - f.a, f.v);
                 u0 = std::min(u0, pu), u1 = std::max(u1, pu), v0 = std::min(v0, pv), v1 = std::max(v1, pv);
             }
-            f.texel = std::max({texel * (f.lamps.empty() ? f.bounce ? 2.0 : 6.0 : 1.0), (u1 - u0) / (kMaxSide - 2 * kPad - 1), (v1 - v0) / (kMaxSide - 2 * kPad - 1)});
+            double side = texel * (f.lamps.empty() ? f.bounce ? 2.0 : 6.0 : 1.0);
+            // (a few across even a narrow face, where a strong light comes off things: else the faces
+            // of a wall show, each its own shade)
+            if (f.fine) side = std::min(side, std::max(24.0, std::min(u1 - u0, v1 - v0) / 5.0) * (texel / texel_first));
+            f.texel = std::max({side, (u1 - u0) / (kMaxSide - 2 * kPad - 1), (v1 - v0) / (kMaxSide - 2 * kPad - 1)});
             f.w = int(std::ceil((u1 - u0) / f.texel)) + 1 + 2 * kPad;
             f.h = int(std::ceil((v1 - v0) / f.texel)) + 1 + 2 * kPad;
             f.o = f.a + f.u * (u0 - kPad * f.texel) + f.v * (v0 - kPad * f.texel);
@@ -594,6 +613,7 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
 
     const size_t texels = size_t(width) * size_t(height);
     std::vector<float> direct(texels * 3, 0.0f), sky(texels, 0.0f), bounce(texels * 3, 0.0f);
+    std::vector<float> live(any_live ? texels * 3 : 0, 0.0f);  // (ours) BakeLamp::live: the light the bounce is of, not kept
     WorkerPool pool(threads > 0 ? threads : bake_threads_most());
     std::atomic<bool> stopped{false};
     constexpr int kChunk = 64;
@@ -677,7 +697,9 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                     }
                     sky[at] = float(double(open) / std::max(valid, kSkyRays / 2));
                     double rgb[3]{};
-                    for (int li : f.lamps) {
+                    double lrgb[3]{};
+                    for (size_t li_at = 0; li_at < f.lamps.size() + f.live.size(); ++li_at) {
+                        const int li = li_at < f.lamps.size() ? f.lamps[li_at] : f.live[li_at - f.lamps.size()];
                         const BakeLamp& l = lamps[size_t(li)];
                         const double e = rect_light(pe, sn, l);
                         const double lum = e * (0.3 * l.rgb[0] + 0.59 * l.rgb[1] + 0.11 * l.rgb[2]);
@@ -707,8 +729,10 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
                             it->s[size_t(j) * size_t(f.w) + size_t(i)] = float(s);
                             continue;
                         }
-                        for (int c = 0; c < 3; ++c) rgb[c] += l.rgb[c] * s;
+                        for (int c = 0; c < 3; ++c) (l.live ? lrgb : rgb)[c] += l.rgb[c] * s;
                     }
+                    if (any_live)
+                        for (int c = 0; c < 3; ++c) live[at * 3 + size_t(c)] = float(lrgb[c]);
                     for (int c = 0; c < 3; ++c) direct[at * 3 + size_t(c)] = float(rgb[c]);
                 }
         }
@@ -726,6 +750,10 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
         for (int c = 0; c < 3; ++c)
             rgb[c] = (direct[at(x0, y0) + size_t(c)] * (1 - fx) + direct[at(x1, y0) + size_t(c)] * fx) * (1 - fy) +
                      (direct[at(x0, y1) + size_t(c)] * (1 - fx) + direct[at(x1, y1) + size_t(c)] * fx) * fy;
+        if (any_live)
+            for (int c = 0; c < 3; ++c)
+                rgb[c] += (live[at(x0, y0) + size_t(c)] * (1 - fx) + live[at(x1, y0) + size_t(c)] * fx) * (1 - fy) +
+                          (live[at(x0, y1) + size_t(c)] * (1 - fx) + live[at(x1, y1) + size_t(c)] * fx) * fy;
     };
     // one bounce: the lamps' light off what is round (as grey as kAlbedo)
     if (any_static)

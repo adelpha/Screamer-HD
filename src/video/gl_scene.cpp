@@ -60,6 +60,8 @@ constexpr int kScreenUnit = 32;  // (ours) the live screen's picture
 constexpr int kMoonUnit = 33;    // (ours) the moon's picture (the sky's programs only)
 constexpr float kMoonRadius = 0.0262f;  // (ours) the moon's size in the sky: tan of half its width (3 degrees across)
 constexpr int kBakeUnit = 30;
+constexpr int kFloodUnit = 36;  // (ours) the floodlights' shadow maps
+constexpr int kMaxFloods = 32;  // (ours) floodlights with a shadow map of their own (as in the shader); more: baked as the other lamps
 constexpr int kPatchUnit = 34;  // (ours) the animated lamps' patches: their atlas, their tables (two)
 // (ours) a texture with holes over less than this share of it is a solid surface (a wall's
 // battlements), lit on its side towards the sun only; more (a tree's, a fence's) a card, lit from either
@@ -1072,6 +1074,61 @@ vec3 lamps_at(vec3 p, vec3 n, bool cards) {
 #else
 vec3 lamps_at(vec3 p, vec3 n, bool cards) { return vec3(0.0); }
 #endif
+)" R"(
+// (ours) The floodlights (LIGHTS.TXT): spotlights, each with a shadow map of the track of its own,
+// drawn once; on the track and on what moves alike. (Their light off what is round them: in the
+// lightmap; what has none, a car: some of it as from a point.)
+#ifdef FLOODS
+uniform sampler2DArrayShadow u_flood;
+uniform ivec2 u_floods;       // where they start in u_ldata (texels), how many (0: none)
+uniform int u_flood_mask;     // those whose light gets into the picture (a bit each)
+const float kFloodNear = 60.0;  // (as Impl::kFloodNear)
+vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
+    vec3 sum = vec3(0.0);
+    vec3 w = p + u_cam_world;
+    for (int k = 0; k < u_floods.y; ++k) {
+        if ((u_flood_mask & (1 << k)) == 0) continue;
+        int i = u_floods.x + k * 4;
+        vec4 at = lamp_texel(i), way = lamp_texel(i + 1);  // its middle, its reach; the way it shines, its focus
+        vec3 d = at.xyz - w;
+        float dd = dot(d, d), rr = at.w * at.w;
+        if (dd >= rr) continue;
+        float id = inversesqrt(max(dd, 1.0)), out_of = -dot(d, way.xyz) * id;
+        vec4 side = lamp_texel(i + 2);                     // across it, tan of half its map's view
+        float edge = inversesqrt(1.0 + side.w * side.w);   // (the cosine at the edge of its map's circle)
+        if (out_of <= edge) continue;
+        vec4 rgb = lamp_texel(i + 3);                      // its light times its area, its area
+        vec3 nn = n;
+        if (cards && dot(nn, d) < 0.0) nn = -nn;
+        float ndl = dot(nn, d) * id;
+        float direct = max(ndl, 0.0) / (3.14159265 * (dd + rgb.w)) * out_of;
+        float fill = baked ? 0.0 : kLampFill * out_of / (3.14159265 * (dd + rgb.w)) * (0.6 + 0.4 * ndl);
+        float x = dd / rr, win = 1.0 - x * x;
+        float much = win * win * pow(out_of, way.w) * smoothstep(edge, mix(edge, 1.0, 0.15), out_of);
+        if (direct > 0.0) {
+            // (looked up from off the surface, the further the more the light grazes it: csm_at)
+            float size = float(textureSize(u_flood, 0).x);
+            float texel = 2.0 * side.w * dot(-d, way.xyz) / size;
+            float slope = sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05);
+            vec3 q = nn * (texel * (1.5 + min(1.5 * slope, 8.0)) + 4.0) - d;
+            float z = dot(q, way.xyz);
+            vec3 high = cross(way.xyz, side.xyz);
+            vec2 t = vec2(dot(q, side.xyz), dot(q, high)) / (z * side.w) * 0.5 + 0.5;
+            float depth = (at.w - at.w * kFloodNear / max(z, kFloodNear)) / (at.w - kFloodNear);
+            float lit = 0.0;
+            for (int s = 0; s < 12; ++s) {
+                float r = sqrt((float(s) + 0.5) / 12.0) * 2.0 / size, b = float(s) * 2.3999632;
+                lit += texture(u_flood, vec4(t + r * vec2(cos(b), sin(b)), float(k), depth));
+            }
+            direct *= lit / 12.0;
+        }
+        sum += rgb.rgb * ((direct + fill) * much);
+    }
+    return sum;
+}
+#else
+vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) { return vec3(0.0); }
+#endif
 // (ours) The track's baked light (core/light_bake.h): each triangle of the track mesh its patch of
 // the lightmap, holding the lamps' light (with their shadows and a bounce) and the sky it sees.
 #ifdef BAKED
@@ -1114,6 +1171,7 @@ vec4 baked_at(vec3 p, vec3 n) {
 #else
 vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
 #endif
+)" R"(
 // The light on a surface: the sky's and the ground's from all round, the sun's where it is not in a
 // shadow (sun: how much of it gets here) and the lamps', with a gentle knee for the brightest.
 // cards: transparent texels (leaves, fences): lit from either side.
@@ -1155,6 +1213,7 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, 
     // (what moves keeps some of the sky's light off what is under it too)
     vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
     l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - u_lamp_dim * open);  // (in the open the day outshines them)
+    l += floods_at(p, n, cards, baked.a >= 0.0) * (1.0 - u_lamp_dim * open);
     if (u_hl_n > 0) l += headlights_at(p, n, cards) * (1.0 - u_lamp_dim * open);
     vec3 k = max(l - 0.9, 0.0);
     return min(l, vec3(0.9)) + k / (1.0 + k * 1.5);
@@ -1734,7 +1793,7 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
-        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1;
+        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1;
         GLint u_hl_n = -1, u_hl = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
@@ -1761,6 +1820,9 @@ struct GlScene::Impl {
             u_pdata_at = gl::GetUniformLocation(p, "u_pdata_at");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_patch"), kPatchUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pdata"), kPatchUnit + 1);
+            u_floods = gl::GetUniformLocation(p, "u_floods");
+            u_flood_mask = gl::GetUniformLocation(p, "u_flood_mask");
+            gl::Uniform1i(gl::GetUniformLocation(p, "u_flood"), kFloodUnit);
             u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
             u_csm_end = gl::GetUniformLocation(p, "u_csm_end");
             u_csm_on = gl::GetUniformLocation(p, "u_csm_on");
@@ -1937,7 +1999,21 @@ struct GlScene::Impl {
         double focus = 0;           // a beam (BakeLamp::focus; 0: none)
         int anim = -1;              // (ours) an animated lamp's number (anim_lamps), -1: always on
         double lift = 0;            // (ours) BakeLamp::lift
+        int flood = -1;             // (ours) its shadow map's layer (floods), -1: none (baked, or live without shadows)
     };
+    // (ours) The floodlights' shadow maps: the track's depths from each, drawn when the lamps are
+    // found (the track or its textures changed).
+    static constexpr double kFloodNear = 60.0;  // (as in the shader)
+    struct Flood {
+        double at[3], way[3], side[3];
+        double reach, tan;  // (of half its map's view: to where it gives 1/500 of its middle)
+    };
+    std::vector<Flood> floods;
+    bool floods_ok = false;     // the shader has them
+    bool floods_stale = false;  // (their maps: to draw)
+    GLuint flood_tex = 0, flood_fbo = 0;
+    int flood_size = 0, flood_layers = 0;
+    int floods_at = 0;          // (u_floods.x)
     // (ours) the animated emission maps' lamps: on in the frames of their material showing the
     // picture they were found in (as the texture's frame is picked: material_frame)
     struct AnimLamp {
@@ -1978,7 +2054,114 @@ struct GlScene::Impl {
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kPatchUnit + k));
             glBindTexture(GL_TEXTURE_2D, patch_tex[k]);
         }
+        if (flood_tex) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kFloodUnit));
+            glBindTexture(GL_TEXTURE_2D_ARRAY, flood_tex);
+        }
         gl::ActiveTexture(GL_TEXTURE0);
+    }
+    void draw_floods(const TrackMesh& mesh) {
+        if (!floods_stale) return;
+        floods_stale = false;
+        if (floods.empty()) return;
+        // (called in the middle of other drawing too: everything put back)
+        GLint fbo_was = 0, vp[4]{}, prog = 0, vao_was = 0, func = 0;
+        GLboolean mask = GL_TRUE;
+        glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &fbo_was);
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &prog);
+        glGetIntegerv(0x85B5 /* GL_VERTEX_ARRAY_BINDING */, &vao_was);
+        glGetIntegerv(GL_DEPTH_FUNC, &func);
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &mask);
+        const GLenum caps[] = {GL_SCISSOR_TEST, GL_CULL_FACE, GL_BLEND, GL_STENCIL_TEST, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_DEPTH_TEST, GL_POLYGON_OFFSET_FILL};
+        bool was[std::size(caps)];
+        for (size_t i = 0; i < std::size(caps); ++i) was[i] = glIsEnabled(caps[i]) == GL_TRUE, glDisable(caps[i]);
+        const int layers = int(floods.size()), size = layers <= 8 ? 2048 : layers <= 16 ? 1536 : 1024;
+        if (!flood_tex || layers != flood_layers || size != flood_size) {
+            if (flood_tex) glDeleteTextures(1, &flood_tex);
+            glGenTextures(1, &flood_tex);
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kFloodUnit));
+            glBindTexture(GL_TEXTURE_2D_ARRAY, flood_tex);
+            gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, size, size, layers, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884C /* GL_TEXTURE_COMPARE_MODE */, 0x884E /* GL_COMPARE_REF_TO_TEXTURE */);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884D /* GL_TEXTURE_COMPARE_FUNC */, GL_LEQUAL);
+            flood_layers = layers;
+            flood_size = size;
+        }
+        if (!flood_fbo) gl::GenFramebuffers(1, &flood_fbo);
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, flood_fbo);
+        glDrawBuffer(GL_NONE);
+        glViewport(0, 0, size, size);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(0.0f, 2.0f);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glClearDepth(1.0);
+        ensure_mesh(mesh);
+        gl::UseProgram(csm_prog);
+        bind_scene_textures();
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::Uniform1i(csm_anim_loc, 0);
+        gl::BindVertexArray(sky_vao);
+        bool whole = true;
+        for (int i = 0; i < layers; ++i) {
+            const Flood& l = floods[size_t(i)];
+            const double* s = l.side;
+            const double* way = l.way;
+            const double high[3] = {way[1] * s[2] - way[2] * s[1], way[2] * s[0] - way[0] * s[2], way[0] * s[1] - way[1] * s[0]};
+            float m[16]{};
+            for (int c = 0; c < 3; ++c) {
+                m[c] = float(s[c] / l.tan);
+                m[4 + c] = float(high[c] / l.tan);
+                m[8 + c] = float(way[c] * (l.reach + kFloodNear) / (l.reach - kFloodNear));
+                m[12 + c] = float(way[c]);
+            }
+            m[11] = float(-2.0 * l.reach * kFloodNear / (l.reach - kFloodNear));
+            gl::FramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, flood_tex, 0, i);
+            whole = whole && gl::CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+            glClear(GL_DEPTH_BUFFER_BIT);
+            gl::Uniform3f(csm_cam_loc, float(l.at[0]), float(l.at[1]), float(l.at[2]));
+            gl::UniformMatrix4fv(csm_mat_loc, 1, GL_TRUE, m);
+            glDrawArrays(GL_TRIANGLES, 0, GLsizei(mesh.tri_count() * 3));
+        }
+        if (!whole) SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: the floodlights' shadow maps cannot be drawn into");
+        else SDL_Log("hardware renderer: %d shadow maps of the floodlights (%dx%d)", layers, size, size);
+        for (size_t i = 0; i < std::size(caps); ++i) was[i] ? glEnable(caps[i]) : glDisable(caps[i]);
+        glDepthFunc(GLenum(func));
+        glDepthMask(mask);
+        gl::BindVertexArray(GLuint(vao_was));
+        gl::UseProgram(GLuint(prog));
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(fbo_was));
+        glViewport(vp[0], vp[1], vp[2], vp[3]);
+        bind_lamps();
+    }
+    // those whose light may get into the picture seen from cam: not those whose cone is all behind it
+    // (way: the way it looks; null: every one)
+    int flood_mask(const Camera& cam, const float* way) const {
+        uint32_t mask = 0;
+        for (size_t i = 0; i < floods.size(); ++i) {
+            const Flood& l = floods[i];
+            bool in = !way;
+            if (way) {
+                // (the cone's foremost point along the view: its tip, or on the rim of its end)
+                double tip = 0, along = 0;
+                for (int c = 0; c < 3; ++c) tip += (l.at[c] - double(c == 0 ? cam.x : c == 1 ? cam.y : cam.z)) * double(way[c]), along += l.way[c] * double(way[c]);
+                const double cs = 1.0 / std::sqrt(1.0 + l.tan * l.tan), sn = l.tan * cs;
+                const double most = along > cs ? 1.0 : along * cs + std::sqrt(std::max(0.0, 1.0 - along * along)) * sn;
+                in = tip + std::max(0.0, most * l.reach) > -256.0;
+            }
+            if (in) mask |= 1u << i;
+        }
+        return int(mask);
     }
     // (ours) The baked light (core/light_bake.h): the lamps' light on the track (their shadows, a
     // bounce) and the sky each face sees, made on a thread of its own (the live lamps and the
@@ -2068,6 +2251,7 @@ struct GlScene::Impl {
             b.focus = l.focus;
             b.anim = patches_ok ? l.anim : -1;  // (no patches: in the lightmap, always on)
             b.lift = l.lift;
+            b.live = l.flood >= 0;
             bl.push_back(b);
         }
         const uint64_t key = light_bake_key(mesh, bl);
@@ -2162,6 +2346,8 @@ struct GlScene::Impl {
         lamps_mesh = &mesh;
         lamps_serial = mesh.serial;
         lamps.clear();
+        floods.clear();
+        floods_stale = false;
         lamp_grid[0] = lamp_grid[1] = 0;
         if (!lib) return;
         // (each the sums of the glowing texels' places and their squares, weighted by how bright)
@@ -2397,6 +2583,16 @@ struct GlScene::Impl {
             const double power = double(kFloodDisc) * kFloodDisc * kFloodGain * double(q[9]) * (0.3 * q[6] + 0.59 * q[7] + 0.11 * q[8]) / 255.0;
             l.reach = std::clamp(std::sqrt(power / (3.14159265 * 0.0016)), 500.0, 24000.0) + half;
             l.lift = 12.0;  // (low over the road: its bumps do not shadow it)
+            if (floods_ok && csm_prog && mesh_ok && int(floods.size()) < kMaxFloods) {
+                l.flood = int(floods.size());
+                Flood s{};
+                for (int c = 0; c < 3; ++c) s.at[c] = l.c[c], s.way[c] = aim[c], s.side[c] = a1[c];
+                s.reach = l.reach;
+                const double cs = std::pow(0.002, 1.0 / l.focus);
+                s.tan = std::clamp(std::sqrt(1.0 - cs * cs) / cs, 0.05, 2.5);  // (at most 136 degrees across)
+                floods.push_back(s);
+                floods_stale = true;
+            }
             lamps.push_back(l);
         }
         if (!mesh.floods.empty()) SDL_Log("hardware renderer: %zu floodlights", mesh.floods.size() / TrackMesh::kFloodFloats);
@@ -2439,14 +2635,17 @@ struct GlScene::Impl {
         // the grid
         double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
         for (const Lamp& l : lamps) {
+            if (l.flood >= 0) continue;  // (floods_at)
             lo[0] = std::min(lo[0], l.c[0] - l.reach), hi[0] = std::max(hi[0], l.c[0] + l.reach);
             lo[1] = std::min(lo[1], l.c[2] - l.reach), hi[1] = std::max(hi[1], l.c[2] + l.reach);
         }
+        if (lo[0] > hi[0]) lo[0] = lo[1] = 0.0, hi[0] = hi[1] = 1.0;  // (floodlights alone)
         const double cell = std::max({1024.0, (hi[0] - lo[0]) / 512.0, (hi[1] - lo[1]) / 512.0});
         const int gw = int(std::ceil((hi[0] - lo[0]) / cell)), gh = int(std::ceil((hi[1] - lo[1]) / cell));
         std::vector<std::vector<int32_t>> cells(size_t(gw) * size_t(gh));
         for (size_t i = 0; i < lamps.size(); ++i) {
             const Lamp& l = lamps[i];
+            if (l.flood >= 0) continue;
             const int x0 = std::max(0, int((l.c[0] - l.reach - lo[0]) / cell)), x1 = std::min(gw - 1, int((l.c[0] + l.reach - lo[0]) / cell));
             const int z0 = std::max(0, int((l.c[2] - l.reach - lo[1]) / cell)), z1 = std::min(gh - 1, int((l.c[2] + l.reach - lo[1]) / cell));
             for (int z = z0; z <= z1; ++z)
@@ -2466,7 +2665,7 @@ struct GlScene::Impl {
             most = std::max(most, cells[k].size());
         }
         constexpr int kRow = 1024;  // (as in the shader)
-        std::vector<float> data(((lamps.size() * 4 + kRow - 1) / kRow) * kRow * 4, 0.0f);
+        std::vector<float> data((((lamps.size() + floods.size()) * 4 + kRow - 1) / kRow) * kRow * 4, 0.0f);
         for (size_t i = 0; i < lamps.size(); ++i) {
             const Lamp& l = lamps[i];
             float* q = data.data() + i * 16;
@@ -2478,6 +2677,24 @@ struct GlScene::Impl {
             }
             q[3] = float(l.reach);
             q[15] = float(l.focus);
+        }
+        // (ours) the floodlights, after them (floods_at in the shader)
+        floods_at = int(lamps.size()) * 4;
+        for (const Lamp& l : lamps) {
+            if (l.flood < 0) continue;
+            const Flood& s = floods[size_t(l.flood)];
+            float* q = data.data() + (lamps.size() + size_t(l.flood)) * 16;
+            const double area = 4.0 * std::sqrt(l.a1[0] * l.a1[0] + l.a1[1] * l.a1[1] + l.a1[2] * l.a1[2]) * std::sqrt(l.a2[0] * l.a2[0] + l.a2[1] * l.a2[1] + l.a2[2] * l.a2[2]);
+            for (int c = 0; c < 3; ++c) {
+                q[c] = float(s.at[c]);
+                q[4 + c] = float(s.way[c]);
+                q[8 + c] = float(s.side[c]);
+                q[12 + c] = float(l.rgb[c] * area);
+            }
+            q[3] = float(s.reach);
+            q[7] = float(l.focus);
+            q[11] = float(s.tan);
+            q[15] = float(area);
         }
         list.resize(((list.size() + kRow - 1) / kRow) * kRow + (list.empty() ? kRow : 0), 0);
         if (!lamp_tex[0]) glGenTextures(3, lamp_tex);
@@ -2536,7 +2753,8 @@ struct GlScene::Impl {
     int hl_now = 0;
     float hl_data[kMaxHeadlights * 8]{};
     // the lighting's uniforms for the program in use, seen from cam (csm: the cascades too)
-    void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm) {
+    // (way: the way it looks, if it is one view: flood_mask)
+    void light_uniforms(const SceneLoc& l, const Camera& cam, bool csm, const float* way = nullptr) {
         if (l.u_lighting < 0) return;
         gl::Uniform1f(l.u_lighting, lighting);
         gl::Uniform1f(l.u_lamps_only, lighting > 0 && lamps_only ? 1.0f : 0.0f);
@@ -2558,6 +2776,10 @@ struct GlScene::Impl {
         gl::Uniform2i(l.u_lgrid_n, lamp_grid[0], lamp_grid[1]);
         gl::Uniform1i(l.u_baked, baked ? 1 : 0);
         if (l.u_pdata_at >= 0) gl::Uniform2i(l.u_pdata_at, baked ? pdata_at[0] : 0, baked ? pdata_at[1] : 0);
+        if (l.u_floods >= 0) {
+            gl::Uniform2i(l.u_floods, floods_at, int(floods.size()));
+            gl::Uniform1i(l.u_flood_mask, flood_mask(cam, way));
+        }
         if (l.u_hl_n >= 0) {
             gl::Uniform1i(l.u_hl_n, hl_now);
             if (hl_now > 0) gl::Uniform4fv(l.u_hl, hl_now * 2, hl_data);
@@ -5059,10 +5281,11 @@ bool GlScene::init() {
     const bool csm = fs_units >= 20 && all_units > kCsmUnit;
     d.lamps_ok = csm && fs_units >= 23 && all_units > kLampUnit + 2;
     d.baked_ok = d.lamps_ok && fs_units >= 25 && all_units > kBakeUnit + 1;
+    d.floods_ok = d.baked_ok && fs_units >= 32 && all_units > kFloodUnit;
     d.patches_ok = d.baked_ok && fs_units >= 27 && all_units > kPatchUnit + 1;
     const std::string version = std::string("#version 330 core\n") + (fs_units >= 17 ? "#define SHADOWS\n" : "") + (fs_units >= 19 ? "#define GLASS\n" : "") +
                                 (csm ? "#define LIGHTING\n" : "") + (d.lamps_ok ? "#define LAMPS\n" : "") + (d.baked_ok ? "#define BAKED\n" : "") +
-                                (d.patches_ok ? "#define PATCHES\n" : "");
+                                (d.patches_ok ? "#define PATCHES\n" : "") + (d.floods_ok ? "#define FLOODS\n" : "");
     d.glass_ok = fs_units >= 19;
     d.scene_prog = gl::make_program("scene", kSceneVs, (version + kSkyFunc + kSceneFs).c_str());
     // (the sky's programs draw the moon's picture; the others, whose fog is the sky, its glow only)
@@ -5494,7 +5717,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::ActiveTexture(GL_TEXTURE0);
     }
     d.bind_lamps();
-    if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh);
+    if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
     if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter);
     d.hl_now = 0;  // (no headlights in the cube)
     d.light_uniforms(l, cams[0], !d.probing);
@@ -5623,7 +5846,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         d.ensure_objects(f);
         d.draw_shadows(f);
         d.draw_csm(f);
-        if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh);
+        if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
         if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter);
     }
     if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio();
@@ -5772,7 +5995,11 @@ void GlScene::draw_picture(const SceneFrame& f) {
             }
         }
         d.sky_uniforms(f, sky);
-        d.light_uniforms(l, *f.cam, true);
+        {
+            const Mat3 looks = view_matrix(*f.cam);  // (it looks down its -z)
+            const float ahead[3] = {-looks.m[2][0], -looks.m[2][1], -looks.m[2][2]};
+            d.light_uniforms(l, *f.cam, true, ahead);
+        }
     };
     if (cube_bound) {
         gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCubeUnit));
