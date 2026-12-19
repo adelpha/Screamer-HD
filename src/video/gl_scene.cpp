@@ -53,6 +53,10 @@ constexpr int kMaxShadows = 64, kShadowGrid = 8, kShadowTile = 512;  // (as in t
 constexpr int kMeshUnit = 16;  // the track mesh's buffer textures (three; the vertex shader's)
 constexpr int kCsmUnit = 26;   // (ours) the sun's shadow cascades
 constexpr int kCascades = 4, kCsmSize = 2048;  // (as in the shader)
+// (ours) the headlights with shadows (the player's car's two): the layers of the sun's shadow maps after
+// the picture from above, a corner of each so many texels across (as in the shader)
+constexpr int kHeadShadows = 2, kHeadShadowSize = 1024;
+constexpr float kHeadShadowNear = 20.0f, kHeadShadowTan = 0.57f;  // (a little more than 28 degrees either way)
 constexpr float kCsmEnd[kCascades] = {1400.0f, 6000.0f, 24000.0f, 90000.0f};  // how far from the camera each reaches
 constexpr float kAboveReach = 40000.0f;  // the picture from above (what keeps the sky's light off): this far round the camera
 constexpr int kLampUnit = 27;  // (ours) the lamps: their rectangles, the grid's cells, its lists (three)
@@ -622,6 +626,38 @@ void main() {
         int frames = int(t5.w), anim = int(t5.z), have = int(m0.z);
         int frame = int(t6.w);
         if (frame < 0) frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
+        v_tex = ivec3(int(m0.x), int(m0.y) + ((frame % have) + have) % have, 1);
+        v_at = (k == 0 ? vec2(t0.w, t1.w) : k == 1 ? vec2(t2.w, t3.x) : t3.yz) / m1.xy;
+    }
+}
+)";
+// (ours) The moving objects from a headlight of the player's car (its own car left out).
+constexpr const char* kHeadShadowVs = R"(#version 330 core
+uniform samplerBuffer u_tris, u_parts, u_mats;
+uniform isamplerBuffer u_list;
+uniform int u_first, u_anim;
+uniform uvec2 u_skip;      // the objects left out (a bit each, by their number among the shadows)
+uniform mat4 u_mat;        // (world, from the camera) -> the headlight's picture
+flat out ivec3 v_tex;
+out vec2 v_at;
+void main() {
+    ivec2 what = texelFetch(u_list, u_first + gl_VertexID / 3).xy;
+    int t = what.x * 12, k = gl_VertexID % 3, inst = what.y * 6;
+    v_tex = ivec3(-1, 0, 0);
+    v_at = vec2(0.0);
+    vec4 p5 = texelFetch(u_parts, inst + 5);
+    int i = int(p5.z);
+    if (((i < 32 ? u_skip.x : u_skip.y) >> uint(i & 31) & 1u) != 0u) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
+    vec4 t5 = texelFetch(u_tris, t + 5);
+    vec4 p0 = texelFetch(u_parts, inst), p1 = texelFetch(u_parts, inst + 1), p2 = texelFetch(u_parts, inst + 2), p3 = texelFetch(u_parts, inst + 3);
+    vec3 v = k == 0 ? t0.xyz : k == 1 ? t1.xyz : t2.xyz;
+    gl_Position = u_mat * vec4(mat3(p0.xyz, p1.xyz, p2.xyz) * v + vec3(p0.w, p1.w, p2.w), 1.0);
+    int mi = int(t5.x);
+    if ((int(t3.w) & 7) == 1 && mi >= 0) {
+        vec4 m0 = texelFetch(u_mats, mi * 3), m1 = texelFetch(u_mats, mi * 3 + 1);
+        int frames = int(t5.z), anim = int(p3.y), have = int(m0.z);
+        int frame = (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         v_tex = ivec3(int(m0.x), int(m0.y) + ((frame % have) + have) % have, 1);
         v_at = (k == 0 ? vec2(t0.w, t1.w) : k == 1 ? vec2(t2.w, t3.x) : t3.yz) / m1.xy;
     }
@@ -1356,6 +1392,44 @@ vec4 baked_at(vec3 p, vec3 n) { return vec4(-1.0); }
 // (--headlight-reach); a little of it whichever way the surface faces.
 uniform int u_hl_n;
 uniform vec4 u_hl[32];  // two each: where (from the camera), how bright; the way it shines, how far
+#ifdef LIGHTING
+uniform int u_hl_shadows;     // the first so many have shadow maps (Impl::draw_head_shadows)
+uniform vec4 u_hl_side[2];    // across each, tan of half its map's view
+const float kHeadNear = 20.0, kHeadSize = 1024.0;  // (kHeadShadowNear, kHeadShadowSize)
+float hl_tap(vec2 at, float layer, float z) { return texture(u_csm, vec4(at / float(textureSize(u_csm, 0).x), layer, z)); }
+// How much of headlight i gets to a point: d towards it, ndl the surface's angle to it.
+float hl_shadow(int i, vec3 d, vec3 n, float ndl) {
+    vec3 way = u_hl[i * 2 + 1].xyz;
+    vec4 side = u_hl_side[i];
+    float reach = u_hl[i * 2 + 1].w;
+    // (looked up from off the surface, the further the more the light grazes it: csm_at)
+    if (ndl < 0.0) n = -n, ndl = -ndl;
+    float texel = 2.0 * side.w * dot(-d, way) / kHeadSize;
+    float slope = sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05);
+    vec3 q = n * (texel * (1.5 + min(1.5 * slope, 8.0)) + 2.0) - d;
+    float z = dot(q, way);
+    if (z <= kHeadNear) return 1.0;
+    vec2 uv = (vec2(dot(q, side.xyz), dot(q, cross(way, side.xyz))) / (z * side.w) * 0.5 + 0.5) * kHeadSize;
+    if (any(lessThan(uv, vec2(3.0))) || any(greaterThan(uv, vec2(kHeadSize - 3.0)))) return 1.0;
+    float depth = (reach - reach * kHeadNear / z) / (reach - kHeadNear);
+    // Ignacio Castano's filter of The Witness, after Matt Pettineo's Shadows sample (MIT licence,
+    // Copyright (c) 2016 MJP): a smooth one 5 texels across from nine filtered lookups
+    vec2 base = floor(uv + 0.5), s = uv + 0.5 - base;
+    base -= 0.5;
+    vec2 w0 = 4.0 - 3.0 * s, w2 = 1.0 + 3.0 * s;
+    vec2 o0 = (3.0 - 2.0 * s) / w0 - 2.0, o1 = (3.0 + s) / 7.0, o2 = s / w2 + 2.0;
+    float l = float(5 + i);
+    float a = hl_tap(base + o0, l, depth), b = hl_tap(base + vec2(o2.x, o0.y), l, depth);
+    float c = hl_tap(base + vec2(o0.x, o2.y), l, depth), e = hl_tap(base + o2, l, depth);
+    float m = hl_tap(base + o1, l, depth);
+    float all5 = a + b + c + e + m;
+    if (all5 <= 0.0 || all5 >= 5.0) return all5 / 5.0;
+    float sum = a * w0.x * w0.y + b * w2.x * w0.y + c * w0.x * w2.y + e * w2.x * w2.y + m * 49.0;
+    sum += 7.0 * (hl_tap(base + vec2(o1.x, o0.y), l, depth) * w0.y + hl_tap(base + vec2(o0.x, o1.y), l, depth) * w0.x +
+                  hl_tap(base + vec2(o2.x, o1.y), l, depth) * w2.x + hl_tap(base + vec2(o1.x, o2.y), l, depth) * w2.y);
+    return sum / 144.0;
+}
+#endif
 vec3 headlights_at(vec3 p, vec3 n, bool cards) {
     float sum = 0.0;
     for (int i = 0; i < u_hl_n; ++i) {
@@ -1372,7 +1446,11 @@ vec3 headlights_at(vec3 p, vec3 n, bool cards) {
         float lambert = clamp(ndl, 0.0, 1.0) * 0.75 + 0.25 * smoothstep(-0.2, 0.0, ndl);
         float x = dd / reach2, win = 1.0 - x * x;
         float far_on = 1.0 + max(sqrt(dd) - 1500.0, 0.0) / 2500.0;
-        sum += spot * lambert * win * win * far_on * at.w / (dd + 250000.0);
+        float much = spot * lambert * win * win * far_on * at.w / (dd + 250000.0);
+#ifdef LIGHTING
+        if (i < u_hl_shadows && much > 0.002) much *= hl_shadow(i, d, n, dot(n, l));
+#endif
+        sum += much;
     }
     return sum * vec3(1.0, 0.94, 0.84);
 }
@@ -1993,11 +2071,13 @@ struct GlScene::Impl {
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
         GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1;
-        GLint u_hl_n = -1, u_hl = -1, u_box = -1;
+        GLint u_hl_n = -1, u_hl = -1, u_hl_shadows = -1, u_hl_side = -1, u_box = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
             u_hl_n = gl::GetUniformLocation(p, "u_hl_n");
             u_hl = gl::GetUniformLocation(p, "u_hl");
+            u_hl_shadows = gl::GetUniformLocation(p, "u_hl_shadows");
+            u_hl_side = gl::GetUniformLocation(p, "u_hl_side");
             u_box = gl::GetUniformLocation(p, "u_box");
             if (u_box >= 0) gl::Uniform1i(gl::GetUniformLocation(p, "u_lattice"), kLatticeUnit);
             u_above_mat = gl::GetUniformLocation(p, "u_above_mat");
@@ -2984,6 +3064,12 @@ struct GlScene::Impl {
     static constexpr float kHeadlightPower = 1.2e7f;
     float hl_reach = 18000.0f;  // (--headlight-reach)
     int hl_now = 0;
+    bool hl_cast = true;   // (--headlight-shadows)
+    int hl_own = 0;        // the player's car's, the first of them
+    int hl_shadows = 0;    // those with a shadow map this picture
+    float hl_side[kHeadShadows * 4]{};
+    GLuint hl_prog = 0;
+    GLint hl_mat_loc = -1, hl_first_loc = -1, hl_anim_loc = -1, hl_skip_loc = -1;
     float hl_data[kMaxHeadlights * 8]{};
     // (ours) The lamps' light round the moving objects (kLatticeFs), worked out once a picture.
     GLuint lattice_prog = 0, lattice_tex = 0, lattice_fbo[kLatticeUp]{};
@@ -3068,6 +3154,8 @@ struct GlScene::Impl {
         if (l.u_hl_n >= 0) {
             gl::Uniform1i(l.u_hl_n, hl_now);
             if (hl_now > 0) gl::Uniform4fv(l.u_hl, hl_now * 2, hl_data);
+            if (l.u_hl_shadows >= 0) gl::Uniform1i(l.u_hl_shadows, std::min(hl_shadows, hl_now));
+            if (l.u_hl_side >= 0 && hl_shadows > 0) gl::Uniform4fv(l.u_hl_side, hl_shadows, hl_side);
         }
         if (l.u_csm_end < 0) return;
         const bool on = csm && csm_ready;
@@ -3089,7 +3177,7 @@ struct GlScene::Impl {
         if (!csm_fbo) {
             glGenTextures(1, &csm_tex);
             glBindTexture(GL_TEXTURE_2D_ARRAY, csm_tex);
-            gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, kCsmSize, kCsmSize, kCascades + 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, kCsmSize, kCsmSize, kCascades + 1 + kHeadShadows, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -3203,6 +3291,81 @@ struct GlScene::Impl {
         glDisable(GL_DEPTH_TEST);
         gl::BindVertexArray(0);
         csm_ready = true;
+    }
+    // (ours) What the player's car's headlights see: the track and the other moving objects (after
+    // draw_csm, whose texture's last layers these are).
+    void draw_head_shadows(const SceneFrame& f) {
+        hl_shadows = 0;
+        if (!hl_cast || !csm_ready || hl_own <= 0) return;
+        const gl::GpuZone zone("headlight shadows");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, csm_fbo);
+        glViewport(0, 0, kHeadShadowSize, kHeadShadowSize);
+        glEnable(GL_SCISSOR_TEST);  // (only its corner cleared)
+        glScissor(0, 0, kHeadShadowSize, kHeadShadowSize);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(0.0f, 2.0f);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glClearDepth(1.0);
+        bind_scene_textures();
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        const bool objects = hl_prog && objects_there && shadow_count > 0 && list_shadow.count > 0;
+        GLuint skip[2]{};
+        if (objects) {
+            bind_objects();
+            for (size_t i = 0; i < f.objects->size() && i < object_shadow.size(); ++i)
+                if ((*f.objects)[i].own && object_shadow[i] >= 0) skip[object_shadow[i] / 32] |= 1u << (object_shadow[i] % 32);
+        }
+        gl::BindVertexArray(sky_vao);
+        for (int i = 0; i < std::min(hl_own, kHeadShadows); ++i) {
+            const float *at = hl_data + i * 8, *way = at + 4;
+            const float reach = way[3], t = kHeadShadowTan;
+            float s[3] = {way[2], 0.0f, -way[0]};
+            const float len = std::sqrt(s[0] * s[0] + s[2] * s[2]);
+            if (len > 1e-3f) s[0] /= len, s[2] /= len;
+            else s[0] = 1.0f, s[2] = 0.0f;
+            const float high[3] = {way[1] * s[2] - way[2] * s[1], way[2] * s[0] - way[0] * s[2], way[0] * s[1] - way[1] * s[0]};
+            float m[16]{};
+            for (int c = 0; c < 3; ++c) {
+                m[c] = s[c] / t;
+                m[4 + c] = high[c] / t;
+                m[8 + c] = way[c] * (reach + kHeadShadowNear) / (reach - kHeadShadowNear);
+                m[12 + c] = way[c];
+            }
+            for (int r = 0; r < 4; ++r) m[r * 4 + 3] = -(m[r * 4] * at[0] + m[r * 4 + 1] * at[1] + m[r * 4 + 2] * at[2]);
+            m[11] -= 2.0f * reach * kHeadShadowNear / (reach - kHeadShadowNear);
+            std::memcpy(hl_side + i * 4, s, sizeof s);
+            hl_side[i * 4 + 3] = t;
+            gl::FramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, csm_tex, 0, kCascades + 1 + i);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            gl::UseProgram(csm_prog);
+            gl::Uniform3f(csm_cam_loc, f.cam->x, f.cam->y, f.cam->z);
+            gl::Uniform1i(csm_anim_loc, f.anim_counter);
+            gl::UniformMatrix4fv(csm_mat_loc, 1, GL_TRUE, m);
+            prof::count("draw calls", objects ? 2 : 1);
+            glDrawArrays(GL_TRIANGLES, 0, GLsizei(f.mesh->tri_count() * 3));
+            if (objects) {
+                gl::UseProgram(hl_prog);
+                gl::Uniform1i(hl_first_loc, list_shadow.first);
+                gl::Uniform1i(hl_anim_loc, f.anim_counter);
+                gl::Uniform2ui(hl_skip_loc, skip[0], skip[1]);
+                gl::UniformMatrix4fv(hl_mat_loc, 1, GL_TRUE, m);
+                glDrawArrays(GL_TRIANGLES, 0, list_shadow.count * 3);
+            }
+            ++hl_shadows;
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisable(GL_DEPTH_TEST);
+        gl::BindVertexArray(0);
     }
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
     GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0, shadow_sampler = 0;
@@ -5685,6 +5848,20 @@ bool GlScene::init() {
                     d.sh_y = gl::GetUniformLocation(sp, "u_shadow_y");
                     d.sh_l = gl::GetUniformLocation(sp, "u_shadow_l");
                 }
+                if (d.shadow_prog && csm) d.hl_prog = gl::make_program("headlight shadows", kHeadShadowVs, kShadowFs);
+                if (d.hl_prog) {
+                    const GLuint hp = d.hl_prog;
+                    gl::UseProgram(hp);
+                    gl::Uniform1i(gl::GetUniformLocation(hp, "u_mats"), kMeshUnit + 2);
+                    gl::Uniform1i(gl::GetUniformLocation(hp, "u_tris"), kMeshUnit + 3);
+                    gl::Uniform1i(gl::GetUniformLocation(hp, "u_parts"), kMeshUnit + 4);
+                    gl::Uniform1i(gl::GetUniformLocation(hp, "u_list"), kMeshUnit + 5);
+                    for (int g = 0; g < kMaxGroups; ++g) gl::Uniform1i(gl::GetUniformLocation(hp, ("u_tex" + std::to_string(g)).c_str()), kFirstGroupUnit + g);
+                    d.hl_mat_loc = gl::GetUniformLocation(hp, "u_mat");
+                    d.hl_first_loc = gl::GetUniformLocation(hp, "u_first");
+                    d.hl_anim_loc = gl::GetUniformLocation(hp, "u_anim");
+                    d.hl_skip_loc = gl::GetUniformLocation(hp, "u_skip");
+                }
             }
             if (csm) d.csm_prog = gl::make_program("sun shadows", kCsmVs, kShadowFs);
             if (d.csm_prog) {
@@ -5788,6 +5965,7 @@ void GlScene::set_flood_frame(std::shared_ptr<const FloodFrame> frame) {
     d_->flood_frame = std::move(frame);
     d_->pack_changed = true;
 }
+void GlScene::set_headlight_shadows(bool on) { d_->hl_cast = on; }
 void GlScene::set_headlight_reach(float reach) { d_->hl_reach = std::max(1000.0f, reach); }
 void GlScene::set_live_screen(int material, bool into) {
     d_->screen_mat = material;
@@ -6164,14 +6342,16 @@ void GlScene::draw_picture(const SceneFrame& f) {
     const int ns = d.quality.msaa > 0 && !d.screen_pass ? 1 << std::clamp(d.quality.msaa, 1, 3) : 0;
     const bool cube = d.cube_face >= 0;  // (a face of the reflections' cube: set_cube_face)
     // (ours) the headlights: the nearest first, as many as the shader takes
-    d.hl_now = 0;
+    d.hl_now = d.hl_own = d.hl_shadows = 0;
     if (!cube && !d.screen_pass && f.headlights && d.lighting > 0) {
         const std::vector<float>& h = *f.headlights;
         const size_t n = h.size() / size_t(SceneFrame::kHeadlightFloats);
         std::vector<std::pair<float, size_t>> order;
         for (size_t i = 0; i < n; ++i) {
             const float* q = h.data() + i * size_t(SceneFrame::kHeadlightFloats);
-            order.push_back({q[0] * q[0] + q[1] * q[1] + q[2] * q[2], i});
+            // (the player's car's before all others: they have the shadows)
+            order.push_back({q[6] > 0.0f ? -1.0f : q[0] * q[0] + q[1] * q[1] + q[2] * q[2], i});
+            if (q[6] > 0.0f) ++d.hl_own;
         }
         std::sort(order.begin(), order.end());
         for (size_t k = 0; k < order.size() && d.hl_now < Impl::kMaxHeadlights; ++k) {
@@ -6194,6 +6374,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         d.ensure_objects(f);
         d.draw_shadows(f);
         d.draw_csm(f);
+        d.draw_head_shadows(f);
         if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
         if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter), d.draw_lattice();
     }
