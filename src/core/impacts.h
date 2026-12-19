@@ -1,0 +1,70 @@
+#pragma once
+// (ours) WEIGHTY collisions: OPTIONS > COLLISIONS, off by default. Not in the original.
+//
+// The original's impacts are fixed shunts: a wall takes up to 90% of the speed and throws the
+// car back along the push at 2000..5000 units/s, a CPU car is moved out of the overlap and the
+// faster of two CPU cars drops to their average speed, whatever the angle or the masses. With
+// WEIGHTY on, walls and cars are rigid boxes in the ground plane with equal mass and a box's
+// moment of inertia, and an impact is an impulse at the contact point (as in any rigid-body
+// solver, in the spirit of Ridge Racer Type 4's ResolveCarCollisions, which also moves the car
+// out of the other's footprint and shares the speeds by the angle between them):
+//   - the velocity along the contact normal is turned round with a little restitution, so a
+//     straight hit stops a car and a glancing one hardly slows it;
+//   - friction along the contact is limited by the normal impulse (Coulomb), so cars rubbing
+//     side by side, or along a wall, grind instead of bouncing off;
+//   - momentum is kept between cars: a car hit from behind is pushed on, the one behind slows;
+//   - an off-centre impulse turns the car (yaw), a hard one spins a CPU car out.
+// A change of velocity goes to the car's speed along its heading and the rest to a sideways
+// shove that the tyres wear off. The driving model itself (engine, grip, steering, skids) is
+// not touched; with WEIGHTY off none of this runs and the physics stay the original's to the bit.
+//
+// Units: map units and seconds; 1 m is about 212 units (the HUD's km/h is speed * 0.017).
+
+namespace scr::impacts {
+
+constexpr double kCarRestitution = 0.15;    // car against car
+constexpr double kCarFriction = 0.35;       // their rubbing (Coulomb, times the normal impulse)
+constexpr double kWallRestitution = 0.2;
+constexpr double kWallFriction = 0.3;
+constexpr double kInertiaScale = 1.3;       // times a uniform box's (a car's mass is towards its ends)
+constexpr double kBodyMargin = 40.0;        // the body past the wheel centres, each side
+constexpr double kSlop = 2.0;               // overlap left alone (units)
+constexpr float kShoveGrip = 0.6f;          // shove worn off at this times the car's grip limit (units/s^2)
+constexpr float kCpuShoveDecel = 9000.0f;   // and the CPU cars' (they have no grip of their own)
+constexpr float kCpuRecoverDelay = 1.5f;    // s after a contact before a CPU car steers back to its line
+constexpr float kCpuRecoverRate = 1.2f;     // of its offset a second, at most kCpuRecoverSpeed
+constexpr float kCpuRecoverSpeed = 1500.0f;
+constexpr float kCpuYawSpring = 30.0f;      // the CPU driver catching a slide (rad/s^2 a radian)
+constexpr float kCpuSpinOut = 1.1f;         // radians off the line: the CPU car spins out
+constexpr float kCpuAvoidSpeed = 2500.0f;   // how fast a CPU car steers round the slower player
+constexpr double kSoundImpulse = 300.0;     // the crash sound from this normal impulse (units/s) up
+
+// A car as a box in the ground plane. It turns about (x, z), its position; along the car
+// local z runs from front (negative: forward is -z) to rear, across from -half_w to half_w.
+struct Body {
+    double x = 0, z = 0, yaw = 0;
+    double front = 0, rear = 0, half_w = 0;
+    double vx = 0, vz = 0, w = 0;   // velocity and yaw rate (rad/s)
+    double inv_m = 1, inv_i = 0;
+};
+
+// The inverse moment of inertia of a car of unit mass with this box.
+double inverse_inertia(double front, double rear, double half_w);
+
+// rotate_xz's frame: forward (sin yaw, -cos yaw), right (cos yaw, sin yaw) = d forward / d yaw.
+// A point r from the centre moves at w * perp(r) = w * (-r.z, r.x) when the car turns.
+inline double cross(double rx, double rz, double px, double pz) { return -rz * px + rx * pz; }
+
+struct Contact {
+    double nx = 0, nz = 0;  // unit normal from a to b
+    double depth = 0;       // overlap along it
+    double cx = 0, cz = 0;  // contact point
+};
+// Separating-axis test of the two boxes; true with the contact when they overlap.
+bool find_contact(const Body& a, const Body& b, Contact& c);
+
+// The impulse at contact c between a and b (b may have inv_m = inv_i = 0: a wall), applied to
+// their velocities and yaw rates. Returns the normal impulse (0: they were parting).
+double resolve(Body& a, Body& b, const Contact& c, double restitution, double friction);
+
+} // namespace scr::impacts

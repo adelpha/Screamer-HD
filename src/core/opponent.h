@@ -99,6 +99,12 @@ public:
     int front_x = 0, front_z = 0, rear_x = 0, rear_z = 0;
     uint32_t nearby_mask = 0;
     uint32_t render_flags = 0;
+    // (ours, WEIGHTY collisions: core/impacts.h) the body's box, a sideways shove from impacts,
+    // the yaw a knock gave it (the driver catches it) and the yaw of steering back to the line.
+    int box_front = 0, box_rear = 0, box_half_w = 0;
+    float shove_x = 0, shove_z = 0, shove_rem_x = 0, shove_rem_z = 0;
+    float hit_yaw = 0, hit_yaw_rate = 0, recover_yaw = 0;
+    float since_contact = 100.0f;  // s since the last knock or swerve
 };
 
 // The race: the player car plus the CPU cars on one track.
@@ -173,6 +179,8 @@ public:
     };
     std::vector<SpeechCue> speech_cues;
     bool cpu_hit_sound = false;  // car_resolve_cpu_collision: sfx 1 (crash)
+    // (ours) WEIGHTY collisions (core/impacts.h; Replay::kWeighty): set before start().
+    bool weighty = false;
 
 private:
     float lerp(float value, float target, int k) const;
@@ -190,6 +198,12 @@ private:
     void player_contacts(const Track& track);
     void update_positions();
     void player_progress();
+    // (ours) WEIGHTY collisions
+    void weighty_position(Opponent& o);
+    void weighty_avoid(Opponent& o);
+    void weighty_contacts();
+    bool weighty_room(int x, int z) const;
+    const Track* track_ = nullptr;
 
     float dt_ = 0.02f;
     int pow_row_ = 49;

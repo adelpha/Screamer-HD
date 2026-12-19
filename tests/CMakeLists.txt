@@ -19,6 +19,7 @@ add_executable(unit_tests
   unit/test_light_bake.cpp
   unit/test_render_fill.cpp
   unit/test_car.cpp
+  unit/test_impacts.cpp
   unit/test_hud.cpp
   unit/test_sound.cpp
   unit/test_fm_synth.cpp

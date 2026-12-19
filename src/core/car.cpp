@@ -1,5 +1,6 @@
 #include "core/car.h"
 
+#include "core/impacts.h"
 #include "core/sim_clock.h"
 
 #include <algorithm>
@@ -169,6 +170,7 @@ void Car::integrate_motion() {
     yaw = float(double(yaw_rate) * dt + double(yaw));
     impact_timer = pow_table(pow_row_, 0x16c / 4) * impact_timer;
     if (std::fabs(double(impact_timer)) < 250.0) impact_timer = 0.0f;
+    if (weighty) weighty_shove();
     // Sideways slide while skidding.
     const double slide = safe_sqrt(std::fabs(std::cos(double(roll))) * 2.0);
     pos_x = chop(slide * dt_ * double(skid_level * slip_a) + double(pos_x));
@@ -582,7 +584,11 @@ void Car::update_track_heading(const Track& track) {
     diff = diff / kHalfPi;
     // too fast into the wall: crash (not tunnels and the like, surface_render_flag != 0)
     if (double(slide_threshold) < double(speed) * double(diff) && surface_render_flag == 0) set_state(2);
-    else wall_sound = true;
+    else if (!weighty) wall_sound = true;
+    if (weighty) {
+        weighty_wall();
+        return;
+    }
     // (an int sum of squares; no guard against 0, as the original)
     const float len = float(safe_sqrt(double(wall_push_x * wall_push_x + wall_push_z * wall_push_z)));
     impact_vel_x = float(double(wall_push_x) / double(len));
@@ -596,6 +602,88 @@ void Car::update_track_heading(const Track& track) {
     skid_prev = 0.0f;
     skid = 0.0f;
     if (spin_state == 0) drift_angle = 0.0f;
+}
+
+void Car::add_impulse(float dvx, float dvz) {
+    // (ours, WEIGHTY) along the heading to the speed, which never goes below 0 (the rest of a
+    // push backwards stays a shove); across it to the shove.
+    const double fx = std::sin(double(yaw)), fz = -std::cos(double(yaw));
+    const double along = double(dvx) * fx + double(dvz) * fz;
+    double sx = double(dvx) - along * fx, sz = double(dvz) - along * fz;
+    double s = double(speed) + along;
+    if (s < 0.0) {
+        sx += s * fx;
+        sz += s * fz;
+        s = 0.0;
+    }
+    speed = float(s);
+    shove_x = float(double(shove_x) + sx);
+    shove_z = float(double(shove_z) + sz);
+}
+
+void Car::weighty_shove() {
+    // (ours, WEIGHTY) the shove moves the car, keeping the fractions of a unit, and the tyres
+    // wear it off at a constant rate (sliding friction).
+    const double dx = double(shove_x) * dt_ + double(shove_rem_x), dz = double(shove_z) * dt_ + double(shove_rem_z);
+    const int ix = chop(dx), iz = chop(dz);
+    pos_x += ix;
+    pos_z += iz;
+    shove_rem_x = float(dx - ix);
+    shove_rem_z = float(dz - iz);
+    const double len = std::sqrt(double(shove_x) * shove_x + double(shove_z) * shove_z);
+    const double decel = std::max(6000.0, double(grip_limit) * double(impacts::kShoveGrip)) * dt_;
+    if (len <= decel) {
+        shove_x = shove_z = 0.0f;
+        shove_rem_x = shove_rem_z = 0.0f;
+    } else {
+        const double k = (len - decel) / len;
+        shove_x = float(shove_x * k);
+        shove_z = float(shove_z * k);
+    }
+}
+
+void Car::weighty_wall() {
+    // (ours, WEIGHTY) the wall pushes back at the probes that hit it, as an impulse on the car
+    // (unit mass, a box's inertia) against a wall that does not move.
+    const double len = std::sqrt(double(wall_push_x) * wall_push_x + double(wall_push_z) * wall_push_z);
+    if (len <= 0.0) return;
+    impacts::Contact c;
+    c.nx = -double(wall_push_x) / len;  // from the car into the wall
+    c.nz = -double(wall_push_z) / len;
+    int n = 0;
+    for (const CarProbe& p : probe)
+        if (p.hit) {
+            c.cx += p.x;
+            c.cz += p.z;
+            ++n;
+        }
+    if (n == 0) return;
+    c.cx /= n;
+    c.cz /= n;
+    impacts::Body me, wall;
+    me.x = pos_x;
+    me.z = pos_z;
+    me.yaw = yaw;
+    me.vx = double(speed) * std::sin(double(yaw)) + shove_x;
+    me.vz = -double(speed) * std::cos(double(yaw)) + shove_z;
+    me.w = yaw_rate;
+    me.inv_i = impacts::inverse_inertia(probe[0].local_z, probe[1].local_z, track_width * 0.5 + impacts::kBodyMargin);
+    wall.x = c.cx;
+    wall.z = c.cz;
+    wall.inv_m = 0.0;
+    const double vx0 = me.vx, vz0 = me.vz;
+    const double jn = impacts::resolve(me, wall, c, impacts::kWallRestitution, impacts::kWallFriction);
+    if (jn <= 0.0) return;
+    add_impulse(float(me.vx - vx0), float(me.vz - vz0));
+    yaw_rate = float(me.w);
+    if (jn > impacts::kSoundImpulse) wall_sound = crash_state == 0;
+    if (jn > 1500.0) {
+        // a real knock upsets the car, as the original's every wall contact
+        braking = 0.0f;
+        skid_prev = 0.0f;
+        skid = 0.0f;
+        if (spin_state == 0) drift_angle = 0.0f;
+    }
 }
 
 void Car::update_bumpers() {

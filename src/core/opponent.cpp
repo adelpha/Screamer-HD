@@ -2,6 +2,7 @@
 
 #include "core/archive.h"
 #include "core/dtr.h"
+#include "core/impacts.h"
 #include "core/sim_clock.h"
 
 #include <algorithm>
@@ -194,6 +195,10 @@ void Race::start(const Track& track, const CarSetup& player_setup, const std::ve
         o.front_local_z = front + div4(rear - front);
         o.rear_local_z = rear + div4(front - rear);
         o.collision_radius = std::abs((o.front_local_z - o.rear_local_z) / 2);
+        // (ours, WEIGHTY) the body's box: the corner probes' length, the wheels' track and a margin
+        o.box_front = front;
+        o.box_rear = rear;
+        o.box_half_w = std::abs(o.setup.wheel_pos[2][0] - o.setup.wheel_pos[0][0]) / 2 + int(impacts::kBodyMargin);
         o.spline_index = int(i);
         o.segment = lines[i].start;
         next_spline_segment(o);
@@ -207,6 +212,7 @@ void Race::start(const Track& track, const CarSetup& player_setup, const std::ve
     const RacingLine& pl = lines[std::min(n, lines.size() - 1)];
     const SplineSegment& s = pl.segments[size_t(std::clamp(pl.start, 0, int(pl.segments.size()) - 1))];
     player.reset(player_setup, track, s.x, s.z);
+    player.weighty = weighty;
     for (Opponent& o : opponents) o.race_position = o.index + 1;
     player_position = int(opponents.size()) + 1;
     use_countdown = true;
@@ -282,19 +288,23 @@ void Race::advance_on_spline(Opponent& o) {
 }
 
 void Race::update_position(Opponent& o) {
-    // opponent_apply_lateral_offset: pushed sideways by hits, drifting back to the line.
-    o.lateral_x = chop(double(o.lateral_dir_x) * double(o.lateral_push) * double(dt_) + double(o.lateral_x));
-    o.lateral_z = chop(double(o.lateral_dir_z) * double(o.lateral_push) * double(dt_) + double(o.lateral_z));
-    o.lateral_push = pow_table(pow_row_, 0x13c / 4) * o.lateral_push;
-    if (o.lateral_push < 10.0f) o.lateral_push = 0.0f;
-    if (o.lateral_x == o.prev_lateral_x && o.lateral_z == o.prev_lateral_z) {
-        o.lateral_timer = dt_ + o.lateral_timer;
-        if (3.0f <= o.lateral_timer) {
-            o.lateral_x = chop(double(o.lateral_x) * pow_table(pow_row_, 0x180 / 4));
-            o.lateral_z = chop(double(o.lateral_z) * pow_table(pow_row_, 0x180 / 4));
-        }
+    if (weighty) {
+        weighty_position(o);  // (ours) WEIGHTY collisions: the shove and the way back
     } else {
-        o.lateral_timer = 0.0f;
+        // opponent_apply_lateral_offset: pushed sideways by hits, drifting back to the line.
+        o.lateral_x = chop(double(o.lateral_dir_x) * double(o.lateral_push) * double(dt_) + double(o.lateral_x));
+        o.lateral_z = chop(double(o.lateral_dir_z) * double(o.lateral_push) * double(dt_) + double(o.lateral_z));
+        o.lateral_push = pow_table(pow_row_, 0x13c / 4) * o.lateral_push;
+        if (o.lateral_push < 10.0f) o.lateral_push = 0.0f;
+        if (o.lateral_x == o.prev_lateral_x && o.lateral_z == o.prev_lateral_z) {
+            o.lateral_timer = dt_ + o.lateral_timer;
+            if (3.0f <= o.lateral_timer) {
+                o.lateral_x = chop(double(o.lateral_x) * pow_table(pow_row_, 0x180 / 4));
+                o.lateral_z = chop(double(o.lateral_z) * pow_table(pow_row_, 0x180 / 4));
+            }
+        } else {
+            o.lateral_timer = 0.0f;
+        }
     }
     // opponent_save_prev_position
     o.prev_lateral_x = o.lateral_x;
@@ -305,6 +315,7 @@ void Race::update_position(Opponent& o) {
     if (o.crash_state == 0) o.pos_y = o.ground_y;
     o.pitch = o.ground_pitch + o.crash_pitch;
     o.yaw = o.line_yaw + o.crash_yaw;
+    if (weighty) o.yaw += o.hit_yaw + o.recover_yaw;
     o.roll = o.ground_roll + o.crash_roll;
     o.draw_yaw = o.yaw + o.yaw_wobble;
 }
@@ -650,6 +661,7 @@ void Race::player_progress() {
 void Race::update(const Track& track, const CarInput& in_raw, float frame_time, int pow_row) {
     dt_ = frame_time;
     pow_row_ = pow_row;
+    track_ = &track;
     CarInput in = in_raw;
     speech_cues.clear();
     cpu_hit_sound = false;
@@ -739,12 +751,16 @@ void Race::update(const Track& track, const CarInput& in_raw, float frame_time, 
         if (o.active) bumpers(o);
         check_ground(track, o);
     }
-    player_contacts(track);
-    for (Opponent& o : opponents)
-        if (o.crash_state == 0 && o.active) {
-            cpu_contacts(o);
-            collide_player(o);
-        }
+    if (weighty) {
+        weighty_contacts();  // (ours) WEIGHTY collisions
+    } else {
+        player_contacts(track);
+        for (Opponent& o : opponents)
+            if (o.crash_state == 0 && o.active) {
+                cpu_contacts(o);
+                collide_player(o);
+            }
+    }
     player.camera_update();
     if (use_countdown && countdown_stage >= 0) {
         countdown_timer += frame_time;

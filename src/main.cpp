@@ -143,6 +143,7 @@ struct Options {
     std::string scene;              // title | track | testpattern; empty = title when game data is found
     std::string track = "MAP2";     // --scene track: which track
     bool reversed = false;          // tracks 7-12: the track driven the other way (DATA/MAPnI.DAT)
+    bool weighty = false;           // --collisions weighty / OPTIONS > COLLISIONS: impacts with mass (core/impacts.h)
     bool attract = false;           // the intro demo (attract_mode_run): CPU cars, TV camera, credits
     std::string replay_file;        // play this .RPL back (the race runs again from its inputs)
     float view_distance = 2.0f;     // --view-distance: times the original's far clip (43,808); 0: no limit
@@ -225,6 +226,7 @@ void print_usage() {
         "  --record FILE        --scene drive: save the race as a .RPL replay when the run ends\n"
         "  --save-dir DIR       keep CHOICE.DAT and the replays in DIR (default: the pref path; none headless)\n"
         "  --race-options N     the cheats' g_race_options: 1/2 other obstacles, 4 clock stopped, 0x10 mirror, 0x20 upside down\n"
+        "  --collisions MODE    original (default) or weighty: walls and cars as bodies with mass (not the original's physics)\n"
         "  --car-index N        --scene drive: car from CARS_DATA (0..12, default 0)\n"
         "  --view N             --scene drive: starting view 0..3 (F1..F4, default 2)\n"
         "  --game-mode N        --scene drive: 1 normal, 4 time attack, 0x20 cone carnage, 0x40 slalom\n"
@@ -391,6 +393,7 @@ bool apply_replay_header(Options& opt) {
     opt.game_mode = r.game_mode & 0x7f;
     opt.race_options = r.race_options & 0xff;
     opt.reversed = (r.race_options & scr::Replay::kReversed) != 0;
+    opt.weighty = (r.race_options & scr::Replay::kWeighty) != 0;
     return true;
 }
 
@@ -554,6 +557,15 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--scene") o.scene = next("--scene");
         else if (a == "--track") o.track = next("--track");
         else if (a == "--reversed") o.reversed = true;
+        else if (a == "--collisions") {
+            const std::string m = next("--collisions");
+            if (m == "weighty") o.weighty = true;
+            else if (m == "original") o.weighty = false;
+            else {
+                std::fprintf(stderr, "--collisions: original or weighty\n");
+                return false;
+            }
+        }
         else if (a == "--replay") o.replay_file = next("--replay");
         else if (a == "--record") o.record_file = next("--record");
         else if (a == "--save-dir") o.save_dir = next("--save-dir");
@@ -1365,6 +1377,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         player->race.laps = opt.laps;
         player->race.mode = opt.game_mode;
         player->race.clock_stopped = (opt.race_options & 4) != 0;
+        player->race.weighty = opt.weighty && !opt.attract;
         std::vector<scr::CarSetup> cpu_setups;
         const bool solo = opt.game_mode == 4 || opt.game_mode == 0x20 || opt.game_mode == 0x40;
         if (player->cpu_cars && solo) {
@@ -3534,7 +3547,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                 replay.laps = opt.laps;
                                 replay.level = opt.level;
                                 replay.game_mode = opt.game_mode;
-                                replay.race_options = opt.race_options | (opt.reversed ? scr::Replay::kReversed : 0);
+                                replay.race_options = opt.race_options | (opt.reversed ? scr::Replay::kReversed : 0) |
+                                                      (opt.weighty ? scr::Replay::kWeighty : 0);
                                 std::error_code ec;
                                 std::filesystem::create_directories(shared.replay_dir, ec);
                                 const std::string path = shared.replay_dir + "temp" + std::to_string(shared.outcomes.size()) + ".rpl";
@@ -4147,7 +4161,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         replay.laps = opt.laps;
         replay.level = opt.level;
         replay.game_mode = opt.game_mode;
-        replay.race_options = opt.race_options;
+        replay.race_options = opt.race_options | (opt.reversed ? scr::Replay::kReversed : 0) |
+                              (opt.weighty ? scr::Replay::kWeighty : 0);
         replay.finish_recording(input.replay_controls());
         if (!replay.save(opt.record_file)) exit_code = 1;
     }
@@ -4342,6 +4357,7 @@ int main(int argc, char** argv) {
             opt.level = 1;
             opt.reversed = false;
             opt.race_options = 0;
+            opt.weighty = false;
             // (CHOICE.DAT +0x434, DAT_001207f4: each demo shows the next track)
             if (!shared.choice_path.empty()) {
                 scr::ChoiceFile choice;
@@ -4394,6 +4410,7 @@ int main(int argc, char** argv) {
             opt.track = "MAP" + std::to_string(shared.race->map);
             opt.reversed = shared.race->mirrored;
             opt.race_options = shared.race->race_options;
+            opt.weighty = shared.race->weighty;
             opt.car_index = shared.race->car;
             opt.laps = shared.race->laps;
             opt.level = shared.race->level;
