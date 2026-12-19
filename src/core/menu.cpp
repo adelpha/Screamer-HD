@@ -1834,9 +1834,9 @@ void Menu::handle_keys(const MenuKeys& k) {
             last_key_ = key;
             bind_toggle = entries[size_t(sel)].value;
             sounds.push_back(2);
-        } else if (page >= kSoundPage && sel >= 0 && size_t(sel) < entries.size() &&
+        } else if (sel >= 0 && size_t(sel) < entries.size() && (page >= kSoundPage || entries[size_t(sel)].text >= kOwnText) &&
                    (entries[size_t(sel)].action == 1234 || entries[size_t(sel)].action == kActionChoice)) {
-            // ours: our pages' other lines step either way
+            // ours: our pages' other lines (and ours on the original's pages: COLLISIONS) step either way
             last_key_ = key;
             cycle(sel, key == 4 ? -1 : 1);
         }

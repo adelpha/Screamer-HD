@@ -391,6 +391,18 @@ TEST_CASE("menu: OPTIONS > SOUND sets the four volumes and the music source") {
     // DIFFICULTY, LAPS, VIDEO (with the DETAIL), SOUND (in place of SPEECH and MUSIC), CONTROLS,
     // COLLISIONS, VIEW RECORDS
     CHECK(m.pages[1].size() == 7);
+    // COLLISIONS steps with left and right too, not only Enter
+    for (int i = 0; i < 5; ++i) press([](scr::MenuKeys& k) { k.down = true; });
+    CHECK(!m.weighty());
+    press([](scr::MenuKeys& k) { k.right = true; });
+    CHECK(m.weighty());
+    press([](scr::MenuKeys& k) { k.left = true; });
+    CHECK(!m.weighty());
+    press([](scr::MenuKeys& k) { k.left = true; });
+    CHECK(m.weighty());
+    press([](scr::MenuKeys& k) { k.enter = true; });
+    CHECK(!m.weighty());
+    for (int i = 0; i < 5; ++i) press([](scr::MenuKeys& k) { k.up = true; });
     for (int i = 0; i < 3; ++i) press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // SOUND
     REQUIRE(m.page == 7);
