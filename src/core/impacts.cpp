@@ -54,11 +54,23 @@ Pt centroid(const std::vector<Pt>& poly) {
 std::vector<std::array<int, 2>> body_outline(const Model& car, int wheel_y) {
     struct V { double x, y, z; };
     std::vector<V> vs;
+    // (MAP4's cars carry their headlights' light on the road in fauto, 3300 units ahead of them:
+    // only what is near the wheels is the body)
+    double wx = 0, wf = 0, wr = 0;
+    for (const Part& part : car.parts)
+        if (part.wheel) {
+            wx = std::max(wx, std::fabs(double(part.offset[0])));
+            wf = std::min(wf, double(part.offset[2]));
+            wr = std::max(wr, double(part.offset[2]));
+        }
     for (const Part& part : car.parts) {
         const std::string& n = part.name;
         if (n != "fauto" && n != "rauto" && n != "MV_mauto" && n != "fai") continue;
-        for (const Vec3i16& v : part.vertices)
-            vs.push_back({double(v.x) + part.offset[0], double(v.y) + part.offset[1], double(v.z) + part.offset[2]});
+        for (const Vec3i16& v : part.vertices) {
+            const V q{double(v.x) + part.offset[0], double(v.y) + part.offset[1], double(v.z) + part.offset[2]};
+            if (wx > 0 && (std::fabs(q.x) > wx + kOutlineSide || q.z < wf - kOutlineOverhang || q.z > wr + kOutlineOverhang)) continue;
+            vs.push_back(q);
+        }
     }
     if (vs.size() < 3) return {};
     double lo = vs[0].y, hi = vs[0].y;

@@ -31,9 +31,12 @@ namespace scr::impacts {
 
 // A car's outline from above (x, z in the car, convex, anticlockwise, at most kOutlinePoints):
 // the hull of the body parts' (fauto, rauto, MV_mauto, fai) vertices in the lower kOutlineBand
-// of the body's height (wheel_y tells which end is the bottom). Empty: none found.
+// of the body's height (wheel_y tells which end is the bottom), near the wheels (MAP4's cars
+// carry their headlights' light on the road in fauto). Empty: none found.
 constexpr int kOutlinePoints = 16;
 constexpr double kOutlineBand = 0.6;
+constexpr double kOutlineSide = 250.0;      // the body reaches at most this far past the wheels across (units)
+constexpr double kOutlineOverhang = 450.0;  // and to the front and rear
 std::vector<std::array<int, 2>> body_outline(const Model& car, int wheel_y);
 
 constexpr double kCarRestitution = 0.15;    // car against car
@@ -51,6 +54,9 @@ constexpr double kCarYawPlayer = 0.25;      // times the box's 1 / inertia for t
 constexpr double kCarYawCpu = 0.5;          // and for a CPU car (its driver catches the rest)
 constexpr double kMaxYawKick = 0.6;         // rad/s a car contact adds to the player's yaw rate at most, a frame
 constexpr double kMaxContactYaw = 1.0;      // and contacts take it no further than this (rad/s)
+constexpr double kKnockSpring = 60.0;       // the tyres straightening the player's car after a contact (rad/s^2 a radian)
+constexpr double kKnockDamp = 12.0;         // and damping it (1/s)
+constexpr double kKnockMax = 0.2;           // radians off its heading at which contacts turn it no further
 constexpr double kSlop = 2.0;               // overlap left alone (units)
 constexpr double kMaxSeparation = 120.0;    // overlap taken out at most per frame (a car left inside a spinning one eases out)
 constexpr float kShoveGrip = 0.6f;          // shove worn off at this times the car's grip limit (units/s^2)

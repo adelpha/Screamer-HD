@@ -140,6 +140,31 @@ TEST_CASE("impacts: a car's outline is the hull of its lower body, without the s
     CHECK(!im::find_contact(a, b, c));
 }
 
+TEST_CASE("impacts: a car's outline leaves out its headlights' light on the road (MAP4)") {
+    scr::Model m;
+    scr::Part body;
+    body.name = "fauto";
+    for (int x : {-300, 300})
+        for (int z : {-700, 700})
+            for (int y : {0, 100, 300}) body.vertices.push_back({int16_t(x), int16_t(y), int16_t(z)});
+    m.parts = {body};
+    for (int x : {-220, 220})
+        for (int z : {-450, 450}) {
+            scr::Part w;
+            w.name = "wheel";
+            w.wheel = true;
+            w.offset = {x, 100, z};
+            m.parts.push_back(w);
+        }
+    const auto plain = im::body_outline(m, 100);
+    REQUIRE(plain.size() == 4);
+    // the beam: from just ahead of the bumper, widening, along the ground
+    scr::Part& lit = m.parts[0];
+    for (int x : {-450, 450}) lit.vertices.push_back({int16_t(x), -17, -950});
+    for (int x : {-1594, 1596}) lit.vertices.push_back({int16_t(x), -17, -4044});
+    CHECK(im::body_outline(m, 100) == plain);
+}
+
 TEST_CASE("race: WEIGHTY collisions on MAP1 stay on the road and repeat exactly") {
     auto dir = scr::find_game_dir();
     if (!dir) SKIP("original game data not present");

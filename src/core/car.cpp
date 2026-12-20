@@ -632,6 +632,16 @@ void Car::weighty_shove() {
     shove_rem_x = float(dx - ix);
     shove_rem_z = float(dz - iz);
     const double len = std::sqrt(double(shove_x) * shove_x + double(shove_z) * shove_z);
+    // a knock from another car: the tyres straighten the car up again (a damped spring), so that a
+    // touch on a rear quarter wags the tail and does not steer the car across the road
+    if (knock_yaw != 0.0f || knock_rate != 0.0f) {
+        const double w = (double(knock_rate) - double(knock_yaw) * impacts::kKnockSpring * dt_) / (1.0 + impacts::kKnockDamp * dt_);
+        const double turn = w * dt_;
+        yaw = float(double(yaw) + turn);
+        knock_yaw = float(double(knock_yaw) + turn);
+        knock_rate = float(w);
+        if (std::fabs(knock_yaw) < 1e-4f && std::fabs(knock_rate) < 1e-3f) knock_yaw = knock_rate = 0.0f;
+    }
     const double decel = std::max(6000.0, double(grip_limit) * double(impacts::kShoveGrip)) * dt_;
     if (len <= decel) {
         shove_x = shove_z = 0.0f;
@@ -701,6 +711,7 @@ void Car::weighty_wall() {
     if (turn > 0.0) me.w = std::max(me.w, turn);
     else if (turn < 0.0) me.w = std::min(me.w, turn);
     yaw_rate = float(me.w);
+    knock_yaw = knock_rate = 0.0f;  // (the wall has the last word on the heading)
     if (jn > impacts::kSoundImpulse) wall_sound = crash_state == 0;
     if (jn > 1500.0) {
         // a real knock upsets the car, as the original's every wall contact

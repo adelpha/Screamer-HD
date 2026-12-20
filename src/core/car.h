@@ -192,6 +192,7 @@ public:
     bool weighty = false;
     float shove_x = 0, shove_z = 0;      // sideways velocity from impacts (map units / s), worn off by the tyres
     float shove_rem_x = 0, shove_rem_z = 0;  // the fraction of a unit the last frame's shove left over
+    float knock_yaw = 0, knock_rate = 0;  // the turn car contacts gave it and its rate: the tyres bring it back to 0
     void add_impulse(float dvx, float dvz);  // a change of velocity: along the car to speed, the rest to shove
 
 private:
