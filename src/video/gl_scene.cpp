@@ -129,6 +129,7 @@ flat out int v_face;
 flat out int v_tri;
 flat out float v_emit;
 flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
+flat out vec2 v_fade;  // (ours) a car's picture fading: the one before's layer from this one's, how much of it shows
 out vec2 v_uv;
 void main() {
     v_face = 0;
@@ -136,6 +137,7 @@ void main() {
     v_plain = 0;
     v_emit = -1.0;
     v_bloom = -1.0;
+    v_fade = vec2(0.0);
     v_uv = vec2(0.0);
     gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
     v_iz = a_izuv.x;
@@ -173,6 +175,7 @@ uniform int u_mask;              // the motion blur's mask: the road's 1 / z whe
 uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
 flat out float v_emit;           // its emission map's layer (-1: none)
 flat out float v_bloom;          // (ours) its glow map's layer (-1: none)
+flat out vec2 v_fade;  // (ours) a car's picture fading: the one before's layer from this one's, how much of it shows
 uniform int u_bloom;             // (ours) the bloom's pass: only what has a glow map
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
@@ -228,6 +231,7 @@ void main() {
     v_plain = 0;
     v_emit = -1.0;
     v_bloom = -1.0;
+    v_fade = vec2(0.0);
     // the face's draw lists, by where the eye is in the part's own space
     int lists = int(t5.y);
     if (lists != 65535) {
@@ -392,6 +396,7 @@ uniform int u_bloom;       // (ours) the bloom's pass: only what has a glow map
 uniform vec2 u_size;
 flat out float v_emit;
 flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
+flat out vec2 v_fade;  // (ours) a car's picture fading: the one before's layer from this one's, how much of it shows
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -458,6 +463,7 @@ void main() {
     v_plain = 0;
     v_emit = -1.0;
     v_bloom = -1.0;
+    v_fade = vec2(0.0);
     v_ground = 0.0;
     int lists = int(t5.y);
     if (lists != 65535 && ((lists >> list_of(-(origin * rot))) & 1) == 0) { hide(); return; }
@@ -502,6 +508,12 @@ void main() {
         int frame = (bits2 & 8) != 0 ? (frames * (refl >> 8) + ((frames * (refl & 255)) >> 8)) >> 8
                                      : (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
+        int look = int(p3.w);
+        if ((look & 2) != 0 && m0.w < 0.0 && (bits2 & 8) == 0) {  // (a car's picture with glow maps: fading from one to the next)
+            f = ((frames * (((look >> 5) & 7) << 11)) >> 14) % have;
+            int was = ((frames * (((look >> 2) & 7) << 11)) >> 14) % have;
+            v_fade = vec2(float(was - f), was == f ? 0.0 : 1.0 - float(look >> 8) / 255.0);
+        }
         layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
         if (m0.w != 0.0) v_emit = abs(m0.w) - 1.0 + float(f);
         if (m0.w < 0.0) v_bloom = v_emit + float(have);  // (the glow maps after the emission maps)
@@ -983,6 +995,7 @@ uniform int u_a2c;            // multisampled: transparent texels by alpha to co
 uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
 flat in float v_emit;         // (ours) the emission map's layer (-1: none)
 flat in float v_bloom;        // (ours) the glow map's layer (-1: none)
+flat in vec2 v_fade;          // (ours) its picture fading from another: that one's layer from its, how much of it shows
 uniform int u_bloom;          // (ours) the bloom's pass: each pixel's glow, where what has one shows
 uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
 uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
@@ -1011,6 +1024,11 @@ vec4 sample_group(int g, vec3 c, vec2 dx, vec2 dy) {
     if (g == 8) return textureGrad(u_tex8, c, dx, dy);
     if (g == 9) return textureGrad(u_tex9, c, dx, dy);
     return textureGrad(u_tex10, c, dx, dy);
+}
+// (ours) the picture, with what still shows of the one it fades from (PictureFade)
+vec4 sample_faded(int g, vec3 c, vec2 dx, vec2 dy) {
+    vec4 now = sample_group(g, c, dx, dy);
+    return v_fade.y > 0.0 ? mix(now, sample_group(g, vec3(c.xy, c.z + v_fade.x), dx, dy), v_fade.y) : now;
 }
 vec4 fetch_group(int g, ivec3 c) {
     if (g == 0) return texelFetch(u_tex0, c, 0);
@@ -1700,7 +1718,7 @@ void main() {
         if ((flags & 1) != 0) bu = u_linear != 0 ? clamp(bu, vec2(0.5), size - vec2(0.5)) : clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
         else bu -= size * floor(bu / size);
         if (mode == 1 && sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
-        o_add = vec4(sample_group(group, vec3(bu / v_layer, v_bloom), gx, gy).rgb * (1.0 - fog), 1.0);
+        o_add = vec4(sample_faded(group, vec3(bu / v_layer, v_bloom), gx, gy).rgb * (1.0 - fog), 1.0);
         o_mul = vec4(0.0);
         return;
     }
@@ -1800,7 +1818,7 @@ void main() {
         o_add = vec4(texelFetch(u_shade, ivec2(idx, 1), 0).rgb * (1.0 - fog), 0.0);
         return;
     }
-    vec4 c = sample_group(group, vec3(uv / v_layer, float(layer)), gx, gy);
+    vec4 c = sample_faded(group, vec3(uv / v_layer, float(layer)), gx, gy);
     // (ours) the live screen: the picture of the race across the material, lit by itself
     bool screen = u_screen.z > 0 && group == u_screen.x && layer >= u_screen.y && layer < u_screen.y + u_screen.z;
     if (screen) {
@@ -1822,7 +1840,7 @@ void main() {
     if (u_lighting > 0.0 && v_emit >= 0.0 && !screen) {
         // (its emission map: those texels glow in their own colour, whatever the light; its alpha,
         // the full-brightness map: those show the texture's own colour, unlit)
-        vec4 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy);
+        vec4 e = sample_faded(group, vec3(uv / v_layer, v_emit), gx, gy);
         surface = mix(surface, max(surface, e.rgb) + e.rgb * 0.25, u_lighting);
         surface = mix(surface, c.rgb, e.a * u_lighting);
     }
@@ -1877,8 +1895,9 @@ void main() {
 }
 )";
 
-// (ours) The brake lights' glow: a soft red halo and a short streak across about each lit brake
-// light, as a camera's lens makes of a bright lamp, depth-tested a little in front of the lamp.
+// (ours) The lamps' glow (brake lights, and the headlights marked in _glow maps): a soft halo and a
+// short streak across about each lit lamp in its colour, as a camera's lens makes of a bright lamp,
+// depth-tested a little in front of the lamp.
 constexpr const char* kGlowVs = R"(#version 330 core
 uniform vec4 u_gl[64];   // x, y (pixels), 1 / depth, radius (pixels)
 uniform vec4 u_gc[64];   // colour times strength
@@ -1898,6 +1917,7 @@ void main() {
 constexpr const char* kGlowFs = R"(#version 330 core
 uniform vec4 u_gl[64];
 uniform vec4 u_gc[64];
+uniform vec4 u_gk[64];   // its hot middle's colour times strength
 flat in int v_id;
 in vec2 v_q;
 out vec4 o_color;
@@ -1910,8 +1930,7 @@ void main() {
     float glow = exp(-r * 1.5) * 0.9 + exp(-r * 0.6) * 0.3;
     float streak = exp(-abs(v_q.y) * 4.0) * exp(-abs(v_q.x) * 0.55) * 0.45;
     float edge = 1.0 - smoothstep(0.75, 1.0, max(abs(v_q.x) / 5.0, abs(v_q.y) / 2.0));
-    // (a hot middle, orange-red: red rather than white)
-    vec3 core = vec3(1.0, 0.3, 0.12) * exp(-r * 3.0) * 0.6 * u_gc[v_id].r;
+    vec3 core = u_gk[v_id].rgb * exp(-r * 3.0) * 0.6;
     vec3 c = (u_gc[v_id].rgb * (glow + streak) + core) * edge;
     gl_FragDepth = depth_value(u_gl[v_id].z);
     o_color = vec4(c, 1.0);
@@ -4186,47 +4205,71 @@ struct GlScene::Impl {
         gl::ActiveTexture(GL_TEXTURE0);
     }
     // its flare: the last picture's query of how much of it shows
-    // (ours) The brake lights' glow (set_brake_glow): where each car's are (found in its textures:
-    // the texels that light up red when it brakes), and the program that draws their halos.
+    // (ours) The lamps' glow (set_brake_glow): where each car's are, and the program that draws their
+    // halos. Its brake lights are found in its textures (the texels that light up red when it
+    // brakes), or marked in a _glow map in place of those, which may mark its headlights too: a
+    // lamp on the car's front that is not red is a headlight, all others are brake lights.
     float brake_glow = 1.0f;
     float self_shadow = 0.0f;  // (set_self_shadow) the offset its own shadow is tested from; 0: none
     float fresnel[2] = {0.4f, 0.7f};  // (set_fresnel) the paint's reflection head on (times its amount), at a glancing angle
-    struct BrakeLight {
+    struct CarLamp {
         int part;
         float p[3], n[3];  // the part's own axes; n: the face's normal (into the car)
         float w;           // how many texels lit
-        int lamp;          // its patch of the texture (material * 256 + brake_mask's number)
+        int lamp;          // its patch of the texture (material * 256 + lamp_mask's number)
+        std::array<float, 3> rgb;  // the halo's colour
+        bool marked;               // in a _glow map (else found)
+        bool headlight;            // (its n is then the car's: straight ahead)
     };
-    std::map<const ObjectMesh*, std::pair<uint64_t, std::vector<BrakeLight>>> brake_lights;
-    std::map<int, std::vector<uint8_t>> brake_masks;  // by material: its texels that light up (empty: none)
+    struct LampMask {
+        std::vector<uint8_t> texels;             // the number of the lamp each shows (0: none; empty: none at all)
+        std::vector<std::array<float, 3>> rgb;   // the lamps' colours in the _glow map, 0 .. 1 (empty: found, not marked)
+    };
+    static constexpr std::array<float, 3> kBrakeRed{1.0f, 0.06f, 0.02f};
+    std::map<const ObjectMesh*, std::pair<uint64_t, std::vector<CarLamp>>> brake_lights;
+    std::map<int, LampMask> brake_masks;  // by material
     const MaterialLibrary* brake_masks_of = nullptr;
     const TexturePack* brake_masks_pack = nullptr;
     GLuint glow_prog = 0;
-    GLint glow_loc[3]{};
+    GLint glow_loc[4]{};
     bool glow_tried = false;
-    const std::vector<uint8_t>& brake_mask(int mi) {
+    const LampMask& lamp_mask(int mi) {
         auto it = brake_masks.find(mi);
         if (it != brake_masks.end()) return it->second;
         std::vector<uint8_t> mask;
-        // a glow map in the texture pack (_glow): its opaque texels, in place of those found
+        // a glow map in the texture pack (_glow): its opaque texels and their colours, in place of those found
         const uint64_t gh = pack && mi >= 0 && size_t(mi) < mades.size() ? mades[size_t(mi)].hash : 0;
         const std::vector<int> glow = gh ? pack->glow_frames(gh) : std::vector<int>{};
         if (!glow.empty() && lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
             const Material& m = lib->materials()[size_t(mi)];
+            std::vector<std::array<double, 4>> sums;  // by texel: the map's colours there, how many
             if (m.width > 0 && m.height > 0) {
                 mask.assign(size_t(m.width) * size_t(m.height), 0);
+                sums.assign(mask.size(), {});
                 for (const int gf : glow) {
                     const auto img = pack->load_glow(gh, gf);
                     if (!img || img->width <= 0 || img->height <= 0) continue;
                     for (int y = 0; y < img->height; ++y)
-                        for (int x = 0; x < img->width; ++x)
-                            if (img->pixels[(size_t(y) * size_t(img->width) + size_t(x)) * 4 + 3] >= 128)
-                                mask[size_t(y * m.height / img->height) * size_t(m.width) + size_t(x * m.width / img->width)] = 1;
+                        for (int x = 0; x < img->width; ++x) {
+                            const uint8_t* c = img->pixels.data() + (size_t(y) * size_t(img->width) + size_t(x)) * 4;
+                            if (c[3] < 128) continue;
+                            const size_t at = size_t(y * m.height / img->height) * size_t(m.width) + size_t(x * m.width / img->width);
+                            mask[at] = 1;
+                            for (size_t k = 0; k < 3; ++k) sums[at][k] += c[k];
+                            sums[at][3] += 1;
+                        }
                 }
                 if (std::find(mask.begin(), mask.end(), uint8_t(1)) == mask.end()) mask.clear();
             }
             label_lamps(mask, m.width, m.height);
-            return brake_masks.emplace(mi, std::move(mask)).first->second;
+            std::vector<std::array<double, 4>> means(256);
+            for (size_t i = 0; i < mask.size(); ++i)
+                if (mask[i])
+                    for (size_t k = 0; k < 4; ++k) means[mask[i]][k] += sums[i][k];
+            LampMask out{std::move(mask), std::vector<std::array<float, 3>>(256)};
+            for (size_t i = 0; i < means.size(); ++i)
+                for (size_t k = 0; k < 3; ++k) out.rgb[i][k] = means[i][3] > 0 ? float(means[i][k] / means[i][3] / 255.0) : 0.0f;
+            return brake_masks.emplace(mi, std::move(out)).first->second;
         }
         if (lib && mi >= 0 && size_t(mi) < lib->materials().size()) {
             const Material& m = lib->materials()[size_t(mi)];
@@ -4247,7 +4290,7 @@ struct GlScene::Impl {
             }
         }
         if (!mask.empty()) label_lamps(mask, lib->materials()[size_t(mi)].width, lib->materials()[size_t(mi)].height);
-        return brake_masks.emplace(mi, std::move(mask)).first->second;
+        return brake_masks.emplace(mi, LampMask{std::move(mask), {}}).first->second;
     }
     // the mask's lamps: each patch of touching texels numbered (1..255), so that a lamp drawn over
     // several triangles gets one light in its middle
@@ -4278,17 +4321,36 @@ struct GlScene::Impl {
         }
         mask = std::move(out);
     }
-    const std::vector<BrakeLight>& lights_of(const ObjectMesh& mesh) {
+    // What a lamp marked in a _glow map is, by where it faces (its n: into the car, whose front is
+    // towards -z) and its colour there.
+    static bool is_red(const std::array<float, 3>& c) {  // (or orange; yellow is not)
+        return c[0] > 0 && c[0] >= c[1] && c[0] >= c[2] && c[1] < 0.65f * c[0] && c[2] < 0.65f * c[0];
+    }
+    static void sort_lamp(CarLamp& l) {
+        const float hi = std::max({l.rgb[0], l.rgb[1], l.rgb[2]}), lo = std::min({l.rgb[0], l.rgb[1], l.rgb[2]});
+        const bool pale = hi - lo <= 0.25f * hi;  // (white, grey, black: no colour to speak of)
+        l.headlight = l.n[2] > 0 && !is_red(l.rgb);
+        // (the colour's hue: how strong the lamp is does not depend on how light it was painted)
+        if (hi > 0) for (float& c : l.rgb) c /= hi;
+        if (l.headlight) {
+            if (hi <= 0) l.rgb = {1, 1, 1};
+            l.n[0] = l.n[1] = 0.0f, l.n[2] = 1.0f;  // (a lamp in a sloping hood shines ahead too)
+        } else if (pale) {
+            l.rgb = kBrakeRed;  // (just marked, as maps without colours do)
+        }
+    }
+    const std::vector<CarLamp>& lights_of(const ObjectMesh& mesh) {
         auto& slot = brake_lights[&mesh];
         if (slot.first == mesh.serial && mesh.serial) return slot.second;
         slot.first = mesh.serial;
-        std::vector<BrakeLight> out;
+        std::vector<CarLamp> out;
         const size_t n = mesh.tris.size() / (size_t(ObjectMesh::kTriTexels) * 4);
         for (size_t t = 0; t < n; ++t) {
             const float* q = mesh.tris.data() + t * size_t(ObjectMesh::kTriTexels) * 4;
             const int mi = int(q[20]);
             if (mi < 0) continue;
-            const std::vector<uint8_t>& mask = brake_mask(mi);
+            const LampMask& marks = lamp_mask(mi);
+            const std::vector<uint8_t>& mask = marks.texels;
             if (mask.empty()) continue;
             const Material& m = lib->materials()[size_t(mi)];
             const float P[3][3] = {{q[0], q[1], q[2]}, {q[4], q[5], q[6]}, {q[8], q[9], q[10]}};
@@ -4315,19 +4377,24 @@ struct GlScene::Impl {
                 }
             for (const auto& [lamp, acc] : accs) {
             const double lit = acc[3];
-            BrakeLight l{int(q[27]), {float(acc[0] / lit), float(acc[1] / lit), float(acc[2] / lit)}, {q[16], q[17], q[18]}, float(lit), lamp + mi * 256};
+            CarLamp l{int(q[27]), {float(acc[0] / lit), float(acc[1] / lit), float(acc[2] / lit)}, {q[16], q[17], q[18]}, float(lit), lamp + mi * 256,
+                         marks.rgb.empty() ? kBrakeRed : marks.rgb[size_t(lamp)], !marks.rgb.empty(), false};
             // (one light of the pieces of a lamp: the same patch of the texture nearby (the
             // triangles of one lamp; not the other side's, which may show the same texels), or
             // other patches very near)
             bool merged = false;
-            for (BrakeLight& o : out) {
+            for (CarLamp& o : out) {
                 const float dx = o.p[0] - l.p[0], dy = o.p[1] - l.p[1], dz = o.p[2] - l.p[2];
-                const float reach = o.lamp == l.lamp ? 100.0f : 30.0f;
-                if (o.part != l.part || dx * dx + dy * dy + dz * dz > reach * reach) continue;
+                // (a marked headlight's pieces on one side of the car: however large it is, and where its
+                // triangles show pieces of two patches (AUTO00's left one) both of them)
+                const bool ahead = l.marked && !is_red(l.rgb) && l.n[2] > 0 && o.n[2] > 0 && (o.p[0] < 0) == (l.p[0] < 0);
+                const float reach = ahead ? (o.lamp == l.lamp ? 300.0f : 80.0f) : o.lamp == l.lamp ? 100.0f : 30.0f;
+                if (o.part != l.part || o.marked != l.marked || (o.lamp != l.lamp && is_red(o.rgb) != is_red(l.rgb)) || dx * dx + dy * dy + dz * dz > reach * reach) continue;
                 const float sum = o.w + l.w;
                 for (int k = 0; k < 3; ++k) {
                     o.p[k] = (o.p[k] * o.w + l.p[k] * l.w) / sum;
                     o.n[k] = o.n[k] * o.w + l.n[k] * l.w;
+                    o.rgb[size_t(k)] = (o.rgb[size_t(k)] * o.w + l.rgb[size_t(k)] * l.w) / sum;
                 }
                 o.w = sum;
                 merged = true;
@@ -4336,12 +4403,21 @@ struct GlScene::Impl {
             if (!merged) out.push_back(l);
             }
         }
-        for (BrakeLight& l : out) {
+        for (CarLamp& l : out) {
             const float len = std::sqrt(l.n[0] * l.n[0] + l.n[1] * l.n[1] + l.n[2] * l.n[2]);
             if (len > 1e-6f) for (float& c : l.n) c /= len;
+            if (l.marked) sort_lamp(l);
         }
         slot.second = std::move(out);
         return slot.second;
+    }
+    // (another track's materials, or other textures: their lamps are found again)
+    void fresh_lamps() {
+        if (brake_masks_of == lib && brake_masks_pack == pack.get()) return;
+        brake_masks.clear();
+        brake_lights.clear();
+        brake_masks_of = lib;
+        brake_masks_pack = pack.get();
     }
     // (in the picture's framebuffer, after the cars, before the samples are averaged)
     void draw_brake_glows(const SceneFrame& f) {
@@ -4353,31 +4429,33 @@ struct GlScene::Impl {
                 glow_loc[0] = gl::GetUniformLocation(glow_prog, "u_gl");
                 glow_loc[1] = gl::GetUniformLocation(glow_prog, "u_gc");
                 glow_loc[2] = gl::GetUniformLocation(glow_prog, "u_size");
+                glow_loc[3] = gl::GetUniformLocation(glow_prog, "u_gk");
             }
         }
         if (!glow_prog) return;
-        if (brake_masks_of != lib || brake_masks_pack != pack.get()) {  // (another track's materials, or other textures)
-            brake_masks.clear();
-            brake_lights.clear();
-            brake_masks_of = lib;
-            brake_masks_pack = pack.get();
-        }
+        fresh_lamps();
         const Camera& cam = *f.cam;
         const Mat3 v = view_matrix(cam);
         const float scale = float(f.height) / 200.0f;
         const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
         // the eye (world axes, from the camera): the projection's, at 128 in front of the camera's middle
         const float eye[3] = {v.m[2][0] * 128.0f, v.m[2][1] * 128.0f, v.m[2][2] * 128.0f};
-        std::vector<float> pos, col;
+        std::vector<float> pos, col, core;
         const std::vector<float>& parts = *f.object_parts;
+        // the cars whose headlights are on
+        std::vector<uint8_t> lit_up(f.objects->size(), 0);
+        if (f.headlights)
+            for (size_t i = 0; i + size_t(SceneFrame::kHeadlightFloats) <= f.headlights->size(); i += size_t(SceneFrame::kHeadlightFloats))
+                if (const size_t oi = size_t((*f.headlights)[i + 7]); oi < lit_up.size()) lit_up[oi] = 1;
         for (const SceneObject& o : *f.objects) {
             if (!o.car || !o.mesh || o.shadow_only) continue;
-            for (const BrakeLight& l : lights_of(*o.mesh)) {
+            const bool headlights_on = lit_up[size_t(&o - f.objects->data())] != 0;
+            for (const CarLamp& l : lights_of(*o.mesh)) {
                 if (pos.size() >= 64 * 4) break;
                 const size_t base = (size_t(o.first_part) + size_t(l.part)) * size_t(SceneFrame::kObjectTexels) * 4;
                 if (base + 16 > parts.size()) continue;
                 const float* t = parts.data() + base;
-                if ((int(t[13]) & 0x4000) != 0) continue;  // (not braking)
+                if (l.headlight ? !headlights_on : (int(t[13]) & 0x4000) != 0) continue;  // (off; not braking)
                 float p[3], n[3];
                 for (int k = 0; k < 3; ++k) {
                     p[k] = t[k] * l.p[0] + t[4 + k] * l.p[1] + t[8 + k] * l.p[2] + t[4 * k + 3];
@@ -4400,10 +4478,15 @@ struct GlScene::Impl {
                 // (as near as the lamp's part is drawn: the cars' parts are given depth biases (the
                 // wheels', each part's nearer than those further from the eye), as the shader does:
                 // without it the bodywork drawn nearer than it is hid the glow)
-                const float iz = 1.0f / std::max(1.0f, d - 40.0f), bias = t[12];
+                // (a headlight's, lying in a hood, also over the nose ahead of it)
+                const float iz = 1.0f / std::max(1.0f, d - (l.headlight ? 250.0f : 40.0f)), bias = t[12];
                 const float tz = bias != 0.0f ? iz / std::max(1e-3f, 1.0f - bias * iz) : iz;
                 pos.insert(pos.end(), {x, y, tz, radius});
-                col.insert(col.end(), {1.0f * amount, 0.06f * amount, 0.02f * amount, 0.0f});
+                col.insert(col.end(), {l.rgb[0] * amount, l.rgb[1] * amount, l.rgb[2] * amount, 0.0f});
+                // (a hot middle: a headlight's white; a brake light's orange-red, red rather than white)
+                if (l.headlight) core.insert(core.end(), {amount, amount, amount, 0.0f});
+                else if (l.rgb == kBrakeRed) core.insert(core.end(), {1.0f * amount, 0.3f * amount, 0.12f * amount, 0.0f});
+                else core.insert(core.end(), {(l.rgb[0] * 0.8f + 0.2f) * amount, (l.rgb[1] * 0.8f + 0.2f) * amount, (l.rgb[2] * 0.8f + 0.1f) * amount, 0.0f});
             }
         }
         if (pos.empty()) return;
@@ -4411,6 +4494,7 @@ struct GlScene::Impl {
         gl::UseProgram(glow_prog);
         gl::Uniform4fv(glow_loc[0], GLsizei(pos.size() / 4), pos.data());
         gl::Uniform4fv(glow_loc[1], GLsizei(col.size() / 4), col.data());
+        gl::Uniform4fv(glow_loc[3], GLsizei(core.size() / 4), core.data());
         gl::Uniform2f(glow_loc[2], float(f.width), float(f.height));
         glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         glDisable(GL_STENCIL_TEST);
@@ -4528,6 +4612,27 @@ struct GlScene::Impl {
     GLuint flare_test_prog = 0, head_flare_prog = 0, head_flare_query[kMaxFlares]{};
     GLint flare_test_loc[2]{}, head_flare_loc[2]{};
     bool head_flare_tried = false;
+    // Where one of a car's headlights (SceneFrame::headlights) is marked in its _glow maps: the
+    // largest lamp marked on its side, or the other side's mirrored; false: none is marked.
+    bool marked_lamp(const SceneFrame& f, const SceneObject& o, const float* light, float out[3]) {
+        const std::vector<float>& parts = *f.object_parts;
+        const CarLamp* best = nullptr;
+        const float* at = nullptr;
+        float best_side = 0, best_w = 0;
+        for (const CarLamp& l : lights_of(*o.mesh)) {
+            const size_t base = (size_t(o.first_part) + size_t(l.part)) * size_t(SceneFrame::kObjectTexels) * 4;
+            if (!l.headlight || base + 16 > parts.size()) continue;
+            const float* t = parts.data() + base;
+            // (the light in the part's axes: which side of the car it is on)
+            const float lx = t[0] * (light[0] - t[3]) + t[1] * (light[1] - t[7]) + t[2] * (light[2] - t[11]);
+            const float side = (lx < 0) == (l.p[0] < 0) ? 1.0f : -1.0f;
+            if (best && (side < best_side || (side == best_side && l.w <= best_w))) continue;
+            best = &l, at = t, best_side = side, best_w = l.w;
+        }
+        if (!best) return false;
+        for (int k = 0; k < 3; ++k) out[k] = at[k] * best->p[0] * best_side + at[4 + k] * best->p[1] + at[8 + k] * best->p[2] + at[4 * k + 3];
+        return true;
+    }
     // (in the picture's framebuffer, after the cars, before the samples are averaged)
     void test_headlights(const SceneFrame& f, int ns) {
         flares_last.swap(flares_now);
@@ -4556,6 +4661,7 @@ struct GlScene::Impl {
             if (flare_test_prog && head_flare_prog) gl::GenQueries(kMaxFlares, head_flare_query);
         }
         if (!head_flare_query[0]) return;
+        fresh_lamps();
         const Camera& cam = *f.cam;
         const Mat3 v = view_matrix(cam);
         const float scale = float(f.height) / 200.0f;
@@ -4568,11 +4674,13 @@ struct GlScene::Impl {
         bool drawing = false;
         for (size_t i = 0; i < n && flares_now.size() < size_t(kMaxFlares); ++i) {
             const float* q = lights.data() + i * size_t(SceneFrame::kHeadlightFloats);
-            const float* lamp = q + 8;  // (as painted on the nose; the light is cast from ahead of it)
             const size_t oi = size_t(q[7]);
             if (oi >= f.objects->size()) continue;
             const SceneObject& o = (*f.objects)[oi];
             if (!o.mesh || o.shadow_only || !o.in_view) continue;
+            // (as marked in a _glow map, else as painted on the nose; the light is cast from ahead of it)
+            float lamp[3] = {q[8], q[9], q[10]};
+            if (lib) marked_lamp(f, o, q, lamp);
             const float to[3] = {eye[0] - lamp[0], eye[1] - lamp[1], eye[2] - lamp[2]};
             const float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
             if (dist < 1.0f) continue;
@@ -5029,7 +5137,7 @@ struct GlScene::Impl {
         parallel(mats.size(), [&](size_t mi) {
             for (size_t k = 0; k < 4; ++k) hit[mi] |= (mades[mi].uses[k] & changed[k]) ? 1 : 0;
             if (!hit[mi] || !pack || pack->empty() || !texture_replaceable(mats[mi])) return;
-            if (pack->find(texture_hash(*lib, mats[mi], to), mi < t.object_textures.size() ? t.object_textures[mi].key : 0) != mades[mi].hash) same = false;
+            if (pack->find(texture_hash(*lib, mats[mi], to), mi < t.object_textures.size() ? t.object_textures[mi].key : 0, t.map) != mades[mi].hash) same = false;
         });
         if (!same) return false;
         palette = to;
@@ -5179,7 +5287,7 @@ struct GlScene::Impl {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
                 if (!texture_replaceable(m)) return;
-                const uint64_t h = pack->find(texture_hash(*lib, m, palette), mi < t.object_textures.size() ? t.object_textures[mi].key : 0);
+                const uint64_t h = pack->find(texture_hash(*lib, m, palette), mi < t.object_textures.size() ? t.object_textures[mi].key : 0, t.map);
                 mades[mi].hash = h;
                 if (!h) return;
                 const int frames = texture_frames(m);
@@ -5391,7 +5499,7 @@ struct GlScene::Impl {
                 tf.layers = std::move(lay);
                 // (the menus' copy of a car, found by its name, can show another picture than the
                 // tracks' copy the layers were made over)
-                tf.own_picture = texture_hash(*lib, m, palette) == mades[mi].hash;
+                tf.own_picture = texture_hash(*lib, m, palette) == (mades[mi].hash & TexturePack::kHashBits);
                 add_tint_stats(tf);
                 tinted.push_back(std::move(tf));
             }
@@ -5808,7 +5916,7 @@ struct GlScene::Impl {
         pano_tex = make_texture_2d(GL_R8, bck->width, bck->height, GL_RED, GL_UNSIGNED_BYTE, bck->pixels.data());
         std::optional<RgbaImage> img;
         if (pack && !pack->empty())
-            if (const uint64_t hash = texture_hash(*bck, t.palette); pack->has(hash)) img = pack->load(hash);
+            if (const uint64_t hash = pack->find(texture_hash(*bck, t.palette), 0, t.map); hash) img = pack->load(hash);
         pano_replaced = img.has_value();
         if (pano_replaced) SDL_Log("hardware renderer: sky replaced (%dx%d)", img->width, img->height);
         else img = panorama_rgba(*bck, t.palette);
@@ -7216,14 +7324,21 @@ void GlScene::draw_picture(const SceneFrame& f) {
             gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
             gl::Uniform1i(d.bloom_track_loc, 0);
         }
-        if (objects && d.list_plain.count) {
+        if (objects && (d.list_plain.count || !d.list_cars.empty())) {
             gl::UseProgram(d.object_prog);
             d.bind_objects();
             gl::Uniform1i(d.object_obj_loc.first, d.list_plain.first);
             gl::Uniform1i(d.object_obj_loc.ground, 0);
             gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
             gl::Uniform1i(d.bloom_object_loc, 1);
-            glDrawArrays(GL_TRIANGLES, 0, d.list_plain.count * 3);
+            if (d.list_plain.count) glDrawArrays(GL_TRIANGLES, 0, d.list_plain.count * 3);
+            // (the cars too: their depths are their own, as draw_object_cars left them)
+            for (const Impl::CarRange& c : d.list_cars)
+                for (const Impl::ListRange* l : {&c.under, &c.body}) {
+                    if (!l->count) continue;
+                    gl::Uniform1i(d.object_obj_loc.first, l->first);
+                    glDrawArrays(GL_TRIANGLES, 0, l->count * 3);
+                }
             gl::Uniform1i(d.bloom_object_loc, 0);
         }
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;

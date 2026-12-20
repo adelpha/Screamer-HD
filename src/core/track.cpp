@@ -524,6 +524,7 @@ std::optional<Track> load_track(const std::string& dat_path, const std::string& 
     auto col = a->read(name + ".COL");
     if (!unr || !mmp || !mlb || !col || col->size() < 768) return std::nullopt;
     Track t;
+    if (name.size() == 4 && name.compare(0, 3, "MAP") == 0 && name[3] >= '1' && name[3] <= '9') t.map = name[3] - '0';
     auto objects = parse_unr(*unr);
     if (!objects) return std::nullopt;
     t.objects = std::move(*objects);

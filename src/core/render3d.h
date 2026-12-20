@@ -87,6 +87,37 @@ struct EnvScroll {
     bool started = false;
 };
 
+// (ours) A car's pictures fading from one to the next (drawing only; the hardware renderer, textures with
+// _bloom maps: AUTO06's thruster): the animation words (their bits 13..15) it fades between. A change
+// back turns the fade round; one to a third picture waits for the end of it (twice as fast then), so that
+// the picture never jumps.
+struct PictureFade {
+    static constexpr double kSeconds = 0.5;
+    int from = 0, to = 0;  // the words' bits 13..15
+    double shown = 1.0;    // how much of `to` shows
+    double at = 0.0;
+    bool started = false;
+    // the word at a time (seconds, of the game's steps); the same time again changes nothing
+    void advance(int32_t animation, double seconds) {
+        const int want = (animation >> 13) & 7;
+        const double dt = seconds - at;
+        at = seconds;
+        // (the first time, after a jump, or another paint scheme: as it is)
+        if (!started || dt < 0.0 || dt > kSeconds || ((want ^ to) & 4) != 0) {
+            started = true;
+            from = to = want;
+            shown = 1.0;
+            return;
+        }
+        if (want != to && shown >= 1.0) from = to, to = want, shown = 0.0;
+        else if (want != to && want == from) from = to, to = want, shown = 1.0 - shown;
+        shown = shown + dt / kSeconds * (want == to ? 1.0 : 2.0);
+        if (shown > 1.0) shown = 1.0;
+    }
+    // for the object's flags (SceneFrame::object_parts): 0 when nothing fades
+    int flags() const { return shown >= 1.0 ? 0 : 2 | from << 2 | to << 5 | int(shown * 255.0 + 0.5) << 8; }
+};
+
 // An object placed in the world: position and angles (x = pitch, y = yaw, z = roll).
 struct Pose {
     float x = 0, y = 0, z = 0;
@@ -108,6 +139,7 @@ struct Pose {
     // until the first car_apply_surface).
     EnvScroll* env = nullptr;
     float env_rate = 0.008f;
+    const PictureFade* fade = nullptr;  // (ours) its pictures fading (null: not)
     // Drawn as if this many units nearer the camera in the depth test (negative: further). The original sorts
     // whole objects and never depth-tests, so a car's shadow (a flat quad tilted with the car)
     // always lies on the road; a bias keeps it from sinking into slopes here.
@@ -224,7 +256,7 @@ struct SceneFrame {
     // (SceneSink::takes_objects) moving objects, drawn after the opaque batches. Per part, kObjectTexels
     // texels of four floats:
     //   0..2  its rotation's columns (world), its origin's x, y, z from the camera
-    //   3  depth bias, the animation word, Pose::reflection, flags (1 tinted paint)
+    //   3  depth bias, the animation word, Pose::reflection, flags (1 tinted paint, PictureFade::flags)
     //   4  Fill::ground, the glass's scroll in u      5  in v, the linings' bias, (the sink's) its shadow
     static constexpr int kObjectTexels = 6;
     const std::vector<SceneObject>* objects = nullptr;
@@ -292,7 +324,7 @@ public:
     // (ours) The sun is a moon (the night track): drawn as a picture (moon.png) with a faint white
     // glow, and no lens flare.
     virtual void set_moon(bool /* on */) {}
-    // (ours) A glow about the cars' brake lights while they brake: 0 off.
+    // (ours) A glow about the cars' brake lights while they brake and the headlights marked in _glow maps: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
     // (ours) Lens flares about the cars' headlights (SceneFrame::headlights) that face the camera: 0 off.
     virtual void set_headlight_flares(float /* strength */) {}

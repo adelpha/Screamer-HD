@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <system_error>
 
 namespace scr {
@@ -104,8 +105,9 @@ std::string hash_name(uint64_t hash) {
     return buf;
 }
 
-bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer) {
+bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer, int* track) {
     if (layer) *layer = -1;
+    if (track) *track = 0;
     std::string s = file_name;
     for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
     if (s.size() < 4 || s.compare(s.size() - 4, 4, ".png") != 0) return false;
@@ -127,6 +129,10 @@ bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame
         uint64_t h = 0;
         for (char c : words[k]) h = (h << 4) | uint64_t(c <= '9' ? c - '0' : c - 'a' + 10);
         hash = h;
+        // (not the first word: a track's own textures are named MAP4_m40_<hash>, by the first track
+        // that has them)
+        for (size_t i = 1; i < k && track; ++i)
+            if (words[i].size() == 4 && words[i].compare(0, 3, "map") == 0 && words[i][3] >= '1' && words[i][3] <= '9') *track = words[i][3] - '0';
         frame = -1;
         size_t next = k + 1;
         if (next < words.size()) {
@@ -191,8 +197,9 @@ TexturePack TexturePack::scan(const std::string& dir) {
             continue;
         }
         uint64_t hash;
-        int frame, layer;
-        if (!parse_texture_name(f.filename().string(), hash, frame, &layer)) continue;
+        int frame, layer, track;
+        if (!parse_texture_name(f.filename().string(), hash, frame, &layer, &track)) continue;
+        hash = for_track(hash, track);
         if (layer == kGlossLayer) {
             p.gloss_[hash][frame].push_back(f.string());
             continue;
@@ -228,6 +235,39 @@ TexturePack TexturePack::scan(const std::string& dir) {
         }
         frames[frame] = f.string();
     }
+    // a track's own files: with those for every track where it has none of that kind for the frame
+    {
+        std::set<uint64_t> own;
+        const auto each = [&](const auto& fn) { fn(p.files_), fn(p.layers_), fn(p.gloss_), fn(p.emit_), fn(p.light_), fn(p.fullbright_), fn(p.bloom_), fn(p.glow_); };
+        each([&](const auto& maps) {
+            for (const auto& l : maps)
+                if (l.first > kHashBits) own.insert(l.first);
+        });
+        for (const uint64_t id : own) {
+            // (the picture: a plain file or tint layers, its own instead of either)
+            std::set<int> pictures;
+            if (const auto it = p.files_.find(id); it != p.files_.end())
+                for (const auto& fr : it->second) pictures.insert(fr.first);
+            if (const auto it = p.layers_.find(id); it != p.layers_.end())
+                for (const auto& fr : it->second) pictures.insert(fr.first);
+            const auto join = [&](auto& maps, bool picture) {
+                const auto all = maps.find(id & kHashBits);
+                if (all == maps.end()) return;
+                auto& mine = maps[id];
+                std::set<int> have = pictures;
+                if (!picture) {
+                    have.clear();
+                    for (const auto& fr : mine) have.insert(fr.first);
+                }
+                if (!have.count(-1))  // (one for every frame: none of the others)
+                    for (const auto& fr : all->second)
+                        if (!have.count(fr.first)) mine.insert(fr);
+                if (mine.empty()) maps.erase(id);
+            };
+            join(p.files_, true), join(p.layers_, true);
+            join(p.gloss_, false), join(p.emit_, false), join(p.light_, false), join(p.fullbright_, false), join(p.bloom_, false), join(p.glow_, false);
+        }
+    }
     // (layers win over a plain file for the same frame)
     for (const auto& [hash, frames] : p.layers_) {
         auto it = p.files_.find(hash);
@@ -246,6 +286,9 @@ TexturePack TexturePack::scan(const std::string& dir) {
     for (const auto& l : p.glow_) p.files_.try_emplace(l.first);
     for (const auto& l : p.fullbright_) p.files_.try_emplace(l.first);
     for (const auto& l : p.bloom_) p.files_.try_emplace(l.first);
+    std::set<uint64_t> textures;
+    for (const auto& l : p.files_) textures.insert(l.first & kHashBits);
+    p.size_ = textures.size();
     return p;
 }
 

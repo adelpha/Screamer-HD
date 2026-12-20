@@ -348,7 +348,16 @@ A car's or object's texture is named after the part of the model that uses it, s
 changes it on every track (each track's copy differs by a stray texel or so). Where a track has
 another picture of it (the night track's hoods of `AUTO00` and `AUTO05`, with their headlights
 open), that is written too, with the track in its name (`MV_mauto_02_paint1_MAP4_<hash>_f0.png`):
-it is replaced by a file of that name on that track, else by the one for every track. A track's
+it is replaced by a file of that name on that track, else by the one for every track.
+
+A track's name as a word of its own before the hash makes any file one for that track alone, also
+where the texture is the same on every track: `MV_mauto_01_paint1_MAP4_fadd85043b53_f0_fullbright.png`
+lights `AUTO01`'s lamps on MAP4 only. It works for pictures and for every layer (`_fullbright`,
+`_glow`, `_emit`, `_light`, `_bloom`, `_gloss`, `_tint<N>`, ...). On its track it wins over the file
+of that kind and frame for every track; what it has no file for comes from those. (As the first word
+it means nothing: `MAP4_m40_<hash>` serves every track with that texture.)
+
+A track's
 texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha. The
 translucent and darkening materials (glass, shadows, smoke) work through the palette's
 tables and cannot be replaced. The software renderer always draws the originals.
@@ -398,7 +407,28 @@ fully, black not at all); `_bloom` (`MAP4_m129_<hash>_bloom.png`, per frame or o
 soft halo about the texels, as on a neon or lit sign, in the picture's colour (black: none), its
 alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
 is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
-`--bloom off|on|<strength>`). A car's `_glow` marks its brake lights. With the lighting on,
+`--bloom off|on|<strength>`).
+
+On a car `_bloom` is for what always glows, on every track, such as the thruster at the back of
+`AUTO06`: one map for each of its pictures (`MV_mauto_37_<hash>_f0_bloom.png`: braking, `_f2`: not
+braking, `_f3`: not braking and slow), each in its picture's colours, and the halo changes with them. In
+a race a car's texture with `_bloom` maps fades from one picture to the next over half a second, its
+`_fullbright` and its halo with it; a car's textures without them (the brake lights) change at once.
+
+A car's `_glow` (`rauto_16_paint1_<hash>_f0_glow.png`, on any of its textures) marks its lamps: each
+patch of opaque texels is one, with a halo in the patch's average colour:
+
+| Lamp | What it is |
+|---|---|
+| on the car's front, white, yellow, blue, ... (anything but red and orange) | a headlight: its halo, with a white middle, shows whenever the car's headlights are on (MAP4 with the lighting on), and its lens flare sits there |
+| on the back, or red or orange | a brake light: shows while the car brakes. White or grey there means the usual red |
+
+Only the hue counts, not how light it is painted, and all of a texture's frames' maps count
+together. A texture with a `_glow` shows only the lamps marked in it; without one its brake lights are
+found by themselves (an empty, fully transparent `_glow` turns them off), and a car without marked
+headlights has its flares where the game finds its lamps.
+
+With the lighting on,
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
 (`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000

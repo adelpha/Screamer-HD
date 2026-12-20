@@ -176,6 +176,51 @@ TEST_CASE("textures: tint layers in replacement names") {
     CHECK(layer == -1);
 }
 
+TEST_CASE("textures: files for one track alone") {
+    uint64_t h = 0;
+    int f = 0, layer = 0, track = 0;
+    CHECK(scr::parse_texture_name("MV_mauto_01_paint1_MAP4_fadd85043b53_f0_fullbright.png", h, f, &layer, &track));
+    CHECK(h == 0xfadd85043b53ull);
+    CHECK(layer == scr::kFullbrightLayer);
+    CHECK(track == 4);
+    CHECK(scr::parse_texture_name("MAP4_m40_4ec334584b02_f1_fullbright.png", h, f, &layer, &track));
+    CHECK(track == 0);
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "scr_texture_pack_track_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto write = [&](const char* name, int w) {
+        scr::SurfacePtr s(SDL_CreateSurface(w, 4, SDL_PIXELFORMAT_RGBA32));
+        SDL_FillSurfaceRect(s.get(), nullptr, 0xffffffffu);
+        REQUIRE(scr::save_image(s.get(), (dir / name).string()));
+    };
+    write("a_00000000000a_f0_tint1.png", 4);
+    write("a_00000000000a_f4_tint1.png", 4);
+    write("a_00000000000a_f0_gloss.png", 4);
+    write("a_MAP4_00000000000a_f0_gloss.png", 8);
+    write("a_MAP4_00000000000a_f0_fullbright.png", 4);
+    write("b_MAP4_00000000000b_fullbright.png", 4);
+    write("c_00000000000c_f0_tint1.png", 4);
+    write("c_MAP4_00000000000c.png", 8);
+    const scr::TexturePack p = scr::TexturePack::scan(dir.string());
+    CHECK(p.size() == 3);
+    const uint64_t day = p.find(1, 0xa, 2), night = p.find(1, 0xa, 4);
+    CHECK(day == 0xa);
+    CHECK(night != day);
+    CHECK(!p.has_fullbright(day, 0));
+    CHECK(p.has_fullbright(night, 0));
+    CHECK(p.load_gloss(day, 0)->width == 4);
+    CHECK(p.load_gloss(night, 0)->width == 8);  // (its own wins)
+    CHECK(p.has_layers(night, 0));              // (and the picture is the one for every track)
+    CHECK(p.has_layers(night, 4));
+    CHECK(p.find(1, 0xb, 2) == 0);  // (nothing there but MAP4's)
+    CHECK(p.has_fullbright(p.find(1, 0xb, 4), 3));
+    CHECK(p.has_layers(p.find(1, 0xc, 2), 0));
+    CHECK(!p.has_layers(p.find(1, 0xc, 4), 0));  // (a picture of its own instead of the layers)
+    CHECK(p.load(p.find(1, 0xc, 4), 0)->width == 8);
+    fs::remove_all(dir);
+}
+
 TEST_CASE("textures: tints.txt and the tint of a grey") {
     const scr::TintTable t = scr::parse_tints("# the player's paint\nAUTO00 1=#1040e0 2=#FFD000\nauto03/2 3=#00ff00  # green\nAUTO09 1=#ffffff\nAUTO01 5=#ffffff 1=#12345\nAUTO04/2 W=#102030\nAUTO05 W=#405060\n");
     CHECK((t.get(0, 0, 1) == scr::Rgb8{0x10, 0x40, 0xe0}));
