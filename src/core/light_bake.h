@@ -24,8 +24,18 @@ struct BakeLamp {
     bool live = false;          // (ours) lit by the renderer, with a shadow map of its own: only its light off what is round goes in the lightmap
 };
 
+// (ours) A see-through material's solid texels (its first frame), for the faces drawn with holes
+// (trees, railings, signs): they cast shadows where they are solid. Per material; none (w 0):
+// not one (those faces cast none).
+struct BakeCutout {
+    int w = 0, h = 0;
+    std::vector<uint8_t> solid;  // w * h, row by row: 1 solid, 0 a hole
+};
+class MaterialLibrary;
+std::vector<BakeCutout> bake_cutouts(const MaterialLibrary& lib);
+
 struct LightBake {
-    static constexpr int kVersion = 2;
+    static constexpr int kVersion = 3;
     int width = 0, height = 0;  // the lightmap's texels
     // per texel: the lamps' light (irradiance over pi), how much of the sky it sees (0..1); as
     // half floats
@@ -48,7 +58,7 @@ struct LightBake {
 };
 
 // What the bake depends on (the mesh's triangles and the lamps), for the files kept on disk.
-uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps);
+uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, const std::vector<BakeCutout>* cutouts = nullptr);
 // (ours) The threads a bake takes at most: all the computer's processors but one (the rest of the
 // system kept going), one on a computer with one.
 int bake_threads_most();
@@ -56,7 +66,8 @@ int bake_threads_most();
 // to how far it is (0..1000). busy: at most this many threads at work at once (read as it goes:
 // the bake can be made to give way to the game; <= 0 or none: all of them).
 bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, LightBake& out, int threads = 0,
-                 const std::atomic<bool>* cancel = nullptr, std::atomic<int>* progress = nullptr, const std::atomic<int>* busy = nullptr);
+                 const std::atomic<bool>* cancel = nullptr, std::atomic<int>* progress = nullptr, const std::atomic<int>* busy = nullptr,
+                 const std::vector<BakeCutout>* cutouts = nullptr);
 bool save_light_bake(const LightBake& b, const std::string& path);
 bool load_light_bake(LightBake& b, const std::string& path, uint64_t key);
 

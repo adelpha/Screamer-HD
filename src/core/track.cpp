@@ -4,6 +4,7 @@
 #include "core/mipmaps.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <map>
 #include <climits>
@@ -43,6 +44,8 @@ std::optional<MaterialLibrary> MaterialLibrary::parse(std::vector<uint8_t> mlb) 
         lib.materials_.push_back(m);
     }
     lib.data_ = std::move(mlb);
+    static std::atomic<uint64_t> libraries{0};
+    lib.serial_ = ++libraries;
     return lib;
 }
 
@@ -59,6 +62,9 @@ size_t MaterialLibrary::add(Material m, const std::vector<uint8_t>& texels) {
     for (int y = 0; y < m.height; ++y)
         std::copy_n(texels.begin() + std::ptrdiff_t(y) * m.width, m.width, data_.begin() + std::ptrdiff_t(m.pixels) + std::ptrdiff_t(y) * 256);
     materials_.push_back(m);
+    uint64_t h = serial_ ^ 0x9e3779b97f4a7c15ull;
+    for (const uint8_t b : texels) h = (h ^ b) * 1099511628211ull;
+    serial_ = (h ^ uint64_t(m.width) << 20 ^ uint64_t(m.height) << 40 ^ uint64_t(m.type)) * 1099511628211ull | 1u << 31;  // (never a number parse gives)
     return materials_.size() - 1;
 }
 
