@@ -2698,7 +2698,13 @@ struct GlScene::Impl {
             b.live = l.flood >= 0;
             bl.push_back(b);
         }
-        const uint64_t key = light_bake_key(mesh, bl);
+        // (ours) the see-through materials' holes: trees and the like cast shadows where solid
+        if (!lib) cutouts.reset();
+        else if (!cutouts || cutouts_of != lib_serial) {
+            cutouts = std::make_shared<const std::vector<BakeCutout>>(bake_cutouts(*lib));
+            cutouts_of = lib_serial;
+        }
+        const uint64_t key = light_bake_key(mesh, bl, cutouts.get());
         if (key == bake_key && (baked || bake_thread.joinable())) return;
         stop_bake();
         baked = false;
@@ -2720,7 +2726,7 @@ struct GlScene::Impl {
             // (made at once, all threads but one; its progress in the log when it is kept: --bake-dir, --bake-all)
             const uint64_t t0 = SDL_GetTicks();
             bool ok = false;
-            std::thread worker([&] { ok = bake_lights(mesh, bl, *result, 0, nullptr, &bake_progress); });
+            std::thread worker([&] { ok = bake_lights(mesh, bl, *result, 0, nullptr, &bake_progress, nullptr, cutouts.get()); });
             for (int told = 0; !path.empty() && told < 1000;) {
                 SDL_Delay(100);
                 const int p = bake_progress.load();
@@ -2742,11 +2748,11 @@ struct GlScene::Impl {
             return;
         }
         bake_result = std::move(result);
-        bake_thread = std::thread([this, m = mesh, bl, path, key, res = bake_result.get()]() {
+        bake_thread = std::thread([this, m = mesh, bl, path, key, res = bake_result.get(), cut = cutouts]() {
             const uint64_t t0 = SDL_GetTicks();
             // (all threads but one; while the race is on, two left to the game: its input, sound and
             // drawing keep up; bake_give_way)
-            if (!bake_lights(m, bl, *res, 0, &bake_cancel, &bake_progress, &bake_busy)) return;
+            if (!bake_lights(m, bl, *res, 0, &bake_cancel, &bake_progress, &bake_busy, cut.get())) return;
             res->key = key;
             SDL_Log("hardware renderer: light baked in %llu ms (%dx%d texels of %.0f)", static_cast<unsigned long long>(SDL_GetTicks() - t0), res->width,
                     res->height, double(res->texel));
@@ -3887,7 +3893,9 @@ struct GlScene::Impl {
     int set_filter = -1, set_aniso = -1;
     // the track's textures
     const MaterialLibrary* lib = nullptr;
-    uint64_t lib_serial = 0;  // (MaterialLibrary::serial: the same materials in another copy of the track, the replay's)
+    uint64_t lib_serial = 0;
+    std::shared_ptr<const std::vector<BakeCutout>> cutouts;  // (bake_cutouts of lib)
+    uint64_t cutouts_of = 0;  // (MaterialLibrary::serial: the same materials in another copy of the track, the replay's)
     const PcxImage* pano_of = nullptr;
     uint64_t pano_serial = 0;
     Palette palette{};

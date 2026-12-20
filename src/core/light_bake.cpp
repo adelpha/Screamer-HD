@@ -2,6 +2,7 @@
 
 #include "core/light_bake.h"
 
+#include "core/track.h"
 #include "core/worker_pool.h"
 
 #ifdef _WIN32
@@ -114,6 +115,7 @@ public:
         int hit = -1;
         float best = float(tmax);
         trace(o, d, best, [&](int i, float t, float u, float v) {
+            if (see_through && see_through(order_[size_t(i)], u, v)) return -1;
             best = t;
             hit = i;
             u_hit = u, v_hit = v;
@@ -127,13 +129,16 @@ public:
     bool blocked(V3 o, V3 d, double tmax, int skip = -1, double tmin = 0.0) const {
         float best = float(tmax);
         bool any = false;
-        trace(o, d, best, [&](int i, float t, float, float) {
+        trace(o, d, best, [&](int i, float t, float u, float v) {
             if (order_[size_t(i)] == skip || t < tmin) return -1;
+            if (see_through && see_through(order_[size_t(i)], u, v)) return -1;
             any = true;
             return 1;
         });
         return any;
     }
+    // (ours) a hit where the triangle (its original index) is a hole, at (u, v): not counted
+    std::function<bool(int, float, float)> see_through;
 
 private:
     int build(int from, int to) {
@@ -294,6 +299,8 @@ struct Patch {
     V3 sn[3];       // its corners' smooth normals (with the faces round them that face about the same way)
     int mode = 0, bits = 0;
     bool occludes = false;
+    int cutout = -1;  // (ours) its material's BakeCutout: solid only there
+    float uv[6]{};    // (and its corners' texture coordinates, texels)
     // its patch: corner, ways (unit), texel, size, where in the lightmap
     V3 o, u, v;
     double texel = 0;
@@ -395,7 +402,24 @@ uint16_t float_to_half(float f) {
     return uint16_t(s | std::min<uint32_t>(r, 0x7bff));
 }
 
-uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps) {
+std::vector<BakeCutout> bake_cutouts(const MaterialLibrary& lib) {
+    std::vector<BakeCutout> out(lib.materials().size());
+    const auto& data = lib.data();
+    for (size_t i = 0; i < out.size(); ++i) {
+        const Material& m = lib.materials()[i];
+        if (m.type < 3 || m.type > 7 || m.width < 1 || m.height < 1 || m.width > 256 || m.height > 256) continue;
+        const size_t base = m.frame_pixels.empty() ? m.pixels : m.frame_pixels[0];
+        if (base + size_t(m.height - 1) * 256 + size_t(m.width) > data.size()) continue;
+        BakeCutout& c = out[i];
+        c.w = m.width, c.h = m.height;
+        c.solid.resize(size_t(c.w) * size_t(c.h));
+        for (int y = 0; y < c.h; ++y)
+            for (int x = 0; x < c.w; ++x) c.solid[size_t(y) * size_t(c.w) + size_t(x)] = data[base + size_t(y) * 256 + size_t(x)] != 0;
+    }
+    return out;
+}
+
+uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, const std::vector<BakeCutout>* cutouts) {
     uint64_t h = 1469598103934665603ull;
     const auto mix = [&](const void* p, size_t n) {
         const auto* b = static_cast<const uint8_t*>(p);
@@ -417,6 +441,12 @@ uint64_t light_bake_key(const TrackMesh& mesh, const std::vector<BakeLamp>& lamp
         if (l.lift != 0) mix(&l.lift, sizeof l.lift);
         if (l.live) mix("live", 4);
     }
+    if (cutouts)
+        for (const BakeCutout& c : *cutouts) {
+            mix(&c.w, sizeof c.w);
+            mix(&c.h, sizeof c.h);
+            mix(c.solid.data(), c.solid.size());
+        }
     return h;
 }
 
@@ -434,7 +464,7 @@ static void bake_thread_priority() {
 }
 
 bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, LightBake& out, int threads, const std::atomic<bool>* cancel,
-                 std::atomic<int>* progress, const std::atomic<int>* busy) {
+                 std::atomic<int>* progress, const std::atomic<int>* busy, const std::vector<BakeCutout>* cutouts) {
     const auto stop = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
     if (progress) progress->store(0);
     bool any_static = false, any_live = false;
@@ -470,6 +500,15 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
         f.mode = f.bits & TrackMesh::kMode;
         // (what casts shadows: the solid faces; not the painted lines on the road, nor the see-through)
         f.occludes = (f.mode == 0 || f.mode == 2) && (f.bits & TrackMesh::kStrip) == 0;
+        // (ours) and the see-through (trees, railings, signs) where they are solid
+        if (f.mode == 1 && (f.bits & TrackMesh::kStrip) == 0 && cutouts) {
+            const int mat = int(v[20]);
+            if (mat >= 0 && size_t(mat) < cutouts->size() && (*cutouts)[size_t(mat)].w > 0) {
+                f.occludes = true;
+                f.cutout = mat;
+                f.uv[0] = v[3], f.uv[1] = v[7], f.uv[2] = v[11], f.uv[3] = v[12], f.uv[4] = v[13], f.uv[5] = v[14];
+            }
+        }
         for (const V3& p : {f.a, f.b, f.c}) {
             lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
             hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
@@ -518,7 +557,21 @@ bool bake_lights(const TrackMesh& mesh, const std::vector<BakeLamp>& lamps, Ligh
         face_occ[t] = int(occ_face.size());
         occ_face.push_back(int(t));
     }
-    const Rays rays(std::move(occ), centre);
+    Rays rays(std::move(occ), centre);
+    bool any_cutout = false;
+    for (const Patch& f : faces) any_cutout = any_cutout || f.cutout >= 0;
+    if (any_cutout)
+        rays.see_through = [&faces, &occ_face, cutouts](int i, float u, float v) {
+            const Patch& f = faces[size_t(occ_face[size_t(i)])];
+            if (f.cutout < 0) return false;
+            const BakeCutout& c = (*cutouts)[size_t(f.cutout)];
+            const float w = 1.0f - u - v;
+            const float s = w * f.uv[0] + u * f.uv[2] + v * f.uv[4], t = w * f.uv[1] + u * f.uv[3] + v * f.uv[5];
+            int x = int(std::floor(s)) % c.w, y = int(std::floor(t)) % c.h;
+            if (x < 0) x += c.w;
+            if (y < 0) y += c.h;
+            return c.solid[size_t(y) * size_t(c.w) + size_t(x)] == 0;
+        };
     if (stop()) return false;
     lap(0);
 
