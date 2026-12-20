@@ -556,6 +556,17 @@ void Car::apply_wall_push(const Track& track) {
 void Car::wheel_ground(const Track& track) {
     const double cr = std::fabs(std::cos(double(roll))), cp = std::fabs(std::cos(double(pitch)));
     bumpy_front = false;
+    // (ours, WEIGHTY) a wheel past the road's edge, where a drift beside a wall swings it: there is
+    // no ground there, and the original's wheel keeps the height it had, so that the rear hung in
+    // the air while the road went down (shaken off by its rougher bounces off walls; WEIGHTY's
+    // grinding holds the car there). It gets the road's height nearest to it towards the car's middle.
+    auto edge_height = [&](int x, int z, int kept) {
+        for (int k = 1; k <= impacts::kEdgeSteps; ++k) {
+            const int px = x + (pos_x - x) * k / impacts::kEdgeSteps, pz = z + (pos_z - z) * k / impacts::kEdgeSteps;
+            if (auto g = ground_query(track, px, pz)) return g->y;
+        }
+        return kept;
+    };
     for (size_t i = 0; i < 4; ++i) {
         CarWheel& w = wheel[i];
         const int lx = chop(double(w.local_x) * cr), lz = chop(double(w.local_z) * cp);
@@ -567,25 +578,14 @@ void Car::wheel_ground(const Track& track) {
             w.ground_y = g->y;
             w.bumpy = g->surface == 'e';
             if ((i & 1) == 0 && w.bumpy) bumpy_front = true;
+        } else if (weighty) {
+            w.ground_y = edge_height(w.x, w.z, w.ground_y);
         }
         rotate_xz(ox, oz, lx, lz, -yaw);
         w.x2 = pos_x + ox;
         w.z2 = pos_z + oz;
         if (auto g = ground_query(track, w.x2, w.z2)) w.ground_y2 = g->y;
-    }
-    if (weighty) {
-        // (ours, WEIGHTY) a drifting car's wheels are found where the drift swings them, which
-        // beside a wall is over the wall or kerb top: the rear jumped up to it (the original has
-        // it too, shaken off by its rougher bounces off walls; WEIGHTY's grinding holds the car
-        // there). A wheel far above or below the ground under the car's middle takes its
-        // undrifted point's height where that is near, else the middle's.
-        if (auto c = ground_query(track, pos_x, pos_z)) {
-            const int step = impacts::kWheelStep;
-            for (CarWheel& w : wheel) {
-                if (std::abs(w.ground_y2 - c->y) > step) w.ground_y2 = c->y;
-                if (std::abs(w.ground_y - c->y) > step) w.ground_y = w.ground_y2;
-            }
-        }
+        else if (weighty) w.ground_y2 = edge_height(w.x2, w.z2, w.ground_y2);
     }
 }
 

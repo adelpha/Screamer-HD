@@ -10,8 +10,11 @@
 #include "core/sim_clock.h"
 #include "core/track.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -163,6 +166,59 @@ TEST_CASE("impacts: a car's outline leaves out its headlights' light on the road
     for (int x : {-450, 450}) lit.vertices.push_back({int16_t(x), -17, -950});
     for (int x : {-1594, 1596}) lit.vertices.push_back({int16_t(x), -17, -4044});
     CHECK(im::body_outline(m, 100) == plain);
+}
+
+TEST_CASE("impacts: a wheel swung past the road's edge takes the road's height beside it") {
+    // a made-up road, 4000 wide, that falls by a quarter towards -z
+    scr::Track track;
+    scr::Part road;
+    road.name = "ROAD";
+    for (const auto& [x, z] : {std::pair{2000, -4000}, {-2000, -4000}, {-2000, 4000}, {2000, 4000}})
+        road.vertices.push_back({int16_t(x), int16_t(z / 4), int16_t(z)});
+    scr::Face quad;
+    quad.count = 4;
+    quad.vtx = {0, 1, 2, 3};
+    quad.normal = {0, 16384, -4096};
+    road.faces.push_back(quad);
+    road.collision_faces = {0};
+    road.bound_r = 4600;
+    scr::Model object;
+    object.parts.push_back(road);
+    track.objects.push_back(object);
+    track.placements.emplace_back();
+    track.cells[128 * 256 + 128] = {0};
+
+    scr::CarSetup setup;
+    setup.maxspd = 20000;
+    setup.maxrpm = 9000;
+    setup.grip = 1;
+    setup.sh_rap = {1, 1, 1, 1, 1, 1};
+    setup.wheel_pos = {{{-250, -400}, {-250, 400}, {250, -400}, {250, 400}}};
+
+    // drifting by the edge, 3000 further down the road than its wheels last knew: the largest
+    // distance of a wheel from the road's slope
+    auto worst = [&](bool weighty, int x, float drift) {
+        scr::Car car;
+        car.reset(setup, track, 0, 2500);
+        car.weighty = weighty;
+        car.pos_x = x;
+        car.pos_z = -500;
+        car.drift_angle = drift;
+        car.update(track, scr::CarInput{}, 0.02f, 49);
+        CHECK(!car.wall_contact);
+        int off = 0, most = 0;
+        for (const auto& w : car.wheel) {
+            off += !scr::ground_query(track, w.x, w.z).has_value();
+            most = std::max(most, std::abs(w.ground_y - w.z / 4));
+        }
+        CHECK(off > 0);
+        return most;
+    };
+    for (const int side : {-1, 1})
+        for (const float drift : {-0.9f, 0.9f}) {
+            CHECK(worst(true, side * 1700, drift) < 120);
+            CHECK(worst(false, side * 1700, drift) > 500);  // the original's: the height it had
+        }
 }
 
 TEST_CASE("race: WEIGHTY collisions on MAP1 stay on the road and repeat exactly") {
