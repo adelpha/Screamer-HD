@@ -1705,6 +1705,9 @@ void main() {
         return;
     }
 
+#ifdef AGAIN  // (track_again_prog: for those two passes alone)
+    o_add = o_mul = vec4(0.0);
+#else
     if (u_depth_only != 0) {  // (covering the samples that all of what follows would, by its alpha)
         o_mul = vec4(0.0);
         if (mode >= 3) {
@@ -1831,6 +1834,7 @@ void main() {
 #endif
     if (u_sheen > 0.0 && (flags & 256) != 0) surface = road_sheen(surface, iz, (flags & 512) != 0);
     o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
+#endif
 }
 )";
 
@@ -2249,6 +2253,17 @@ struct GlScene::Impl {
     SceneLoc loc;
     // The track mesh (core/track_mesh.h): its program, and what it holds in buffer textures
     GLuint track_prog = 0;
+    // (the same without what lights and colours it, much quicker: what is drawn again for the motion
+    // blur's mask and the bloom)
+    GLuint track_again_prog = 0;
+    // The reflections' cube, half its faces a picture (draw_cube): asked for (set_cube_halves), how many
+    // pictures of it there have been since it last had to be all, its size and where it was then
+    bool cube_halves = false;
+    unsigned cube_count = 0;
+    int cube_was_w = 0;
+    decltype(TrackMesh::serial) cube_was_serial{};
+    float cube_was[3]{};
+    GLint layer_from[3] = {-1, -1, -1};  // u_face_from: the sky's, the track's, the moving objects'
     SceneLoc track_loc;
     struct MeshLoc {
         GLint view = -1, cam = -1, lens = -1, slack = -1, anim = -1, mask = -1;
@@ -2265,6 +2280,9 @@ struct GlScene::Impl {
         }
     };
     MeshLoc track_mesh_loc;
+    SceneLoc track_again_loc;
+    MeshLoc track_again_mesh_loc;
+    GLint track_again_bloom = -1;
     // The cube's faces in one go (draw_cube): the sky and the mesh with the vertex shader choosing
     // the layer, where the driver can do that
     GLuint layer_track_prog = 0, layer_sky_prog = 0;
@@ -2362,6 +2380,11 @@ struct GlScene::Impl {
     bool csm_ready = false;
     float csm_mat[(kCascades + 1) * 16]{}, csm_texel[kCascades + 1]{};  // (and the picture from above)
     double csm_ref[3]{};  // the camera they were drawn from
+    // (the last picture's: whose turn it was among those drawn in turn, -1 none yet, and what it saw)
+    int csm_turn = -1;
+    decltype(TrackMesh::serial) csm_serial{};
+    float csm_sun[3]{}, csm_way[3]{};
+    double csm_k = 0;
     // The lamps (the emission maps' glowing parts): rectangles on the track's faces, each lighting
     // what is in front of it; and a grid over the track (x, z) listing those that reach each cell.
     struct Lamp {
@@ -3275,6 +3298,7 @@ struct GlScene::Impl {
         }
         if (!csm_fbo) {
             csm_layers = layers;
+            csm_turn = -1;
             glGenTextures(1, &csm_tex);
             glBindTexture(GL_TEXTURE_2D_ARRAY, csm_tex);
             gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, kCsmSize, kCsmSize, layers, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
@@ -3317,6 +3341,18 @@ struct GlScene::Impl {
             else X[0] = 1.0, X[2] = 0.0;
         }
         double Y[3] = {L[1] * X[2] - L[2] * X[1], L[2] * X[0] - L[0] * X[2], L[0] * X[1] - L[1] * X[0]};
+        const float moved[3] = {float(cam.x - csm_ref[0]), float(cam.y - csm_ref[1]), float(cam.z - csm_ref[2])};
+        // The two far cascades and the picture from above in turn, one a picture: they hardly change from
+        // one to the next. All of them after a cut, on another track or under another sun.
+        const float way[3] = {float(-view.m[2][0]), float(-view.m[2][1]), float(-view.m[2][2])};
+        const bool turn = csm_turn >= 0 && csm_serial == f.mesh->serial && std::memcmp(csm_sun, sun, sizeof csm_sun) == 0 &&
+                          std::fabs(csm_k - k) < 0.05 * k && moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2] < 1000.0f * 1000.0f &&
+                          way[0] * csm_way[0] + way[1] * csm_way[1] + way[2] * csm_way[2] > 0.95f;
+        csm_turn = turn ? (csm_turn + 1) % 3 : 0;
+        csm_serial = f.mesh->serial;
+        csm_k = k;
+        std::memcpy(csm_sun, sun, sizeof csm_sun);
+        std::memcpy(csm_way, way, sizeof csm_way);
         csm_ref[0] = cam.x;
         csm_ref[1] = cam.y;
         csm_ref[2] = cam.z;
@@ -3347,6 +3383,13 @@ struct GlScene::Impl {
         double near_d = 0;
         for (int i = 0; i <= kCascades; ++i) {
             const bool above = i == kCascades;
+            if (turn && i >= 2 && csm_turn != i - 2) {
+                // (as it was, from where the camera is now)
+                float* was = csm_mat + i * 16;
+                for (int r = 0; r < 3; ++r) was[r * 4 + 3] += was[r * 4] * moved[0] + was[r * 4 + 1] * moved[1] + was[r * 4 + 2] * moved[2];
+                if (!above) near_d = kCsmEnd[i];
+                continue;
+            }
             double radius, mid[3];
             if (above) {
                 // (straight down, round the camera)
@@ -3743,7 +3786,7 @@ struct GlScene::Impl {
     static std::string vertex_source(const char* src, bool layered) {
         std::string s(src);
         const size_t nl = s.find('\n') + 1;
-        return s.substr(0, nl) + (layered ? "#extension GL_ARB_shader_viewport_layer_array : require\n#define LAYERED\n#define FACE gl_InstanceID\n" : "#define FACE 0\n") +
+        return s.substr(0, nl) + (layered ? "#extension GL_ARB_shader_viewport_layer_array : require\n#define LAYERED\nuniform int u_face_from;\n#define FACE (gl_InstanceID + u_face_from)\n" : "#define FACE 0\n") +
                s.substr(nl);
     }
     GLuint mesh_buf[3]{}, mesh_tex[3]{};  // triangles, parts, materials
@@ -6111,6 +6154,13 @@ bool GlScene::init() {
             d.track_mesh_loc.find(d.track_prog);
             d.bloom_track_loc = gl::GetUniformLocation(d.track_prog, "u_bloom");
             d.mesh_ok = true;
+            d.track_again_prog = gl::make_program("track again", Impl::vertex_source(kTrackVs, false).c_str(), (version + "#define AGAIN\n" + kSkyFunc + kSceneFs).c_str());
+            if (d.track_again_prog) {
+                gl::UseProgram(d.track_again_prog);
+                d.track_again_loc.find(d.track_again_prog);
+                d.track_again_mesh_loc.find(d.track_again_prog);
+                d.track_again_bloom = gl::GetUniformLocation(d.track_again_prog, "u_bloom");
+            }
             if (units >= kMeshUnit + 6) d.object_prog = gl::make_program("objects", Impl::vertex_source(kObjectVs, false).c_str(), (object_version + kSkyFunc + kSceneFs).c_str());
             if (d.object_prog) {
                 gl::UseProgram(d.object_prog);
@@ -6252,6 +6302,7 @@ void GlScene::set_flood_frame(std::shared_ptr<const FloodFrame> frame) {
     d_->pack_changed = true;
 }
 void GlScene::set_headlight_shadows(int whose, int quality) { d_->hl_cast = std::clamp(whose, 0, 4), d_->hl_quality = std::clamp(quality, 0, 2); }
+void GlScene::set_cube_halves(bool on) { d_->cube_halves = on; }
 void GlScene::set_headlight_reach(float reach) { d_->hl_reach = std::max(1000.0f, reach); }
 void GlScene::set_live_screen(int material, bool into) {
     d_->screen_mat = material;
@@ -6467,6 +6518,22 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     Impl& d = *d_;
     if (!d.layer_track_prog || !d.layer_sky_prog || !f.mesh || !f.mesh_ranges || !f.track || f.width <= 0 || f.height <= 0) return false;
     const prof::Zone zone("cube: GL");
+    // Half the faces, the other half next time, when that is soon (set_cube_halves); all of them when there
+    // is nothing of this place in it yet: the first, after the glass's probes or the menus, another size, a jump.
+    const float hop[3] = {cams[0].x - d.cube_was[0], cams[0].y - d.cube_was[1], cams[0].z - d.cube_was[2]};
+    if (d.probing || d.studio_made || !d.cube_all_fbo || d.cube_was_w != f.width || d.cube_was_serial != f.mesh->serial ||
+        hop[0] * hop[0] + hop[1] * hop[1] + hop[2] * hop[2] > 2000.0f * 2000.0f)
+        d.cube_count = 0;
+    const bool half = d.cube_halves && d.cube_count > 0;
+    const int from = half && (d.cube_count & 1) ? 3 : 0, count = half ? 3 : 6;
+    d.cube_count = d.probing ? 0 : d.cube_count + 1;
+    d.cube_was_w = f.width;
+    d.cube_was_serial = f.mesh->serial;
+    d.cube_was[0] = cams[0].x, d.cube_was[1] = cams[0].y, d.cube_was[2] = cams[0].z;
+    const auto face_from = [&](GLuint p, int which) {
+        if (d.layer_from[which] < 0) d.layer_from[which] = gl::GetUniformLocation(p, "u_face_from");
+        gl::Uniform1i(d.layer_from[which], from);
+    };
     const gl::GpuZone gpu_zone("cube");
     if (!d.ensure_cube(f.width, f.height)) return false;
     if (!d.cube_all_fbo) {
@@ -6501,13 +6568,21 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
     glClearDepth(0.0);
-    glClear(GL_DEPTH_BUFFER_BIT);
+    if (!half) glClear(GL_DEPTH_BUFFER_BIT);
     d.ensure_moon();
     d.bind_scene_textures();
     gl::BindVertexArray(d.sky_vao);
     gl::UseProgram(d.layer_sky_prog);
     d.sky_uniforms(f, d.layer_sky_loc, cams, 6);
-    gl::DrawArraysInstanced(GL_TRIANGLES, 0, 3, 6);
+    face_from(d.layer_sky_prog, 0);
+    if (half) {
+        // (these faces' depths cleared with it)
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_ALWAYS);
+        glDepthRange(0.0, 0.0);
+    }
+    gl::DrawArraysInstanced(GL_TRIANGLES, 0, 3, count);
+    if (half) glDepthRange(0.0, 1.0);
 
     const Impl::SceneLoc& l = d.layer_loc;
     const bool linear = d.quality.filter > 0;
@@ -6540,6 +6615,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         std::memcpy(views + i * 9, &v.m[0][0], sizeof(float) * 9);
     }
     const float scale = float(f.height) / 200.0f;
+    face_from(d.layer_track_prog, 1);
     gl::UniformMatrix3fv(d.layer_mesh_loc.view, 6, GL_TRUE, views);
     gl::Uniform3f(d.layer_mesh_loc.cam, cams[0].x, cams[0].y, cams[0].z);
     gl::Uniform4f(d.layer_mesh_loc.lens, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
@@ -6551,10 +6627,10 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     glBlendFunc(GL_ONE, GL_SRC1_COLOR);
     size_t tris = 0;
     for (const auto& r : *f.mesh_ranges) {
-        gl::DrawArraysInstanced(GL_TRIANGLES, r[0] * 3, r[1] * 3, 6);
+        gl::DrawArraysInstanced(GL_TRIANGLES, r[0] * 3, r[1] * 3, count);
         tris += size_t(r[1]);
     }
-    prof::count("cube mesh triangles", double(tris * 6));
+    prof::count("cube mesh triangles", double(tris * size_t(count)));
     prof::count("draw calls", double(f.mesh_ranges->size() + 1));
     if (!d.probing && d.objects_there && d.layer_object_prog && d.list_cube.count) {
         // the other cars and what else moves, where the last picture had them
@@ -6577,6 +6653,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::Uniform4f(ol.u_proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         d.sky_uniforms(f, d.layer_object_sky_loc, cams, 6);
         d.light_uniforms(ol, cams[0], true);
+        face_from(d.layer_object_prog, 2);
         gl::UniformMatrix3fv(oo.view, 6, GL_TRUE, views);
         gl::Uniform3f(oo.shift, cams[0].x - d.object_cam.x, cams[0].y - d.object_cam.y, cams[0].z - d.object_cam.z);
         gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
@@ -6584,7 +6661,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::Uniform1i(oo.first, d.list_cube.first);
         gl::Uniform1i(oo.ground, 0);
         d.bind_objects();
-        gl::DrawArraysInstanced(GL_TRIANGLES, 0, d.list_cube.count * 3, 6);
+        gl::DrawArraysInstanced(GL_TRIANGLES, 0, d.list_cube.count * 3, count);
         prof::count("draw calls", 1);
     }
     glDisable(GL_BLEND);
@@ -6886,11 +6963,19 @@ void GlScene::draw_picture(const SceneFrame& f) {
         const Camera& cam = *f.cam;
         const float scale = float(f.height) / 200.0f;
         const Mat3 view = view_matrix(cam);
-        gl::UniformMatrix3fv(d.track_mesh_loc.view, 1, GL_TRUE, &view.m[0][0]);
-        gl::Uniform3f(d.track_mesh_loc.cam, cam.x, cam.y, cam.z);
-        gl::Uniform4f(d.track_mesh_loc.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
-        gl::Uniform1f(d.track_mesh_loc.slack, kMeshSlack * scale);
-        gl::Uniform1i(d.track_mesh_loc.anim, f.anim_counter);
+        const auto mesh_uniforms = [&](const Impl::MeshLoc& l) {
+            gl::UniformMatrix3fv(l.view, 1, GL_TRUE, &view.m[0][0]);
+            gl::Uniform3f(l.cam, cam.x, cam.y, cam.z);
+            gl::Uniform4f(l.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+            gl::Uniform1f(l.slack, kMeshSlack * scale);
+            gl::Uniform1i(l.anim, f.anim_counter);
+        };
+        if (d.track_again_prog) {
+            uniforms(d.track_again_prog, d.track_again_loc, d.track_sky_loc);
+            mesh_uniforms(d.track_again_mesh_loc);
+            gl::UseProgram(d.track_prog);
+        }
+        mesh_uniforms(d.track_mesh_loc);
         d.mesh_first.clear();
         d.mesh_count.clear();
         size_t tris = 0;
@@ -7206,15 +7291,17 @@ void GlScene::draw_picture(const SceneFrame& f) {
         d.bind_scene_textures();
         gl::BindVertexArray(d.sky_vao);
         if (mesh) {
-            gl::UseProgram(d.track_prog);
+            const GLuint again = d.track_again_prog ? d.track_again_prog : d.track_prog;
+            const GLint bloom_loc = d.track_again_prog ? d.track_again_bloom : d.bloom_track_loc;
+            gl::UseProgram(again);
             for (int i = 0; i < 3; ++i) {
                 gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
                 glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
             }
             gl::ActiveTexture(GL_TEXTURE0);
-            gl::Uniform1i(d.bloom_track_loc, 1);
+            gl::Uniform1i(bloom_loc, 1);
             gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
-            gl::Uniform1i(d.bloom_track_loc, 0);
+            gl::Uniform1i(bloom_loc, 0);
         }
         if (objects && d.list_plain.count) {
             gl::UseProgram(d.object_prog);
@@ -7251,16 +7338,17 @@ void GlScene::draw_picture(const SceneFrame& f) {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_GEQUAL);
         glDepthMask(GL_FALSE);
-        gl::UseProgram(d.track_prog);
+        gl::UseProgram(d.track_again_prog ? d.track_again_prog : d.track_prog);
+        const GLint mask_loc = d.track_again_prog ? d.track_again_mesh_loc.mask : d.track_mesh_loc.mask;
         for (int i = 0; i < 3; ++i) {
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
             glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
         }
         gl::ActiveTexture(GL_TEXTURE0);
-        gl::Uniform1i(d.track_mesh_loc.mask, 1);
+        gl::Uniform1i(mask_loc, 1);
         gl::BindVertexArray(d.sky_vao);
         gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
-        gl::Uniform1i(d.track_mesh_loc.mask, 0);
+        gl::Uniform1i(mask_loc, 0);
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
         gl::DrawBuffers(1, &picture_buffer);
     }

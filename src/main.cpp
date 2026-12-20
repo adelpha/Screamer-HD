@@ -75,6 +75,7 @@ struct Options {
     bool realtime = false;          // --realtime: a headless run paced by the clock, as a window is (catching up, drawing between steps)
     bool hidden = false;            // --hidden: as --headless, but the real video driver and renderer on a window that is never shown
     std::string upload;             // --upload: how the picture gets to the renderer (index | rgba; empty: index when the renderer can)
+    int cube_halves = -1;           // --cube-faces auto|all|half: half its faces a picture (auto: at high frame rates, -1)
     bool cube_at_once = true;       // --cube-at-once off: the cube face by face (testing)
     bool car_depth = true;          // --car-depth on|off|UNITS: with the hardware renderer, the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
@@ -194,6 +195,8 @@ void print_usage() {
         "  --data DIR           original game directory (default: $SCREAMER_DATA, the build's path in\n"
         "                       developer builds, a SCREAMER folder next to screamer.exe, screamer.exe's folder)\n"
         "  --headless           no visible window, software renderer, dummy audio\n"
+        "  --cube-faces auto|all|half  the car reflections' surroundings drawn whole every picture, or half at a time\n"
+        "                       (default auto: half at high frame rates)\n"
         "  --realtime           headless runs paced by the clock as a window is (steps skipped when behind,\n"
         "                       pictures drawn between steps), for checking what a real run shows\n"
         "  --hidden             like --headless, but with the real video driver and renderer (the graphics card) on a\n"
@@ -419,6 +422,10 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--realtime") o.realtime = true;
         else if (a == "--upload") o.upload = next("--upload");
         else if (a == "--perf") o.perf = true;
+        else if (a == "--cube-faces") {
+            const std::string v = next("--cube-faces");
+            o.cube_halves = v == "half" ? 1 : v == "all" ? 0 : -1;
+        }
         else if (a == "--cube-at-once") o.cube_at_once = std::string(next("--cube-at-once")) != "off";
         else if (a == "--static-mesh") o.static_mesh = std::string(next("--static-mesh")) != "off";
         else if (a == "--profile") o.profile = next("--profile");
@@ -3500,6 +3507,16 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         SDL_Log("glass: %zu triangles, %zu probes (reach %.0f), drawn in %.0f ms", glass.size(), probe_at.size(), double(reach),
                                 double(SDL_GetTicksNS() - t0) / 1e6);
                     }
+                    // (half of it a picture while they come fast, so that the rest is never more than some
+                    // 10 ms old; only where the clock paces the run: a headless one is the same every time)
+                    static uint64_t cube_then = 0;
+                    static double cube_ms = 20.0;
+                    static bool cube_fast = false;
+                    const uint64_t cube_now = SDL_GetTicksNS();
+                    cube_ms += (std::min(double(cube_now - cube_then) / 1e6, 50.0) - cube_ms) * 0.05;
+                    cube_then = cube_now;
+                    cube_fast = interactive && cube_ms < (cube_fast ? 10.0 : 8.5);
+                    hw_sink->set_cube_halves(opt.cube_halves < 0 ? cube_fast : opt.cube_halves > 0);
                     const bool at_once = opt.cube_at_once && cube_renderer.draw_cube(*track, cx, cy, cz, 30000.0f * float(opt.reflections), cube_fb);
                     cube_renderer.set_sink(nullptr);
                     if (!at_once)

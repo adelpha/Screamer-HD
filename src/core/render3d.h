@@ -250,6 +250,8 @@ public:
     // objects of the last picture where they were. False: not
     // possible here (then set_cube_face and draw_scene, one by one).
     virtual bool draw_cube(const SceneFrame&, const Camera*) { return false; }
+    // Three of them at a time, turn about: for when the next picture is only a few milliseconds away.
+    virtual void set_cube_halves(bool) {}
     // What the track needs drawn made ready (while it loads, not at its first frame).
     virtual void prepare(const Track&) {}
     // (ours) The next frames go into a face (0..5) of the reflections' cube (cube_face_camera),
