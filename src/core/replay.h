@@ -43,6 +43,7 @@ static_assert(sizeof(ReplayFrame) == 0x14);
 
 struct Replay {
     static constexpr int kReversed = 0x100;  // in race_options: a reversed track (ours)
+    static constexpr int kWeighty = 0x200;   // in race_options: WEIGHTY collisions (ours, core/impacts.h)
     static constexpr int16_t kSteerAxis = -32768, kSteerKeys = 0x4000, kSteerAxisKeys = 0x6000;
     static constexpr int16_t kBrakePedal = 0x4000, kBrakeKey = 0x2000;
     ControlsFile controls;   // the preamble

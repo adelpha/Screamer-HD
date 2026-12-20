@@ -3928,6 +3928,11 @@ struct GlScene::Impl {
         tinted.clear();
         tint_stats.clear();
         hue_stats.clear();
+        // the brake lights' texel masks are by material number: the next track's library can
+        // come at the same address, so they go with the textures (not only when lib changes)
+        brake_masks.clear();
+        brake_lights.clear();
+        brake_masks_of = nullptr;
         if (palette_tex) glDeleteTextures(1, &palette_tex);
         if (shade_tex) glDeleteTextures(1, &shade_tex);
         palette_tex = shade_tex = 0;

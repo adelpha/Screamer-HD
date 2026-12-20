@@ -86,7 +86,8 @@ private:
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
 // view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
 // texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
-// (after the paint) reflections, highlights, depth, shadows, lighting, bloom, whether the chosen track is mirrored, and the headlights' shadows and their quality.
+// (after the paint) reflections, highlights, depth, shadows, lighting, bloom, whether the chosen track is mirrored, and the headlights' shadows and their quality;
+// then OPTIONS > COLLISIONS (1 original, 2 weighty).
 constexpr int kVolumeMax = 10;
 
 // The VIDEO page's settings (main applies them; the detail stays in CHOICE.DAT's own bytes).
@@ -130,6 +131,7 @@ struct ChoiceFile {
     std::array<int32_t, 4> volume{kVolumeMax, kVolumeMax, kVolumeMax, kVolumeMax};
     int32_t music_midi = 0;  // 1: the MIDI tunes on the FM synth even with the CD image there
     int32_t mirror = 0;      // 1: the chosen track (+0x004) mirrored (Menu::track 12 on)
+    int32_t weighty = 0;     // 1: OPTIONS > COLLISIONS WEIGHTY (core/impacts.h)
     VideoSettings video;
     // (ours) the cars' paint (Menu::paint): a colour (tint_presets(), 0: stock) per car model,
     // paint scheme and tint group, in TintTable::at order
@@ -195,6 +197,7 @@ struct MenuRace {
     // clock stands still (CLOCK), 0x10 mirror (MIRRO: picture and steering), 0x20 upside down
     // (UPDOW)
     int race_options = 0;
+    bool weighty = false;  // (ours) OPTIONS > COLLISIONS WEIGHTY: impacts with mass (core/impacts.h)
     std::string replay;  // the records page: play this REPLAY<track><n>.RPL (game_mode | 0x80) instead
 };
 
@@ -214,6 +217,9 @@ public:
     // The saved state (read_choice_dat) and back (write_choice_dat).
     void load_choice(const ChoiceFile& c);
     ChoiceFile save_choice() const;
+    // (ours) CHOICE.DAT +0x434, the intro demo's next track, as main moved it on (the menu is
+    // kept while the demo runs; without this it would save its old value back over it)
+    void set_demo_track(int t) { choice_.set(0x434, t); }
     // After a race (menu_replay_files): the best lap and, for 3-lap races, the total time go
     // into the track's top five under the player's name.
     // With the race's replay saved, a new total record gets a replay number (1..5, one no
@@ -282,6 +288,10 @@ public:
     int bind_toggle = -1;        // left / right on a CONTROLLER line: that action's axis analog <-> digital
     bool controls_reset = false; // DEFAULTS
     bool rumble() const { return pages[kControlsPage][kRumbleLine].value != 0; }
+    // Ours: OPTIONS > COLLISIONS ORIGINAL / WEIGHTY (core/impacts.h), for the races started from here.
+    static constexpr int kOptionsPage = 1, kCollisionsLine = 5;
+    bool weighty() const { return pages[kOptionsPage][kCollisionsLine].value != 0; }
+    void set_weighty(bool on) { pages[kOptionsPage][kCollisionsLine].value = on ? 1 : 0; }
     void set_rumble(bool on) { pages[kControlsPage][kRumbleLine].value = on ? 1 : 0; }
     int pad_choice() const { return pages[kControlsPage][kPadLine].value; }
     void set_pad_choice(int index, std::vector<std::string> names);

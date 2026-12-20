@@ -1,6 +1,8 @@
 # Plays an original replay in our game headless (--positions) and compares every frame with a
 # recording of the original playing it (tools/dosbox/record-replay.ps1).
 # Inputs: EXE, TRACECMP, DATA_DIR, RPL, TRACK, TRACE, OFFSET, FRAMES, OUTPUT
+get_filename_component(out_dir "${OUTPUT}" DIRECTORY)
+file(MAKE_DIRECTORY "${out_dir}")
 file(REMOVE "${OUTPUT}")
 execute_process(COMMAND "${EXE}" --headless --mute --data "${DATA_DIR}" --track ${TRACK} --replay "${RPL}"
                         --frames ${FRAMES} --positions "${OUTPUT}"

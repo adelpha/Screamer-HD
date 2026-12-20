@@ -18,11 +18,13 @@ add_library(screamer_core STATIC
   core/hud.cpp
   core/gamedata.cpp
   core/image.cpp
+  core/impacts.cpp
   core/menu.cpp
   core/mipmaps.cpp
   core/model3d.cpp
   core/obstacles.cpp
   core/opponent.cpp
+  core/opponent_impacts.cpp
   core/race_audio.cpp
   core/sound.cpp
   core/cd_audio.cpp

@@ -22,6 +22,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace scr {
 
@@ -55,6 +56,9 @@ struct CarSetup {
     // (part placements of flx/fli, blx/rli, frx/fri, brx/rri).
     std::array<std::array<int, 2>, 4> wheel_pos{};
     int wheel_y = 0;    // height of the wheel parts (bumper camera)
+    // (ours, WEIGHTY collisions) the body's outline seen from above: a convex polygon (x, z) round
+    // the lower part of the body parts (bumpers, wings, arches; not the roof or a spoiler)
+    std::vector<std::array<int, 2>> outline;
 };
 
 // CarData fields from a packed CARS_DATA record (0x40 bytes, see DtrFile::pack_section) and the
@@ -182,6 +186,15 @@ public:
 
     uint32_t render_animation() const;  // object animation word (paint, braking, slow)
 
+    // (ours) WEIGHTY collisions (OPTIONS > COLLISIONS, off by default; see core/impacts.h): wall
+    // and car impacts as impulses on a body with mass and inertia instead of the original's
+    // fixed shunt. Off, nothing below is touched and the car is the original's to the bit.
+    bool weighty = false;
+    float shove_x = 0, shove_z = 0;      // sideways velocity from impacts (map units / s), worn off by the tyres
+    float shove_rem_x = 0, shove_rem_z = 0;  // the fraction of a unit the last frame's shove left over
+    float knock_yaw = 0, knock_rate = 0;  // the turn car contacts gave it and its rate: the tyres bring it back to 0
+    void add_impulse(float dvx, float dvz);  // a change of velocity: along the car to speed, the rest to shove
+
 private:
     float lerp(float value, float target, int k) const;  // lerp_toward
     void integrate_motion();
@@ -203,6 +216,8 @@ private:
     void smoke_update(); // car_sync_debris_objects
     void crash_update(const Track& track);
     void set_state(int s) { if (crash_state == 0) crash_state = s; }  // car_set_state
+    void weighty_shove();                   // integrate_motion's part for the shove
+    void weighty_wall();           // update_track_heading's impact, as an impulse
 
     float dt_ = 0.02f;
     int pow_row_ = 49;
