@@ -1971,10 +1971,10 @@ void main() {
     float r = length(q);
     // the white-hot middle and its halo
     float core = exp(-r * r * 1.4);
-    float halo = exp(-r * 1.1) * 0.45 + exp(-r * 0.35) * 0.07;
+    float halo = exp(-r * 1.1) * 0.45 + exp(-r * 0.45) * 0.12;
     // the long thin streak across, thinning towards its ends, and the slanting rays
-    float streak = exp(-abs(q.y) * 5.0 / (1.0 + abs(q.x) * 0.06)) * exp(-abs(q.x) * 0.2) * 0.6;
-    float rays = (ray(q, 0.36, 0.09, 2.2) + ray(q, -0.36, 0.09, 2.2)) * 0.45 + (ray(q, 1.25, 0.07, 1.0) + ray(q, -1.25, 0.07, 1.0)) * 0.18;
+    float streak = exp(-abs(q.y) * 5.0 / (1.0 + abs(q.x) * 0.06)) * exp(-abs(q.x) * 0.17) * 0.85;
+    float rays = (ray(q, 0.36, 0.1, 3.6) + ray(q, -0.36, 0.1, 3.6)) * 0.6 + (ray(q, 1.25, 0.08, 1.2) + ray(q, -1.25, 0.08, 1.2)) * 0.25;
     float edge = 1.0 - smoothstep(0.7, 1.0, max(abs(q.x) / kExt.x, abs(q.y) / kExt.y));
     vec3 c = vec3(1.0) * core * 1.3 + vec3(0.82, 0.9, 1.0) * halo + vec3(0.7, 0.8, 1.0) * (streak + rays);
     o_color = vec4(c * edge * u_hf[v_id].z, 1.0);
@@ -4562,33 +4562,34 @@ struct GlScene::Impl {
         const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
         // the eye (world axes, from the camera): the projection's, at 128 in front of the camera's middle
         const float eye[3] = {v.m[2][0] * 128.0f, v.m[2][1] * 128.0f, v.m[2][2] * 128.0f};
-        const std::vector<float>& h = *f.headlights;
+        const std::vector<float>& lights = *f.headlights;
         const std::vector<float>& parts = *f.object_parts;
-        const size_t n = h.size() / size_t(SceneFrame::kHeadlightFloats);
+        const size_t n = lights.size() / size_t(SceneFrame::kHeadlightFloats);
         bool drawing = false;
         for (size_t i = 0; i < n && flares_now.size() < size_t(kMaxFlares); ++i) {
-            const float* q = h.data() + i * size_t(SceneFrame::kHeadlightFloats);
+            const float* q = lights.data() + i * size_t(SceneFrame::kHeadlightFloats);
+            const float* lamp = q + 8;  // (as painted on the nose; the light is cast from ahead of it)
             const size_t oi = size_t(q[7]);
             if (oi >= f.objects->size()) continue;
             const SceneObject& o = (*f.objects)[oi];
             if (!o.mesh || o.shadow_only || !o.in_view) continue;
-            const float to[3] = {eye[0] - q[0], eye[1] - q[1], eye[2] - q[2]};
+            const float to[3] = {eye[0] - lamp[0], eye[1] - lamp[1], eye[2] - lamp[2]};
             const float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
             if (dist < 1.0f) continue;
             // facing the camera: the way it shines (more level than its beam, which dips to the road)
-            float w[3] = {q[3], q[4] * 0.3f, q[5]};
-            const float wl = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            const float way[3] = {q[3], q[4] * 0.3f, q[5]};
+            const float wl = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
             if (wl < 1e-4f) continue;
-            const float facing = (to[0] * w[0] + to[1] * w[1] + to[2] * w[2]) / (dist * wl);
+            const float facing = (to[0] * way[0] + to[1] * way[1] + to[2] * way[2]) / (dist * wl);
             float face = std::clamp((facing - 0.3f) / 0.6f, 0.0f, 1.0f);
             face = face * face * (3.0f - 2.0f * face);
             if (face <= 0) continue;
             float s[3];
-            for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * q[0] + v.m[r][1] * q[1] + v.m[r][2] * q[2];
+            for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * lamp[0] + v.m[r][1] * lamp[1] + v.m[r][2] * lamp[2];
             const float d = 128.0f - s[2];
-            if (d < 200.0f) continue;
+            if (d < 60.0f) continue;
             const float x = float(f.width) * 0.5f - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
-            const float radius = std::clamp(fy * 9.0f / d, 1.2f, float(f.height) * 0.035f);
+            const float radius = std::clamp(fy * 26.0f / d, float(f.height) / 320.0f, float(f.height) * 0.03f);
             if (x < -radius * 18 || y < -radius * 8 || x > float(f.width) + radius * 18 || y > float(f.height) + radius * 8) continue;
             // (dimmer far off, but never gone: a lamp in the dark flares however far it is)
             const float amount = head_flare * face * std::clamp(std::sqrt(fy * 40.0f / d), 0.35f, 1.0f);
@@ -4609,7 +4610,7 @@ struct GlScene::Impl {
                 if (dd < best) best = dd, l.shows = p.shows;
             }
             // a square of whole pixels about the lamp; only what is on the screen can show
-            const float half = std::max(1.5f, radius * 0.6f);
+            const float half = std::max(1.5f, radius * 0.4f);
             const float x0 = std::floor(x - half), y0 = std::floor(y - half), x1 = std::floor(x + half) + 1, y1 = std::floor(y + half) + 1;
             l.area = double(x1 - x0) * double(y1 - y0) * double(std::max(ns, 1));
             const float cx0 = std::max(x0, 0.0f), cy0 = std::max(y0, 0.0f), cx1 = std::min(x1, float(f.width)), cy1 = std::min(y1, float(f.height));

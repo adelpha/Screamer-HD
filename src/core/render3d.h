@@ -230,8 +230,9 @@ struct SceneFrame {
     const std::vector<SceneObject>* objects = nullptr;
     const std::vector<float>* object_parts = nullptr;
     // (ours, Renderer::set_headlights) the cars' headlights, kHeadlightFloats each: where (from
-    // the camera, world axes), the way they shine (world, unit), 1 for the player's car's, its object
-    static constexpr int kHeadlightFloats = 8;
+    // the camera, world axes), the way they shine (world, unit), 1 for the player's car's, its object,
+    // the lamp painted on the car's nose (from the camera, world axes: where its lens flare is)
+    static constexpr int kHeadlightFloats = 11;
     const std::vector<float>* headlights = nullptr;
     std::vector<SceneBatch> batches;
 };
@@ -646,9 +647,11 @@ private:
     struct HeadlightModel {
         int part = -1;
         std::vector<std::array<float, 6>> lights;
+        std::vector<std::array<float, 3>> lamps;  // each light's lamp, as painted on that part
     };
     std::unordered_map<const Model*, HeadlightModel> headlight_models_;
     const HeadlightModel& headlight_model(const Model& model);
+    bool painted_lamp(const Part& part, std::array<float, 3>& at) const;
     bool use_mesh_ = false;  // this frame: the placements from mesh_
     std::shared_ptr<TrackMesh> mesh_;
     const Track* mesh_of_ = nullptr;
