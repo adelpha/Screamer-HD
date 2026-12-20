@@ -79,6 +79,9 @@ class MaterialLibrary {
 public:
     static std::optional<MaterialLibrary> parse(std::vector<uint8_t> mlb);
     const Material* find(uint16_t offset) const;  // by face material offset
+    // (ours) A material of one frame with these texels (width * height, rows one after the other),
+    // after the file's: its number.
+    size_t add(Material m, const std::vector<uint8_t>& texels);
     const std::vector<Material>& materials() const { return materials_; }
     // Texel of the given frame (wrapped to the frame count), coordinates wrapped to the material size.
     uint8_t texel(const Material& m, int u, int v, int frame = 0) const;

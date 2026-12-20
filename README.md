@@ -382,6 +382,26 @@ The menus', logos' and HUD's graphics work the same way. `texextract` writes the
   from pictures, and stay as they are. Three championship pages colour a font slightly
   differently in the original; a replacement has the same colours on all pages.
 
+#### 3D models in place of the track's objects
+
+A track's scenery object (a street lamp, a sign; not the road, walls or anything else the cars touch,
+and nothing that moves) can be replaced by a 3D model in a `models` folder of the textures folder:
+
+1. Find the object: `objexport.exe MAP4 --near X,Z` lists the objects placed near a spot (photo
+   mode, F8, shows where you are), each with its key. `objexport.exe MAP4 --object 260 --out DIR`
+   writes it as `MAP4_object260_<key>.obj`, to model on.
+2. Save the model as a Wavefront `.obj` whose name ends in `_<key>.obj` (as the textures' hash:
+   `MAP4_streetlamp_7830290e356b.obj`). Game units, y up, as the exported object is; faces turning
+   anticlockwise seen from their front (Blender's export does that with Y up, forward -Z).
+3. Each `usemtl` names a picture beside it in the `models` folder, `usemtl lamp_pole` being
+   `lamp_pole.png`, with its maps as `lamp_pole_emit.png`, `_fullbright`, `_bloom`, `_light` and
+   `_gloss`; or one of the track's own materials by the name the export gives it
+   (`213_7db0a217b6aa_58x100_t14`: MAP4's light cones, which also says where the lamp's light is).
+   Transparent texels in a picture are holes.
+
+The model is drawn wherever the track places the object, by both renderers (the software one in the
+track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
+
 #### Reflections and highlights
 
 With the hardware renderer the cars reflect the world: a cube of the track around the player's

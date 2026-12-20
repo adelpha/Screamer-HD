@@ -1,5 +1,7 @@
 #include "core/texture_pack.h"
 
+#include "core/model_replace.h"
+
 #include "core/image.h"
 #include "core/pcx.h"
 #include "core/track.h"
@@ -197,9 +199,33 @@ TexturePack TexturePack::scan(const std::string& dir) {
             continue;
         }
         uint64_t hash;
-        int frame, layer, track;
-        if (!parse_texture_name(f.filename().string(), hash, frame, &layer, &track)) continue;
-        hash = for_track(hash, track);
+        int frame, layer, track = 0;
+        // (ours) a model in place of a track's object: <anything>_<key>.obj
+        if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".obj") == 0) {
+            if (parse_texture_name(lower.substr(0, lower.size() - 4) + ".png", hash, frame) && !p.models_.emplace(hash, f.string()).second)
+                SDL_Log("textures: %s is another model for %s, not used", f.string().c_str(), hash_name(hash).c_str());
+            continue;
+        }
+        if (parse_texture_name(f.filename().string(), hash, frame, &layer, &track)) {
+            hash = for_track(hash, track);
+        } else {
+            // (ours) a model's picture, <name>.png or <name>_emit.png and the like, in a folder named models
+            bool in_models = false;
+            for (fs::path d = f.parent_path(); !d.empty() && d != fs::path(dir) && d != d.parent_path(); d = d.parent_path()) {
+                std::string n = d.filename().string();
+                for (char& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+                in_models = in_models || n == "models";
+            }
+            if (!in_models || lower.size() <= 4 || lower.compare(lower.size() - 4, 4, ".png") != 0) continue;
+            std::string base = lower.substr(0, lower.size() - 4), what;
+            for (const char* w : {"_gloss", "_emit", "_light", "_glow", "_fullbright", "_bloom"})
+                if (base.size() > std::strlen(w) && base.compare(base.size() - std::strlen(w), std::strlen(w), w) == 0) {
+                    what = w;
+                    base.resize(base.size() - what.size());
+                    break;
+                }
+            if (!parse_texture_name("model_" + hash_name(model_texture_key(base)) + what + ".png", hash, frame, &layer)) continue;
+        }
         if (layer == kGlossLayer) {
             p.gloss_[hash][frame].push_back(f.string());
             continue;
