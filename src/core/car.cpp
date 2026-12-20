@@ -695,9 +695,10 @@ void Car::weighty_wall() {
     }
     const float speed0 = speed;
     add_impulse(float(me.vx - vx0), float(me.vz - vz0));
-    // as much of the speed is kept as the original keeps (1 - 0.9 steep: a tenth head-on): at 0
-    // the gearbox would drop to neutral and the start's wheelspin (crash state 5) would hold
-    // the car against the wall
+    // the bodywork on the wall scrubs speed off as well (none when rubbing along it); but never
+    // less is kept than the original keeps (1 - 0.9 steep: a tenth head-on): at 0 the gearbox
+    // would drop to neutral and the start's wheelspin (crash state 5) would hold the car there
+    speed = float(double(speed) * std::max(0.0, 1.0 - impacts::kWallScrub * steep));
     speed = std::max(speed, float(double(speed0) * (1.0 - 0.9 * steep)));
     // and a nose-on hit turns the car towards the race's way along the track, as the driver
     // would (the impulse alone has no turn in it when it goes through the middle); a car
