@@ -129,6 +129,7 @@ flat out int v_face;
 flat out int v_tri;
 flat out float v_emit;
 flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
+flat out vec2 v_fade;  // (ours) a car's picture fading: the one before's layer from this one's, how much of it shows
 out vec2 v_uv;
 void main() {
     v_face = 0;
@@ -136,6 +137,7 @@ void main() {
     v_plain = 0;
     v_emit = -1.0;
     v_bloom = -1.0;
+    v_fade = vec2(0.0);
     v_uv = vec2(0.0);
     gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
     v_iz = a_izuv.x;
@@ -173,6 +175,7 @@ uniform int u_mask;              // the motion blur's mask: the road's 1 / z whe
 uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
 flat out float v_emit;           // its emission map's layer (-1: none)
 flat out float v_bloom;          // (ours) its glow map's layer (-1: none)
+flat out vec2 v_fade;  // (ours) a car's picture fading: the one before's layer from this one's, how much of it shows
 uniform int u_bloom;             // (ours) the bloom's pass: only what has a glow map
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
@@ -228,6 +231,7 @@ void main() {
     v_plain = 0;
     v_emit = -1.0;
     v_bloom = -1.0;
+    v_fade = vec2(0.0);
     // the face's draw lists, by where the eye is in the part's own space
     int lists = int(t5.y);
     if (lists != 65535) {
@@ -392,6 +396,7 @@ uniform int u_bloom;       // (ours) the bloom's pass: only what has a glow map
 uniform vec2 u_size;
 flat out float v_emit;
 flat out float v_bloom;  // (ours) its glow map's layer (-1: none)
+flat out vec2 v_fade;  // (ours) a car's picture fading: the one before's layer from this one's, how much of it shows
 noperspective out float v_ground;
 noperspective out vec3 v_nz;
 noperspective out float v_iz;
@@ -458,6 +463,7 @@ void main() {
     v_plain = 0;
     v_emit = -1.0;
     v_bloom = -1.0;
+    v_fade = vec2(0.0);
     v_ground = 0.0;
     int lists = int(t5.y);
     if (lists != 65535 && ((lists >> list_of(-(origin * rot))) & 1) == 0) { hide(); return; }
@@ -502,6 +508,12 @@ void main() {
         int frame = (bits2 & 8) != 0 ? (frames * (refl >> 8) + ((frames * (refl & 255)) >> 8)) >> 8
                                      : (frames * ((anim >= 0 ? anim >> 2 : u_anim) & 0x3fff)) >> 14;
         int f = ((frame % have) + have) % have;
+        int look = int(p3.w);
+        if ((look & 2) != 0 && m0.w < 0.0 && (bits2 & 8) == 0) {  // (a car's picture with glow maps: fading from one to the next)
+            f = ((frames * (((look >> 5) & 7) << 11)) >> 14) % have;
+            int was = ((frames * (((look >> 2) & 7) << 11)) >> 14) % have;
+            v_fade = vec2(float(was - f), was == f ? 0.0 : 1.0 - float(look >> 8) / 255.0);
+        }
         layer = (int(p3.w) & 1) != 0 && m2.x >= 0.0 ? int(m2.x) + f : int(m0.y) + f;
         if (m0.w != 0.0) v_emit = abs(m0.w) - 1.0 + float(f);
         if (m0.w < 0.0) v_bloom = v_emit + float(have);  // (the glow maps after the emission maps)
@@ -983,6 +995,7 @@ uniform int u_a2c;            // multisampled: transparent texels by alpha to co
 uniform int u_mask;           // (the track mesh) the motion blur's mask: 1 / z, 1 where the road shows
 flat in float v_emit;         // (ours) the emission map's layer (-1: none)
 flat in float v_bloom;        // (ours) the glow map's layer (-1: none)
+flat in vec2 v_fade;          // (ours) its picture fading from another: that one's layer from its, how much of it shows
 uniform int u_bloom;          // (ours) the bloom's pass: each pixel's glow, where what has one shows
 uniform float u_lighting;     // (ours) lit by the sun, the sky and the lamps (0: the textures as they are)
 uniform float u_lamps_only;   // (ours, to look at) only the lamps' light, on grey
@@ -1011,6 +1024,11 @@ vec4 sample_group(int g, vec3 c, vec2 dx, vec2 dy) {
     if (g == 8) return textureGrad(u_tex8, c, dx, dy);
     if (g == 9) return textureGrad(u_tex9, c, dx, dy);
     return textureGrad(u_tex10, c, dx, dy);
+}
+// (ours) the picture, with what still shows of the one it fades from (PictureFade)
+vec4 sample_faded(int g, vec3 c, vec2 dx, vec2 dy) {
+    vec4 now = sample_group(g, c, dx, dy);
+    return v_fade.y > 0.0 ? mix(now, sample_group(g, vec3(c.xy, c.z + v_fade.x), dx, dy), v_fade.y) : now;
 }
 vec4 fetch_group(int g, ivec3 c) {
     if (g == 0) return texelFetch(u_tex0, c, 0);
@@ -1700,7 +1718,7 @@ void main() {
         if ((flags & 1) != 0) bu = u_linear != 0 ? clamp(bu, vec2(0.5), size - vec2(0.5)) : clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
         else bu -= size * floor(bu / size);
         if (mode == 1 && sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
-        o_add = vec4(sample_group(group, vec3(bu / v_layer, v_bloom), gx, gy).rgb * (1.0 - fog), 1.0);
+        o_add = vec4(sample_faded(group, vec3(bu / v_layer, v_bloom), gx, gy).rgb * (1.0 - fog), 1.0);
         o_mul = vec4(0.0);
         return;
     }
@@ -1800,7 +1818,7 @@ void main() {
         o_add = vec4(texelFetch(u_shade, ivec2(idx, 1), 0).rgb * (1.0 - fog), 0.0);
         return;
     }
-    vec4 c = sample_group(group, vec3(uv / v_layer, float(layer)), gx, gy);
+    vec4 c = sample_faded(group, vec3(uv / v_layer, float(layer)), gx, gy);
     // (ours) the live screen: the picture of the race across the material, lit by itself
     bool screen = u_screen.z > 0 && group == u_screen.x && layer >= u_screen.y && layer < u_screen.y + u_screen.z;
     if (screen) {
@@ -1822,7 +1840,7 @@ void main() {
     if (u_lighting > 0.0 && v_emit >= 0.0 && !screen) {
         // (its emission map: those texels glow in their own colour, whatever the light; its alpha,
         // the full-brightness map: those show the texture's own colour, unlit)
-        vec4 e = sample_group(group, vec3(uv / v_layer, v_emit), gx, gy);
+        vec4 e = sample_faded(group, vec3(uv / v_layer, v_emit), gx, gy);
         surface = mix(surface, max(surface, e.rgb) + e.rgb * 0.25, u_lighting);
         surface = mix(surface, c.rgb, e.a * u_lighting);
     }

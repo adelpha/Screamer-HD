@@ -700,7 +700,7 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
                     if (d > body_dist[pi]) bias += kCarPartOrderBias;
             object_parts_.insert(object_parts_.end(),
                                  {m.m[0][0], m.m[1][0], m.m[2][0], ox, m.m[0][1], m.m[1][1], m.m[2][1], oy, m.m[0][2], m.m[1][2], m.m[2][2], oz, bias, float(pose.animation),
-                                  float(pose.reflection), pose.paint ? 1.0f : 0.0f, ground[0], ground[1], ground[2], float(job.env[0]), float(job.env[1]),
+                                  float(pose.reflection), float((pose.paint ? 1 : 0) | (pose.fade ? pose.fade->flags() : 0)), ground[0], ground[1], ground[2], float(job.env[0]), float(job.env[1]),
                                   model.car ? -car_lining_bias_ : 0.0f, 0.0f, 0.0f});
         }
         if (model.car && headlights_on_ && !pose.shadow_only) {

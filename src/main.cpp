@@ -1309,6 +1309,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         scr::ViewCamera camera;            // F1..F4
         scr::EnvScroll env;                // glass reflection scroll of the player car
         std::vector<scr::EnvScroll> cpu_env;
+        scr::PictureFade fade, ghost_fade;  // (ours) their pictures fading (the thruster's)
+        std::vector<scr::PictureFade> cpu_fade;
         std::vector<std::array<float, 2>> cpu_shadow;  // shadow pitch and roll of each CPU car
         std::array<float, 2> shadow_angles{};           // the player's (kept while it tumbles)
         int car_index = 0;                              // CARS_DATA record of the player's car
@@ -3210,6 +3212,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // car_apply_surface sets the (global) scroll rate from the player's surface.
                     const float env_rate = c.marker_flags == 0 ? 0.002f : 0.03f;
                     pose.env = &player->env;
+                    // (the time that is drawn, in the game's steps: the last one's start and how far on)
+                    const double drawn_at = (double(frame) - (step ? 0.0 : 1.0) + double(alpha)) * 0.02;
+                    player->fade.advance(pose.animation, drawn_at);
+                    pose.fade = &player->fade;
                     pose.dynamic = true;
                     pose.env_rate = env_rate;
                     // car_update_shadow_position: 20 units further from the camera, on the ground,
@@ -3282,6 +3288,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         gp.az = angle_units(mix_angle(g0.roll, g1.roll));
                         gp.animation = g0.animation;
                         gp.reflection = g0.reflection;
+                        player->ghost_fade.advance(gp.animation, drawn_at);
+                        gp.fade = &player->ghost_fade;
                         gp.dynamic = true;
                         renderer3d.draw_model(ghost_model.parts.empty() ? player->model : ghost_model, gp);
                     }
@@ -3301,6 +3309,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (player->cpu_env.size() < player->race.opponents.size())
                             player->cpu_env.resize(player->race.opponents.size());
                         op.env = &player->cpu_env[i];
+                        if (player->cpu_fade.size() < player->race.opponents.size()) player->cpu_fade.resize(player->race.opponents.size());
+                        player->cpu_fade[i].advance(op.animation, drawn_at);
+                        op.fade = &player->cpu_fade[i];
                         op.dynamic = true;
                         op.env_rate = env_rate;
                         // the shadow on the ground, tilted with the car (kept as it was while it crashes)
