@@ -89,10 +89,27 @@ public:
     std::shared_ptr<struct HudPictures> hud;
     bool scene_flip_x = false, scene_flip_y = false;
 
+    // (ours, the hardware renderer) Replacement 2D graphics (core/ui_art.h), null: the originals.
+    // What draws one (HudSurface) writes it in full colour into the plane, RGBA a pixel with the
+    // colours times the alpha, which is shown over everything above; whatever is drawn later as
+    // palette pixels takes the plane away there. No plane until the first is drawn.
+    std::shared_ptr<class UiArt> art;
+    uint8_t* plane() { return plane_.empty() ? nullptr : plane_.data(); }
+    const uint8_t* plane() const { return plane_.empty() ? nullptr : plane_.data(); }
+    uint8_t* open_plane() {
+        if (plane_.empty()) plane_.assign(pixels_.size() * 4, 0);
+        return plane_.data();
+    }
+    void clear_plane();                                  // nothing in it (a picture without layers; clear_layer does it too)
+    void erase_plane(int x0, int y0, int x1, int y1);    // (end exclusive, within the picture)
+    void darken_plane(int x0, int y0, int x1, int y1);   // one step (x0.75), as the 3D view under a layer
+    float plane_brightness = 1.0f;                       // the menus' and attract mode's fade
+
 private:
     int width_, height_;
     std::vector<uint8_t> pixels_;
     std::vector<uint8_t> cover_;
+    std::vector<uint8_t> plane_;
     std::vector<uint32_t> touched_;
     int zone_shift_ = 0;  // (the columns' width: a power of two, at most 32 of them across)
     Palette palette_{};

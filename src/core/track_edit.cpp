@@ -2362,6 +2362,7 @@ void draw_overlay_text(Framebuffer& fb, int x, int y, const std::string& text, u
                 if (fx < 0 || fy < 0 || fx >= fb.width() || fy >= fb.height()) continue;
                 fb.at(fx, fy) = c;
                 fb.touch(fx, fy, fx + 1, fy + 1);
+                fb.erase_plane(fx, fy, fx + 1, fy + 1);
                 if (uint8_t* cover = fb.cover()) cover[size_t(fy) * size_t(fb.width()) + size_t(fx)] = Framebuffer::kCovered;
             }
     };

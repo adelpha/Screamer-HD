@@ -21,11 +21,35 @@ Framebuffer::Framebuffer(int width, int height)
     while ((32 << zone_shift_) < width_) ++zone_shift_;
 }
 
-void Framebuffer::clear(uint8_t index) { std::fill(pixels_.begin(), pixels_.end(), index); }
+void Framebuffer::clear(uint8_t index) {
+    std::fill(pixels_.begin(), pixels_.end(), index);
+    clear_plane();
+}
+
+void Framebuffer::clear_plane() {
+    plane_brightness = 1.0f;
+    if (!art) std::vector<uint8_t>().swap(plane_);
+    std::fill(plane_.begin(), plane_.end(), uint8_t(0));
+}
+
+void Framebuffer::erase_plane(int x0, int y0, int x1, int y1) {
+    if (plane_.empty() || x0 >= x1) return;
+    for (int y = y0; y < y1; ++y) std::memset(&plane_[(size_t(y) * size_t(width_) + size_t(x0)) * 4], 0, size_t(x1 - x0) * 4);
+}
+
+void Framebuffer::darken_plane(int x0, int y0, int x1, int y1) {
+    if (plane_.empty() || x0 >= x1) return;
+    for (int y = y0; y < y1; ++y) {
+        uint8_t* p = &plane_[(size_t(y) * size_t(width_) + size_t(x0)) * 4];
+        for (int x = x0; x < x1; ++x, p += 4)
+            for (int c = 0; c < 3; ++c) p[c] = uint8_t((p[c] * 3 + 2) / 4);
+    }
+}
 
 void Framebuffer::set_layered(bool on) {
     if (on == layered()) return;
     hud.reset();
+    std::vector<uint8_t>().swap(plane_);
     layer_same = false;
     if (on) {
         cover_.assign(pixels_.size(), 0);
@@ -39,6 +63,8 @@ void Framebuffer::set_layered(bool on) {
 void Framebuffer::clear_layer() {
     layer_same = false;
     const size_t zone = size_t(zone_width()), w = size_t(width_);
+    if (!art) std::vector<uint8_t>().swap(plane_);
+    plane_brightness = 1.0f;
     for (size_t y = 0; y < touched_.size(); ++y) {
         uint32_t m = touched_[y];
         touched_[y] = 0;
@@ -56,6 +82,7 @@ void Framebuffer::clear_layer() {
             const size_t x0 = std::min(z * zone, w), x1 = std::min(e * zone, w);
             std::memset(pixels_.data() + y * w + x0, 0, x1 - x0);
             std::memset(cover_.data() + y * w + x0, 0, x1 - x0);
+            if (!plane_.empty()) std::memset(plane_.data() + (y * w + x0) * 4, 0, (x1 - x0) * 4);
             z = e;
         }
     }
@@ -71,6 +98,7 @@ void Framebuffer::fill_rect(int x, int y, int w, int h, uint8_t index) {
     const int x0 = std::max(x, 0), y0 = std::max(y, 0);
     const int x1 = std::min(x + w, width_), y1 = std::min(y + h, height_);
     touch(x0, y0, x1, y1);
+    erase_plane(x0, y0, x1, y1);
     for (int yy = y0; yy < y1; ++yy) {
         std::fill_n(&pixels_[static_cast<size_t>(yy) * width_ + x0], std::max(x1 - x0, 0), index);
         if (!cover_.empty()) std::fill_n(&cover_[static_cast<size_t>(yy) * width_ + x0], std::max(x1 - x0, 0), kCovered);

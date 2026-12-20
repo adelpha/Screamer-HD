@@ -197,9 +197,11 @@ bool MenuAssets::load(const std::string& menu_dat, const std::string& graf_dat, 
     const std::string r(1, res);
     if (auto f = g->read("MENU" + r + ".FNT")) {
         if (auto p = HudFonts::parse(*f)) fonts = std::move(*p);
+        fonts.sheet = UiSheet::MenuFont;
     }
     if (auto s = g->read("MENU" + r + ".SPR")) {
         if (auto p = HudSprites::parse(*s)) sprites = std::move(*p);
+        sprites.sheet = UiSheet::MenuSprites;
     }
     texts = text_lines(*l, "MENU.TXT");
     const auto cardat = text_lines(*l, "CARDAT.TXT");
@@ -243,6 +245,7 @@ const PcxImage* MenuAssets::backdrop(const std::string& name) {
     if (!d) return nullptr;
     auto img = decode_pcx(*d);
     if (!img) return nullptr;
+    img->ui_key = ui_picture_key(name);
     return &backdrops_.emplace(file, std::move(*img)).first->second;
 }
 
@@ -601,12 +604,14 @@ void Menu::show_records() {
 void Menu::draw_loading(Framebuffer& fb, int map, int progress, const std::string& label, bool skip) {
     const PcxImage* bg = loading_picture(map);
     if (!bg) return;
+    fb.clear_plane();
     for (int y = 0; y < fb.height(); ++y) {
         const uint8_t* row = bg->pixels.data() + size_t(y * bg->height / fb.height()) * size_t(bg->width);
         for (int x = 0; x < fb.width(); ++x) fb.at(x, y) = row[x * bg->width / fb.width()];
     }
     fb.palette() = bg->palette();
     HudSurface hs(fb, a_.scale());
+    hs.replacement(bg->ui_key, 0, 0, hs.width(), hs.height());
     MenuUi s(hs, a_.scale());
     const std::string t = size_t(47) < a_.texts.size() ? a_.texts[47] : "LOADING";
     s.centre(a_.fonts, t, 0x50, 3, 0);
@@ -2188,6 +2193,7 @@ void Menu::draw(Framebuffer& fb, Renderer& renderer, float alpha) {
         c.g = uint8_t(float(c.g) * shown_brightness_);
         c.b = uint8_t(float(c.b) * shown_brightness_);
     }
+    fb.plane_brightness = shown_brightness_;
 }
 
 } // namespace scr

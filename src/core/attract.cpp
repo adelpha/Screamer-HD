@@ -24,6 +24,8 @@ bool AttractOverlay::load(const std::string& graf_dat, const std::string& local_
     if (!f || !s) return false;
     font_ = std::move(*f);
     logo_ = std::move(*s);
+    font_.sheet = UiSheet::AttrFont;
+    logo_.sheet = UiSheet::LogoSprites;
     // text_load: one line each, '*' lines are comments
     lines_.clear();
     std::string line;

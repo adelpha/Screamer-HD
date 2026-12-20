@@ -348,6 +348,25 @@ translucent and darkening materials (glass, shadows, smoke) work through the pal
 tables and cannot be replaced. The software renderer always draws the originals.
 `--textures DIR` reads another folder, `--textures off` none.
 
+The menus', logos' and HUD's graphics work the same way. `texextract` writes them, from the
+640x400 set, to the `ui` folder:
+
+| Folder | Holds |
+|---|---|
+| `ui\backdrops` | The menu pages' backdrops, the title and the loading picture |
+| `ui\sprites\MENU`, `GAME`, `LOGO` | Menu graphics; start lights, gauges and other race graphics; logos |
+| `ui\fonts\<sheet>_font<N>_mode<M>` | One picture per character. The mode is the colouring the game draws that font in, so each colouring has files of its own |
+| `ui\overlays` | The dashboards of the cockpit view and the other full-screen overlays |
+| `ui\models\ALETTER` | The faces of the 3D block letters that spell the menu lines |
+
+- One file serves both the 320x200 and the 640x400 graphics, and these pictures can be any size, not
+  only whole multiples: they are fitted to the space of the original, so keep its shape.
+- A picture of the original size keeps its hard pixels; any other size is drawn smoothly.
+- Alpha is used in full (half-transparent works), except in backdrops, which are opaque.
+- Lines and needles (the radar, the gauges' hands, the radio's level meter) are drawn by the game, not
+  from pictures, and stay as they are. Three championship pages colour a font slightly
+  differently in the original; a replacement has the same colours on all pages.
+
 #### Reflections and highlights
 
 With the hardware renderer the cars reflect the world: a cube of the track around the player's

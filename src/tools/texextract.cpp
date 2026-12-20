@@ -3,11 +3,17 @@
 // panoramas) as full-colour PNGs, named so that the hardware renderer takes edited copies as
 // replacements (core/texture_pack.h). Each picture is written once, in the first place it is
 // found, in this order: the cars, the other objects (smoke, shadows), each track's road and
-// scenery, its sky, then textures nothing on the track uses.
+// scenery, its sky, then textures nothing on the track uses. Then the 2D graphics of GFX/GRAF.DAT
+// and GAME.DAT (core/ui_art.h) and the menus' own 3D models (GFX/MENU.DAT).
 //
 //   OUT/cars/AUTO00/MV_mauto_03_<hash>.png      (the model part and the face using it; animated: one file per picture, _f<first frame showing it>)
 //   OUT/objects/SMOKE/...
 //   OUT/tracks/MAP1/road/..., scenery/..., sky/..., unused/...  (MAPnL.DAT: tracks/MAP1/low/...)
+//   OUT/ui/backdrops/MENU1_<hash>.png           the menus', loading and championship pictures
+//   OUT/ui/sprites/MENU/MENU_14_<hash>.png      logos, arrows, bars; GAME: start lights, radar, gears ...
+//   OUT/ui/fonts/GAME_font1_mode5/..._049_1_<hash>.png   a letter of a font in one of its colours (mode)
+//   OUT/ui/overlays/COCK00A_<hash>.png          the HUD's labels and gauges, the dashboards, the car stereo
+//   OUT/ui/models/ALETTER/...                   the blocks the menus' lines are spelled with, the track maps
 //   OUT/textures.csv                            every texture, where it is used, its type
 //
 // Usage: texextract [--data DIR] [--out DIR] [--force]
@@ -17,11 +23,13 @@
 
 #include "core/archive.h"
 #include "core/gamedata.h"
+#include "core/hud.h"
 #include "core/image.h"
 #include "core/model3d.h"
 #include "core/pcx.h"
 #include "core/texture_pack.h"
 #include "core/track.h"
+#include "core/ui_art.h"
 
 #include <SDL3/SDL.h>
 
@@ -97,6 +105,22 @@ int main(int argc, char** argv) {
     size_t files = 0, kept = 0, failed = 0;
     std::vector<std::string> csv{"file,hash,frames,width,height,type,used_by"};
 
+    // one picture to OUT/rel, unless it is there already
+    const auto save = [&](const scr::RgbaImage& img, const fs::path& rel) {
+        const fs::path full = root / rel;
+        std::error_code ec;
+        if (!force && fs::exists(full, ec)) ++kept;
+        else if (write_png(img, full)) ++files;
+        else ++failed;
+    };
+    const auto add_row = [&](const std::string& file, uint64_t h, int frames, int w, int ht, const char* type) {
+        char row[512];
+        std::snprintf(row, sizeof row, "%s,%s,%d,%d,%d,%s,", file.c_str(), scr::hash_name(h).c_str(), frames, w, ht, type);
+        csv.push_back(row);
+    };
+    scr::Palette race_palette{};  // (the HUD's colours are the same on every track)
+    bool have_race_palette = false;
+
     for (int n = 1; n <= 6; ++n)
         for (const char detail : {'H', 'L'}) {
             const std::string name = "MAP" + std::to_string(n);
@@ -108,6 +132,10 @@ int main(int argc, char** argv) {
             if (!track || !track->materials || !archive) {
                 std::fprintf(stderr, "texextract: cannot read %s\n", file.c_str());
                 continue;
+            }
+            if (!have_race_palette) {
+                race_palette = track->palette;
+                have_race_palette = true;
             }
             const scr::MaterialLibrary& lib = *track->materials;
             const auto& mats = lib.materials();
@@ -225,6 +253,128 @@ int main(int argc, char** argv) {
             }
             std::printf("%s: %zu materials\n", file.c_str(), mats.size());
         }
+
+    // The 2D graphics, from the 640x400 set (STARTH.EXE's) where there is one. They are named by
+    // what they are (core/ui_art.h), so a file made from one set serves both.
+    const auto open_gfx = [&](const char* name) {
+        const auto path = scr::resolve_game_file(*game, std::string("GFX/") + name);
+        auto a = path ? scr::Archive::open(*path) : std::nullopt;
+        if (!a) std::fprintf(stderr, "texextract: cannot read %s\n", name);
+        return a;
+    };
+    const auto read_set = [](const scr::Archive& a, const std::string& stem, const char* ext, bool& high) {
+        auto d = a.read(stem + "H" + ext);
+        high = d.has_value();
+        return d ? d : a.read(stem + "L" + ext);
+    };
+    const size_t before_ui = done.size();
+    const auto add_ui = [&](const std::string& folder, const std::string& label, uint64_t key, const scr::RgbaImage& img, const char* type, const std::string& who) {
+        if (img.width <= 0 || img.height <= 0 || done.count(key)) return;
+        bool any = false;  // (a letter the font does not have: nothing)
+        for (size_t i = 3; i < img.pixels.size() && !any; i += 4) any = img.pixels[i] != 0;
+        if (!any) return;
+        const std::string rel = "ui/" + folder + "/" + label + "_" + scr::hash_name(key) + ".png";
+        save(img, fs::path(rel));
+        add_row(rel, key, 1, img.width, img.height, type);
+        done.emplace(key, Written{rel, {who}});
+    };
+    const auto add_sprites = [&](const scr::Archive& a, scr::UiSheet sheet, const auto& palette_of) {
+        const std::string name = scr::ui_sheet_name(sheet);
+        bool high = false;
+        const auto bytes = read_set(a, name, ".SPR", high);
+        const auto s = bytes ? scr::HudSprites::parse(*bytes) : std::nullopt;
+        if (!s) return;
+        for (int i = 0; i < int(s->sprites.size()); ++i) {
+            char label[32];
+            std::snprintf(label, sizeof label, "%s_%02d", name.c_str(), i);
+            add_ui("sprites/" + name, label, scr::ui_sprite_key(sheet, i), scr::ui_sprite_rgba(*s, i, palette_of(i)), "sprite", name + ".SPR");
+        }
+    };
+    const auto add_font = [&](const scr::Archive& a, scr::UiSheet sheet, const auto& palette_of) {
+        const std::string name = scr::ui_sheet_name(sheet);
+        bool high = false;
+        const auto bytes = read_set(a, name, ".FNT", high);
+        const auto f = bytes ? scr::HudFonts::parse(*bytes) : std::nullopt;
+        if (!f) return;
+        for (const scr::UiFontUse& u : scr::ui_font_uses()) {
+            if (u.sheet != sheet || size_t(u.font) >= f->fonts.size()) continue;
+            const std::string font = name + "_font" + std::to_string(u.font) + "_mode" + std::to_string(u.mode);
+            const scr::HudFont& fn = f->fonts[size_t(u.font)];
+            for (int c = fn.first; c < fn.first + fn.count; ++c) {
+                char label[64];
+                // (the letter's code, then the letter where a file name can have it)
+                if (std::isalnum(static_cast<unsigned char>(c))) std::snprintf(label, sizeof label, "%s_%03d_%c", font.c_str(), c, c);
+                else std::snprintf(label, sizeof label, "%s_%03d", font.c_str(), c);
+                add_ui("fonts/" + font, label, scr::ui_glyph_key(sheet, u.font, c, u.mode), scr::ui_glyph_rgba(*f, u.font, c, u.mode, palette_of(u.mode)),
+                       "letter", u.what);
+            }
+        }
+    };
+    std::map<std::string, scr::Palette> pcx_palettes;
+    if (const auto a = open_gfx("GRAF.DAT")) {
+        for (const std::string& name : scr::ui_backdrop_names()) {
+            bool high = false;
+            const auto bytes = read_set(*a, name, ".PCX", high);
+            const auto img = bytes ? scr::decode_pcx(*bytes) : std::nullopt;
+            if (!img) continue;
+            pcx_palettes[name] = img->palette();
+            add_ui("backdrops", name, scr::ui_picture_key(name), scr::panorama_rgba(*img, img->palette()), "backdrop", name + ".PCX");
+        }
+        // (the menus' letters are drawn in the colours of the backdrop behind them: the same on every
+        // page that uses the mode, but for the last championship pages)
+        add_font(*a, scr::UiSheet::MenuFont, [&](int mode) -> const scr::Palette& { return pcx_palettes[mode < 2 ? "LOAD1" : "MENU1"]; });
+        // (the sprites too; the big logo is only on the main menu)
+        add_sprites(*a, scr::UiSheet::MenuSprites, [&](int) -> const scr::Palette& { return pcx_palettes["MENU1"]; });
+        if (have_race_palette) {
+            add_font(*a, scr::UiSheet::AttrFont, [&](int) -> const scr::Palette& { return race_palette; });
+            add_sprites(*a, scr::UiSheet::LogoSprites, [&](int) -> const scr::Palette& { return race_palette; });
+        }
+    }
+    if (const auto a = have_race_palette ? open_gfx("GAME.DAT") : std::nullopt) {
+        add_font(*a, scr::UiSheet::GameFont, [&](int) -> const scr::Palette& { return race_palette; });
+        add_sprites(*a, scr::UiSheet::GameSprites, [&](int) -> const scr::Palette& { return race_palette; });
+        for (const std::string& name : scr::ui_overlay_names()) {
+            bool high = false;
+            auto bytes = read_set(*a, name, ".PKC", high);
+            if (!bytes) bytes = read_set(*a, name + "_", ".PKC", high);
+            if (!bytes) continue;
+            const int k = high ? 2 : 1;
+            add_ui("overlays", name, scr::ui_picture_key(name), scr::ui_overlay_rgba(*bytes, 320 * k, 200 * k, race_palette), "overlay", name + ".PKC");
+        }
+    }
+    // The menus' 3D models with textures of their own: the letters' blocks and the track maps (the
+    // cars are the tracks' ones).
+    if (const auto a = open_gfx("MENU.DAT")) {
+        auto mlb = a->read("MENU.MLB");
+        const auto lib = mlb ? scr::MaterialLibrary::parse(std::move(*mlb)) : std::nullopt;
+        if (lib) {
+            const auto textures = scr::object_textures(*a, *lib);
+            for (size_t mi = 0; mi < textures.size(); ++mi) {
+                const scr::Material& m = lib->materials()[mi];
+                const scr::ObjectTexture& t = textures[mi];
+                if (!t.key || !scr::texture_replaceable(m) || done.count(t.key)) continue;
+                const scr::Palette& pal = pcx_palettes[t.object.rfind("AMAP", 0) == 0 ? "MENU3" : "MENU1"];
+                std::string label = t.part.empty() ? t.object : t.part;
+                for (char& c : label)
+                    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-') c = '_';
+                char num[16];
+                std::snprintf(num, sizeof num, "_%02d", t.face);
+                label += num;
+                const int frames = scr::texture_frames(m);
+                const bool one = std::set<uint32_t>(m.frame_pixels.begin(), m.frame_pixels.end()).size() <= 1;
+                std::string first;
+                for (int f = 0; f < frames; ++f) {
+                    if (f > 0 && std::find(m.frame_pixels.begin(), m.frame_pixels.begin() + f, m.frame_pixels[size_t(f)]) != m.frame_pixels.begin() + f) continue;
+                    const std::string rel = "ui/models/" + t.object + "/" + label + "_" + scr::hash_name(t.key) + (one ? "" : "_f" + std::to_string(f)) + ".png";
+                    if (first.empty()) first = rel;
+                    save(scr::material_rgba(*lib, m, f, pal), fs::path(rel));
+                }
+                add_row(first, t.key, frames, m.width, m.height, type_name(m));
+                done.emplace(t.key, Written{first, {t.object}});
+            }
+        }
+    }
+    std::printf("menus and HUD: %zu graphics\n", done.size() - before_ui);
 
     // the CSV, with every user of each texture
     {
