@@ -738,9 +738,7 @@ struct LampTexels {
 };
 constexpr LampTexels kLampTexels[] = {
     // (fauto's textures have two keys: on MAP4, and on the tracks whose cars have no beams)
-    // AUTO00: the lower lamps of its front
-    {0xb601e2f98c17, 10, 7, 18, 9}, {0xb601e2f98c17, 55, 7, 63, 9},
-    {0x99ddb73c2f71, 10, 7, 18, 9}, {0x99ddb73c2f71, 55, 7, 63, 9},
+    // (none for AUTO00 and AUTO05: painted_lamp finds their headlights, above the lamps of the bumper)
     // AUTO01
     {0xfadd85043b53, 3, 40, 11, 49}, {0xfadd85043b53, 58, 40, 66, 49},
     // AUTO02
@@ -751,9 +749,6 @@ constexpr LampTexels kLampTexels[] = {
     // AUTO04
     {0xf94c04e9d419, 2, 3, 11, 14},
     {0x157030a638e1, 2, 3, 11, 14},
-    // AUTO05: the lower lamps of its front
-    {0xe3b2291ae739, 2, 4, 17, 7}, {0xe3b2291ae739, 46, 4, 61, 7},
-    {0x8f45a5e3eb75, 2, 4, 17, 7}, {0x8f45a5e3eb75, 46, 4, 61, 7},
     // AUTO06
     {0xc3d234f5456f, 23, 7, 34, 14},
 };
