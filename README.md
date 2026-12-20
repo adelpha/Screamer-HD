@@ -406,6 +406,10 @@ alpha (if it has transparent texels) saying how strong. Only what can be seen gl
 is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
 `--bloom off|on|<strength>`).
 
+On a car `_bloom` is for what always glows, on every track, such as the thruster at the back of
+`AUTO06`: one map for each of its pictures (`MV_mauto_37_<hash>_f0_bloom.png`: braking, `_f2`: not
+braking, `_f3`: not braking and slow), each in its picture's colours, and the halo changes with them.
+
 A car's `_glow` (`rauto_16_paint1_<hash>_f0_glow.png`, on any of its textures) marks its lamps: each
 patch of opaque texels is one, with a halo in the patch's average colour:
 

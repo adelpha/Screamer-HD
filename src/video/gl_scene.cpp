@@ -7306,14 +7306,21 @@ void GlScene::draw_picture(const SceneFrame& f) {
             gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
             gl::Uniform1i(d.bloom_track_loc, 0);
         }
-        if (objects && d.list_plain.count) {
+        if (objects && (d.list_plain.count || !d.list_cars.empty())) {
             gl::UseProgram(d.object_prog);
             d.bind_objects();
             gl::Uniform1i(d.object_obj_loc.first, d.list_plain.first);
             gl::Uniform1i(d.object_obj_loc.ground, 0);
             gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
             gl::Uniform1i(d.bloom_object_loc, 1);
-            glDrawArrays(GL_TRIANGLES, 0, d.list_plain.count * 3);
+            if (d.list_plain.count) glDrawArrays(GL_TRIANGLES, 0, d.list_plain.count * 3);
+            // (the cars too: their depths are their own, as draw_object_cars left them)
+            for (const Impl::CarRange& c : d.list_cars)
+                for (const Impl::ListRange* l : {&c.under, &c.body}) {
+                    if (!l->count) continue;
+                    gl::Uniform1i(d.object_obj_loc.first, l->first);
+                    glDrawArrays(GL_TRIANGLES, 0, l->count * 3);
+                }
             gl::Uniform1i(d.bloom_object_loc, 0);
         }
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
