@@ -66,6 +66,7 @@ public:
     void set_tints(const TintTable& tints);
     // The next draw_scene()s go into this face (0..5) of the reflections' cube, -1 the picture.
     void set_cube_face(int face) override;
+    void set_cube_halves(bool on) override;
     GLuint cube_texture() const;  // (2D array, 6 layers; 0: none yet)
     void set_sun(float x, float y, float z, float strength, const float rgb[3]) override;
     bool read_cube_face(int face, std::vector<uint8_t>& rgba, int& w, int& h) override;
