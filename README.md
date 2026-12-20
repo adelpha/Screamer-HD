@@ -395,7 +395,22 @@ fully, black not at all); `_bloom` (`MAP4_m129_<hash>_bloom.png`, per frame or o
 soft halo about the texels, as on a neon or lit sign, in the picture's colour (black: none), its
 alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
 is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
-`--bloom off|on|<strength>`). A car's `_glow` marks its brake lights. With the lighting on,
+`--bloom off|on|<strength>`).
+
+A car's `_glow` (`rauto_16_paint1_<hash>_f0_glow.png`, on any of its textures) marks its lamps: each
+patch of opaque texels is one, with a halo in the patch's average colour:
+
+| Lamp | What it is |
+|---|---|
+| on the car's front, white, yellow, blue, ... (anything but red and orange) | a headlight: its halo, with a white middle, shows whenever the car's headlights are on (MAP4 with the lighting on), and its lens flare sits there |
+| on the back, or red or orange | a brake light: shows while the car brakes. White or grey there means the usual red |
+
+Only the hue counts, not how light it is painted, and all of a texture's frames' maps count
+together. A texture with a `_glow` shows only the lamps marked in it; without one its brake lights are
+found by themselves (an empty, fully transparent `_glow` turns them off), and a car without marked
+headlights has its flares where the game finds its lamps.
+
+With the lighting on,
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
 (`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000

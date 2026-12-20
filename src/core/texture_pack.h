@@ -164,8 +164,10 @@ public:
     bool own_light(uint64_t hash, int frame) const { return own(light_, hash, frame); }
     bool own_fullbright(uint64_t hash, int frame) const { return own(fullbright_, hash, frame); }
     bool own_bloom(uint64_t hash, int frame) const { return own(bloom_, hash, frame); }
-    // (ours) Where a car's brake lights are (_glow: its opaque texels), for the hardware renderer's
-    // brake light glow; the frames whose maps there are (-1: one for them all).
+    // (ours) Where a car's lamps are (_glow: its patches of opaque texels) and the colours of their glow
+    // in the hardware renderer. On the car's front, any colour but red and orange: a headlight, lit
+    // while the car's headlights are on, its lens flare there too. All others are brake lights (white
+    // or grey: the usual red). The frames whose maps there are (-1: one for them all).
     std::vector<int> glow_frames(uint64_t hash) const;
     std::optional<RgbaImage> load_glow(uint64_t hash, int frame) const;
     // group (0: _notint) and picture of each layer
@@ -201,7 +203,7 @@ private:
     std::map<uint64_t, std::map<int, std::string>> fullbright_;
     // per hash and frame: the glow map
     std::map<uint64_t, std::map<int, std::string>> bloom_;
-    // per hash and frame: the brake lights' map
+    // per hash and frame: the lamps' map
     std::map<uint64_t, std::map<int, std::string>> glow_;
     TintTable tints_;
     std::string studio_;

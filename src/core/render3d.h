@@ -292,7 +292,7 @@ public:
     // (ours) The sun is a moon (the night track): drawn as a picture (moon.png) with a faint white
     // glow, and no lens flare.
     virtual void set_moon(bool /* on */) {}
-    // (ours) A glow about the cars' brake lights while they brake: 0 off.
+    // (ours) A glow about the cars' brake lights while they brake and the headlights marked in _glow maps: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
     // (ours) Lens flares about the cars' headlights (SceneFrame::headlights) that face the camera: 0 off.
     virtual void set_headlight_flares(float /* strength */) {}
