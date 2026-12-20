@@ -11,6 +11,7 @@
 #include <cmath>
 #include <emmintrin.h>
 #include <cstring>
+#include <map>
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
@@ -709,13 +710,17 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
                 Mat3 m{};
                 float ox, oy, oz;
                 part_frame(model, pose, rot, size_t(hm.part), m, ox, oy, oz);
-                for (const auto& l : hm.lights) {
-                    float px, py, pz, dx, dy, dz;
+                for (size_t li = 0; li < hm.lights.size(); ++li) {
+                    const auto& l = hm.lights[li];
+                    const auto& lamp = hm.lamps[li];
+                    float px, py, pz, dx, dy, dz, qx, qy, qz;
+                    apply(m, lamp[0], lamp[1], lamp[2], qx, qy, qz);
                     apply(m, l[0], l[1], l[2], px, py, pz);
                     apply(m, l[3], l[4], l[5], dx, dy, dz);
                     const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
                     if (len < 1e-6f) continue;
-                    headlights_.insert(headlights_.end(), {px + ox, py + oy, pz + oz, dx / len, dy / len, dz / len, pose.paint ? 1.0f : 0.0f, float(objects_.size())});
+                    headlights_.insert(headlights_.end(), {px + ox, py + oy, pz + oz, dx / len, dy / len, dz / len, pose.paint ? 1.0f : 0.0f, float(objects_.size()),
+                                                           qx + ox, qy + oy, qz + oz});
                 }
             }
         }
@@ -723,6 +728,128 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
         ++geo_.stats.objects;
     }
     return pose.shadow_only || (drawn && !mesh->left);
+}
+
+// Where the headlights are in the cars' textures, marked by hand: the texture (ObjectTexture::key)
+// and the lamp's texels in it, first and last.
+struct LampTexels {
+    uint64_t key;
+    int u0, v0, u1, v1;
+};
+constexpr LampTexels kLampTexels[] = {
+    // (fauto's textures have two keys: on MAP4, and on the tracks whose cars have no beams)
+    // (none for AUTO00 and AUTO05: painted_lamp finds their headlights, above the lamps of the bumper)
+    // AUTO01
+    {0xfadd85043b53, 3, 40, 11, 49}, {0xfadd85043b53, 58, 40, 66, 49},
+    // AUTO02
+    {0xd4bed42dfb73, 16, 22, 32, 31}, {0xd4bed42dfb73, 63, 22, 79, 31},
+    {0x805250f6ed25, 16, 22, 32, 31}, {0x805250f6ed25, 63, 22, 79, 31},
+    // AUTO03
+    {0xe6303c2e5acf, 4, 51, 14, 56}, {0xe6303c2e5acf, 39, 51, 49, 56},
+    // AUTO04
+    {0xf94c04e9d419, 2, 3, 11, 14},
+    {0x157030a638e1, 2, 3, 11, 14},
+    // AUTO06
+    {0xc3d234f5456f, 23, 7, 34, 14},
+};
+
+// Where a headlight is painted on a car's nose (its part with the beams; x >= 0, the other side's is
+// its mirror image): the middle of what shows the texels marked in kLampTexels; for a car without
+// any, the largest patch, to the side of the racing number, of paint facing forward
+// that is light and nearly grey in both of the car's paint schemes (a white car's body is not light
+// in its other one). The brightest paint with a patch as large as a lamp counts (the silver cars'
+// bodies are light too, but their lamps are lighter).
+bool Renderer::painted_lamp(const Part& part, std::array<float, 3>& at) const {
+    constexpr float kCell = 8.0f;        // the patches are made of cubes of this size
+    constexpr size_t kLampCells = 40;    // the least a lamp covers (the smallest, AUTO05's: 68)
+    constexpr int kSteps = 40;           // samples along a triangle's edge
+    struct Sample {
+        float p[3];
+        int light;
+    };
+    const MaterialLibrary& lib = *track_->materials;
+    std::vector<Sample> samples;
+    double marked[4]{};  // the marked texels' samples: position sum, weight
+    for (const Face& f : part.faces) {
+        const Material* m = lib.find(f.material);
+        if (!m || m->type == 14 || m->width <= 0 || m->height <= 0) continue;
+        if (f.normal[2] <= 0) continue;  // (pointing in: facing forward)
+        const bool paint = f.normal[2] >= 820 && f.normal[1] <= 8192;  // (2.14: not nearly level, nor facing down)
+        const size_t mi = size_t(m - lib.materials().data());
+        const uint64_t key = mi < track_->object_textures.size() ? track_->object_textures[mi].key : 0;
+        const int frames = std::max(1, texture_frames(*m));
+        for (size_t k = 1; k + 1 < f.count; ++k) {
+            const size_t id[3] = {f.vtx[0], f.vtx[k], f.vtx[k + 1]};
+            if (std::max({id[0], id[1], id[2]}) >= std::min(part.vertices.size(), part.uvs.size())) continue;
+            const Vec3i16 &A = part.vertices[id[0]], &B = part.vertices[id[1]], &C = part.vertices[id[2]];
+            const double e[3] = {double(B.x - A.x), double(B.y - A.y), double(B.z - A.z)}, g[3] = {double(C.x - A.x), double(C.y - A.y), double(C.z - A.z)};
+            const double area = std::hypot(e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]);
+            for (int a = 0; a <= kSteps; ++a)
+                for (int b = 0; a + b <= kSteps; ++b) {
+                    const float w[3] = {float(a) / kSteps, float(b) / kSteps, float(kSteps - a - b) / kSteps};
+                    Sample s{};
+                    float u = 0, v = 0;
+                    for (size_t j = 0; j < 3; ++j) {
+                        const Vec3i16& q = part.vertices[id[j]];
+                        s.p[0] += w[j] * float(q.x), s.p[1] += w[j] * float(q.y), s.p[2] += w[j] * float(q.z);
+                        u += w[j] * float(part.uvs[id[j]][0]), v += w[j] * float(part.uvs[id[j]][1]);
+                    }
+                    s.p[0] = std::fabs(s.p[0]);
+                    if (s.p[0] < 100.0f) continue;
+                    const int tu = int(u * float(m->width) / 256.0f), tv = int(v * float(m->height) / 256.0f);
+                    for (const LampTexels& l : kLampTexels) {
+                        if (l.key != key || tu < l.u0 || tu > l.u1 || tv < l.v0 || tv > l.v1) continue;
+                        for (size_t j = 0; j < 3; ++j) marked[j] += area * double(s.p[j]);
+                        marked[3] += area;
+                    }
+                    if (!paint) continue;
+                    s.light = 255;
+                    for (const int frame : {2, 6}) {  // (each scheme's, not braking)
+                        const auto& c = track_->palette[lib.texel(*m, tu, tv, frame % frames)];
+                        const int lo = std::min({int(c.r), int(c.g), int(c.b)}), hi = std::max({int(c.r), int(c.g), int(c.b)});
+                        s.light = (hi - lo) * 20 > hi * 7 ? 0 : std::min(s.light, lo);
+                    }
+                    if (s.light >= 120) samples.push_back(s);
+                }
+        }
+    }
+    if (marked[3] > 0) {
+        for (size_t k = 0; k < 3; ++k) at[k] = float(marked[k] / marked[3]);
+        return true;
+    }
+    for (int least = 180; least >= 120; least -= 20) {
+        std::map<std::array<int, 3>, std::array<float, 4>> cells;  // by cube: its samples' sum and number
+        for (const Sample& s : samples) {
+            if (s.light < least) continue;
+            auto& c = cells[{int(std::floor(s.p[0] / kCell)), int(std::floor(s.p[1] / kCell)), int(std::floor(s.p[2] / kCell))}];
+            for (size_t k = 0; k < 3; ++k) c[k] += s.p[k];
+            c[3] += 1.0f;
+        }
+        size_t best = 0;
+        while (!cells.empty()) {
+            // a patch: the cubes that touch
+            std::vector<std::pair<std::array<int, 3>, std::array<float, 4>>> patch(1, *cells.begin());
+            cells.erase(cells.begin());
+            for (size_t i = 0; i < patch.size(); ++i) {
+                const std::array<int, 3> c = patch[i].first;
+                for (int n = 0; n < 27; ++n) {
+                    const auto it = cells.find({c[0] + n % 3 - 1, c[1] + n / 3 % 3 - 1, c[2] + n / 9 - 1});
+                    if (it == cells.end()) continue;
+                    patch.push_back(*it);
+                    cells.erase(it);
+                }
+            }
+            if (patch.size() < kLampCells || patch.size() <= best) continue;
+            std::array<float, 3> mid{};
+            for (const auto& [c, sum] : patch)
+                for (size_t k = 0; k < 3; ++k) mid[k] += sum[k] / sum[3] / float(patch.size());
+            if (mid[0] < 140.0f) continue;  // (a racing number's end)
+            best = patch.size();
+            at = mid;
+        }
+        if (best) return true;
+    }
+    return false;
 }
 
 // The headlights of a car with beams (MAP4's cars: a part's faces of material type 14, two
@@ -776,7 +903,25 @@ const Renderer::HeadlightModel& Renderer::headlight_model(const Model& model) {
             l[2] = zhi + zlo < 0.0f ? -front : front;
             hm.lights.push_back(l);
         }
-        if (!hm.lights.empty()) hm.part = int(pi);
+        if (hm.lights.empty()) continue;
+        hm.part = int(pi);
+        // their lamps: as painted, the same on both sides (none found: at the part's front)
+        std::array<float, 3> lamp{};
+        const bool painted = painted_lamp(part, lamp);
+        for (const auto& l : hm.lights) {
+            if (painted) {
+                hm.lamps.push_back({l[0] < 0 ? -lamp[0] : lamp[0], lamp[1], lamp[2]});
+                continue;
+            }
+            float front = 0.0f;
+            for (const Face& f : part.faces) {
+                const Material* mat = lib->find(f.material);
+                if (mat && mat->type == 14) continue;
+                for (size_t i = 0; i < f.count; ++i)
+                    if (f.vtx[i] < part.vertices.size()) front = l[2] < 0 ? std::min(front, float(part.vertices[f.vtx[i]].z)) : std::max(front, float(part.vertices[f.vtx[i]].z));
+            }
+            hm.lamps.push_back({l[0], l[1], front});
+        }
     }
     return headlight_models_.emplace(&model, std::move(hm)).first->second;
 }

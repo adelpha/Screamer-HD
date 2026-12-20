@@ -85,6 +85,7 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    float headlight_flares = 1.0f;  // --headlight-flares <strength>|on|off: lens flares about headlights facing the camera (hardware renderer)
     bool bake_all = false;          // --bake-all: bake every track's light (both details, mirrored too) and quit
     std::string bake_dir;           // --bake-dir DIR: where the baked light is kept (headless runs too; default: the user's LIGHTMAPS)
     int headlight_shadows = 1;  // --headlight-shadows off|own|2|4|all: whose headlights cast shadows (0 .. 4)
@@ -276,6 +277,7 @@ void print_usage() {
         "                       4 other cars', or all cars' (default own)\n"
         "  --headlight-shadow-quality low|medium|high  (default medium)\n"
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
+        "  --headlight-flares on|off|S  lens flares about the headlights that face you, S times as strong (default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
         "                       textures have _emit maps; for textures without painted shadows (default on);\n"
@@ -505,6 +507,9 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--bloom") {
             const std::string v = next("--bloom");
             o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--headlight-flares") {
+            const std::string v = next("--headlight-flares");
+            o.headlight_flares = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
         } else if (a == "--brake-glow") {
             const std::string v = next("--brake-glow");
             o.brake_glow = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -3082,6 +3087,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_moon(s.moon);
                     hw_sink->set_ambient(s.ambient);
                     hw_sink->set_brake_glow(opt.brake_glow);
+                    hw_sink->set_headlight_flares(opt.headlight_flares);
                     hw_sink->set_bloom(opt.bloom);
                     hw_sink->set_self_shadow(opt.self_shadow);
                     hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
