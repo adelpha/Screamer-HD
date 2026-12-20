@@ -34,6 +34,7 @@
 #include "core/track_edit.h"
 #include "core/sim_clock.h"
 #include "core/testpattern.h"
+#include "core/model_replace.h"
 #include "core/texture_pack.h"
 #include "debug_report.h"
 #include "input.h"
@@ -1708,6 +1709,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     };
     load_stage(600, "LOADING TEXTURES");
     update_textures();
+    // (ours) the pack's 3D models in place of the track's objects (core/model_replace.h)
+    if (track && texture_pack) {
+        if (const int n = scr::replace_models(*track, *texture_pack)) SDL_Log("models: %d of the track's objects replaced", n);
+    }
     // the hardware renderer's textures for the track now, not as a stall at its first frame
     if (track && opt.hardware)
         if (scr::SceneSink* s = presenter().scene_sink()) s->prepare(*track);

@@ -41,6 +41,7 @@ add_library(screamer_core STATIC
   core/sim_clock.cpp
   core/testpattern.cpp
   core/texture_pack.cpp
+  core/model_replace.cpp
   core/track.cpp
   core/track_edit.cpp
   core/track_mesh.cpp
@@ -122,5 +123,7 @@ target_link_libraries(texextract PRIVATE screamer_core)
 add_executable(depthcheck tools/depthcheck.cpp debug_report.cpp)
 target_link_libraries(depthcheck PRIVATE screamer_core)
 # Finds the track edits that change the road or its lines (core/track_edit.h).
+add_executable(objexport tools/objexport.cpp debug_report.cpp)
+target_link_libraries(objexport PRIVATE screamer_core)
 add_executable(roadedits tools/roadedits.cpp debug_report.cpp)
 target_link_libraries(roadedits PRIVATE screamer_core)

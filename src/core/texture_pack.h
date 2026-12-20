@@ -188,6 +188,9 @@ public:
         return has(c) ? c : o && has(o) ? o : 0;
     }
     std::optional<RgbaImage> load(uint64_t hash, int frame = 0) const;
+    // (ours) The 3D models that stand in for a track's objects (core/model_replace.h): by object_key.
+    // Their pictures, <name>.png in a folder named models, are files of model_texture_key(name).
+    const std::map<uint64_t, std::string>& models() const { return models_; }
     // The file a replacement would come from (empty if none).
     std::string path(uint64_t hash, int frame = 0) const;
 
@@ -217,6 +220,7 @@ private:
     std::string studio_;
     std::map<std::string, std::string> flood_frames_;  // (by name, small letters, without .png: map4_floodframe_bloom)
     std::string moon_;
+    std::map<uint64_t, std::string> models_;
 };
 
 // The image resampled to w x h: whole multiples of its size larger by repeating texels, smaller

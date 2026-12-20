@@ -25,6 +25,7 @@ add_executable(unit_tests
   unit/test_fm_synth.cpp
   unit/test_menu.cpp
   unit/test_texture_pack.cpp
+  unit/test_model_replace.cpp
   unit/test_ui_art.cpp
   unit/test_replay.cpp
   unit/test_controls.cpp

@@ -51,6 +51,17 @@ const Material* MaterialLibrary::find(uint16_t offset) const {
     return i < materials_.size() ? &materials_[i] : nullptr;
 }
 
+size_t MaterialLibrary::add(Material m, const std::vector<uint8_t>& texels) {
+    m.pixels = uint32_t(data_.size());
+    m.frames = 1;
+    m.frame_pixels = {m.pixels};
+    data_.resize(data_.size() + size_t(m.height) * 256 + 4, 0);  // (rows 256 apart; four bytes can be read past a texel)
+    for (int y = 0; y < m.height; ++y)
+        std::copy_n(texels.begin() + std::ptrdiff_t(y) * m.width, m.width, data_.begin() + std::ptrdiff_t(m.pixels) + std::ptrdiff_t(y) * 256);
+    materials_.push_back(m);
+    return materials_.size() - 1;
+}
+
 uint8_t MaterialLibrary::texel(const Material& m, int u, int v, int frame) const {
     if (m.width <= 0 || m.height <= 0) return m.color;
     u %= m.width;
