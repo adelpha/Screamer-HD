@@ -17,6 +17,7 @@ struct PcxImage {
     int height = 0;
     std::vector<uint8_t> pixels;   // width * height palette indices
     std::vector<uint8_t> vga_pal;  // 768 bytes, 6-bit DAC values (as the game uploads them)
+    uint64_t ui_key = 0;           // (ours) a backdrop's: for its replacement (ui_picture_key, core/ui_art.h)
     Palette palette() const { return palette_from_vga(vga_pal.data()); }
 };
 

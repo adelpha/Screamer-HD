@@ -348,6 +348,25 @@ translucent and darkening materials (glass, shadows, smoke) work through the pal
 tables and cannot be replaced. The software renderer always draws the originals.
 `--textures DIR` reads another folder, `--textures off` none.
 
+The menus', logos' and HUD's graphics work the same way. `texextract` writes them, from the
+640x400 set, to the `ui` folder:
+
+| Folder | Holds |
+|---|---|
+| `ui\backdrops` | The menu pages' backdrops, the title and the loading picture |
+| `ui\sprites\MENU`, `GAME`, `LOGO` | Menu graphics; start lights, gauges and other race graphics; logos |
+| `ui\fonts\<sheet>_font<N>_mode<M>` | One picture per character. The mode is the colouring the game draws that font in, so each colouring has files of its own |
+| `ui\overlays` | The dashboards of the cockpit view and the other full-screen overlays |
+| `ui\models\ALETTER` | The faces of the 3D block letters that spell the menu lines |
+
+- One file serves both the 320x200 and the 640x400 graphics, and these pictures can be any size, not
+  only whole multiples: they are fitted to the space of the original, so keep its shape.
+- A picture of the original size keeps its hard pixels; any other size is drawn smoothly.
+- Alpha is used in full (half-transparent works), except in backdrops, which are opaque.
+- Lines and needles (the radar, the gauges' hands, the radio's level meter) are drawn by the game, not
+  from pictures, and stay as they are. Three championship pages colour a font slightly
+  differently in the original; a replacement has the same colours on all pages.
+
 #### Reflections and highlights
 
 With the hardware renderer the cars reflect the world: a cube of the track around the player's
@@ -377,7 +396,9 @@ is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANC
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
 (`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000
-track units). An `_emit` that changes between a texture's frames lights what is
+track units). Your own headlights cast shadows; OPTIONS > VIDEO > ADVANCED has HEADLIGHT SHADOWS
+(off, own car, also the nearest 2 or 4 cars, or all) and HEADLIGHT QUALITY (low, medium, high;
+`--headlight-shadows off|own|2|4|all`, `--headlight-shadow-quality low|medium|high`). An `_emit` that changes between a texture's frames lights what is
 round it as it shows: each picture's glow its own lamps, on only in the frames showing it, with
 their shadows.
 
@@ -534,8 +555,9 @@ The menus are the original's 3D menus, rebuilt. New pages:
   (NEAREST/BILINEAR/TRILINEAR), ANISO (OFF to 16X), AA (OFF/2X/4X/8X), FADE (DITHER/FOG), and
   SCALE (SHARP/PIXEL/SMOOTH: how a picture smaller than the window is enlarged) and TEXTURES
   (ORIGINAL/CUSTOM: replacement textures, see above), REFLECTIONS (OFF/LOW/HIGH: the scene round
-  the player's car reflected in the cars' paint, glass and wheels) and HIGHLIGHTS (OFF/ON: the
-  sun on them). Pages with more than six lines scroll.
+  the player's car reflected in the cars' paint, glass and wheels) HIGHLIGHTS (OFF/ON: the
+  sun on them), HEADLIGHT SHADOWS (OFF/OWN CAR/NEAR 2/NEAR 4/ALL: your own, also the nearest 2 or 4 cars', or all) and HEADLIGHT QUALITY
+  (LOW/MEDIUM/HIGH; both MAP4 only). Pages with more than six lines scroll.
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
 
 DETAIL works as in the original: LOW loads the low-detail track and has no moving scenery;

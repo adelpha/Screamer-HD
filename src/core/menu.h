@@ -86,7 +86,7 @@ private:
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
 // view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
 // texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
-// (after the paint) reflections, highlights, depth, shadows, lighting, bloom and whether the chosen track is mirrored;
+// (after the paint) reflections, highlights, depth, shadows, lighting, bloom, whether the chosen track is mirrored, and the headlights' shadows and their quality;
 // then OPTIONS > COLLISIONS (1 original, 2 weighty).
 constexpr int kVolumeMax = 10;
 
@@ -116,6 +116,8 @@ struct VideoSettings {
     bool shadows = true;         // soft shadows from the sun (hardware renderer); off: the original's
     int lighting = 1;            // lit by the sun, the sky and lamps, with the track's own shadows (hardware renderer); 2: only the lamps' light, on grey
     bool bloom = true;           // the glow about the textures' glow maps (_bloom; hardware renderer)
+    int headlight_shadows = 1;   // whose headlights cast shadows (hardware renderer): none's, the player's car's, also the nearest 2 or 4 cars', all
+    int headlight_quality = 1;   // low, medium, high
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's
@@ -266,7 +268,7 @@ public:
     enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,
                            kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
                            kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine, kLightingLine,
-                           kBloomLine };
+                           kBloomLine, kHeadShadowsLine, kHeadQualityLine };
     VideoSettings video() const;
     void set_video(const VideoSettings& v);
     // Set when Esc leaves the VIDEO page (main applies every change at once and clears it).

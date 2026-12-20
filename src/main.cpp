@@ -9,6 +9,7 @@
 
 #include "core/animations.h"
 #include "core/attract.h"
+#include "core/ui_art.h"
 #include "core/profiler.h"
 #include "core/replay.h"
 #include "core/tv_camera.h"
@@ -86,6 +87,8 @@ struct Options {
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
     bool bake_all = false;          // --bake-all: bake every track's light (both details, mirrored too) and quit
     std::string bake_dir;           // --bake-dir DIR: where the baked light is kept (headless runs too; default: the user's LIGHTMAPS)
+    int headlight_shadows = 1;  // --headlight-shadows off|own|2|4|all: whose headlights cast shadows (0 .. 4)
+    int headlight_quality = 1;      // --headlight-shadow-quality low|medium|high (0 .. 2)
     float headlight_reach = 18000.0f;  // --headlight-reach UNITS: how far the headlights reach
     bool headlights = true;         // --headlights on|off: the night track's cars' headlights as lights, with the lighting (hardware renderer)
     float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
@@ -269,6 +272,9 @@ void print_usage() {
         "                       OPTIONS > VIDEO's settings and the textures chosen, keep it, and quit (no window)\n"
         "  --bake-dir DIR       keep the baked light (hardware renderer, lighting on) in DIR, headless runs too\n"
         "  --headlights on|off  the night track's cars' headlights light the road, in place of their beams (hardware renderer, lighting on; default on)\n"
+        "  --headlight-shadows off|own|2|4|all  whose headlights cast shadows: your car's, also the nearest 2 or\n"
+        "                       4 other cars', or all cars' (default own)\n"
+        "  --headlight-shadow-quality low|medium|high  (default medium)\n"
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
@@ -482,6 +488,16 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--bake-dir") {
             o.bake_dir = next("--bake-dir");
             if (!o.bake_dir.empty() && o.bake_dir.back() != '/' && o.bake_dir.back() != '\\') o.bake_dir += '/';
+        } else if (a == "--headlight-shadows") {
+            const std::string v = next("--headlight-shadows");
+            static const char* const kWhose[] = {"off", "own", "2", "4", "all"};
+            const auto at = std::find(std::begin(kWhose), std::end(kWhose), v);
+            if (at == std::end(kWhose)) { std::fprintf(stderr, "--headlight-shadows takes off, own, 2, 4 or all\n"); return false; }
+            o.headlight_shadows = int(at - std::begin(kWhose));
+        } else if (a == "--headlight-shadow-quality") {
+            const std::string v = next("--headlight-shadow-quality");
+            if (v != "low" && v != "medium" && v != "high") { std::fprintf(stderr, "--headlight-shadow-quality takes low, medium or high\n"); return false; }
+            o.headlight_quality = v == "low" ? 0 : v == "high" ? 2 : 1;
         } else if (a == "--headlight-reach") {
             o.headlight_reach = std::strtof(next("--headlight-reach"), nullptr);
         } else if (a == "--headlights") {
@@ -633,13 +649,16 @@ bool save_or_log(SDL_Surface* s, const std::string& path) {
     return true;
 }
 
-// Widescreen menus' bars: the backdrop, blurred and darker, as the presenter's backdrop (false: none)
-static bool make_bars_backdrop(scr::video::Presenter& p, const scr::PcxImage& bg) {
+// Widescreen menus' bars: the backdrop (or its replacement in art), blurred and darker, as the presenter's backdrop (false: none)
+static bool make_bars_backdrop(scr::video::Presenter& p, const scr::PcxImage& bg, scr::UiArt* art) {
     p.set_backdrop(nullptr, 0, 0);
     constexpr int kW = 64, kH = 40;
     if (bg.width <= 0 || bg.pixels.empty()) return false;
     const int bh = int(bg.pixels.size() / size_t(bg.width));
     const scr::Palette pal = bg.palette();
+    std::vector<uint8_t> own;
+    if (art)
+        if (const scr::RgbaImage* img = art->image(art->picture(bg.ui_key))) own = scr::ui_backdrop(*img, bg, bg.width, bh);
     // averaged down, then blurred some more (the window's filter does the rest)
     std::vector<float> rgb(size_t(kW * kH * 3));
     for (int y = 0; y < kH; ++y)
@@ -649,7 +668,8 @@ static bool make_bars_backdrop(scr::video::Presenter& p, const scr::PcxImage& bg
             float r = 0, g = 0, b = 0;
             for (int sy = y0; sy < y1; ++sy)
                 for (int sx = x0; sx < x1; ++sx) {
-                    const auto& c = pal[bg.pixels[size_t(sy) * size_t(bg.width) + size_t(sx)]];
+                    const size_t at = size_t(sy) * size_t(bg.width) + size_t(sx);
+                    const scr::Rgb c = own.empty() ? pal[bg.pixels[at]] : scr::Rgb{own[at * 4], own[at * 4 + 1], own[at * 4 + 2]};
                     r += c.r;
                     g += c.g;
                     b += c.b;
@@ -734,6 +754,8 @@ scr::VideoSettings video_from(const Options& o) {
     v.shadows = o.quality.shadows;
     v.lighting = o.lighting <= 0.0f ? 0 : o.lamps_only ? 2 : 1;
     v.bloom = o.bloom > 0.0f;
+    v.headlight_shadows = o.headlight_shadows;
+    v.headlight_quality = o.headlight_quality;
     v.pure_depth = o.pure_depth;
     return v;
 }
@@ -774,6 +796,8 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     }
     if (take("--depth")) o.pure_depth = v.pure_depth;
     if (take("--bloom")) o.bloom = v.bloom ? 1.0f : 0.0f;
+    if (take("--headlight-shadows")) o.headlight_shadows = v.headlight_shadows;
+    if (take("--headlight-shadow-quality")) o.headlight_quality = v.headlight_quality;
     // (the hardware renderer draws with OpenGL)
     if (o.hardware) o.video_api = scr::video::Api::OpenGL;
 }
@@ -926,6 +950,7 @@ struct Shared {
     std::optional<scr::MenuAssets> menu_assets;
     std::optional<scr::Menu> menu;
     std::optional<scr::MenuRace> race;  // the menu chose a race
+    std::shared_ptr<scr::UiArt> ui_art;  // the textures folder's 2D graphics (null: none), kept for the next scene's loading screen
     struct Outcome {
         float best_lap = 10000, total_time = 0;
         bool finished = false, failed = false;
@@ -955,6 +980,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // (both can change during the scene: OPTIONS > VIDEO's renderer makes the window again)
     SDL_Window*& window = display.window;
     auto presenter = [&]() -> scr::video::Presenter& { return *display.presenter; };
+    // the replacement 2D graphics, where they are drawn: with the hardware renderer (null: none)
+    const auto ui_art = [&]() { return opt.hardware && opt.textures && presenter().scene_sink() ? shared.ui_art : nullptr; };
     // --aspect wide: square pixels, and a picture as large as the window unless told otherwise
     // (headless runs: the size asked for, whatever the window turns out to be)
     // (OPTIONS > VIDEO's RES NATIVE: the same, and on a 4:3 picture the largest 4:3 part of the window)
@@ -1056,8 +1083,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     bool load_bars = false;
     const auto show_load = [&](int progress, const std::string& label, bool skip) {
         load_fb.set_layered(false);
-        if (shared.menu) shared.menu->draw_loading(load_fb, load_map, progress, label, skip);
-        else {
+        if (shared.menu) {
+            load_fb.art = ui_art();
+            shared.menu->draw_loading(load_fb, load_map, progress, label, skip);
+        } else {
             // (no menu: a bar on black)
             if (load_pal) load_fb.palette() = *load_pal;
             else
@@ -1101,7 +1130,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         }
         // (widescreen: the menu's bars of the same picture beside it, as the menu showed it)
         if (wide && shared.menu && !load_bars)
-            if (const scr::PcxImage* pic = shared.menu->loading_picture(load_map)) load_bars = make_bars_backdrop(presenter(), *pic);
+            if (const scr::PcxImage* pic = shared.menu->loading_picture(load_map)) load_bars = make_bars_backdrop(presenter(), *pic, ui_art().get());
         presenter().upload(load_fb, nullptr);
         int ow, oh;
         presenter().output_size(ow, oh);
@@ -1606,9 +1635,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             }
             texture_pack = std::make_shared<const scr::TexturePack>(scr::TexturePack::scan(dir));
             SDL_Log("textures: %zu replacements in %s", texture_pack->size(), dir.c_str());
+            shared.ui_art = scr::UiArt::make(texture_pack);
+            if (shared.ui_art) SDL_Log("textures: %zu of them menu and HUD graphics", shared.ui_art->size());
             pack_lights = read_lights((std::filesystem::path(dir) / "LIGHTS.TXT").string());
         } else if (!opt.textures) {
             texture_pack.reset();
+            shared.ui_art.reset();
             pack_lights.clear();
         }
         pick_floods();
@@ -1823,7 +1855,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     const scr::PcxImage* bars_of = nullptr;
     const scr::PcxImage* loading_bars = nullptr;  // (the menu's last picture: the race's loading screen)
     bool bars_set = false;
-    auto make_bars = [&](const scr::PcxImage& bg) { bars_set = make_bars_backdrop(presenter(), bg); };
+    std::shared_ptr<scr::UiArt> bars_art;  // (what its replacement came from)
+    auto make_bars = [&](const scr::PcxImage& bg) { bars_set = make_bars_backdrop(presenter(), bg, bars_art.get()); };
     // OPTIONS > VIDEO in the menu, live: the menu's picture made again at the new size (from
     // the window's pixels for NATIVE and widescreen), and its texture
     auto resize_menu_picture = [&]() {
@@ -1852,7 +1885,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // The picture as drawn (render size): the Framebuffer, or with the hardware renderer the
     // scene and the HUD over it, from the graphics card.
     auto picture_surface = [&]() -> scr::SurfacePtr {
-        if (fb.layered()) {
+        if (fb.layered() || fb.plane()) {
             presenter().upload(fb, renderer3d.pool());
             if (scr::SurfacePtr s = presenter().read_picture()) return s;
         }
@@ -3031,10 +3064,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (not in track edit mode: picking and its markers need the software renderer's depths)
                 scr::SceneSink* const hw_sink = opt.hardware && !(freecam && (editing || wire)) ? presenter().scene_sink() : nullptr;
                 fb.set_layered(hw_sink != nullptr);
+                fb.art = hw_sink ? ui_art() : nullptr;
                 // (the street lamps' light cones: lamps instead, where the lighting is on)
                 renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
                 renderer3d.set_headlights(hw_sink && opt.lighting > 0.0f && opt.headlights);
-                if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach);
+                if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality);
                 renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{}, flood_frame ? flood_frame->color.width : 0, flood_frame ? flood_frame->color.height : 0);
                 if (hw_sink) hw_sink->set_flood_frame(floods_now.empty() ? nullptr : flood_frame);
                 // (soft shadows take the place of the original's)
@@ -3064,7 +3098,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_bake(bake_dir, opt.headless || opt.hidden);
                     hw_sink->set_motion_blur(opt.motion_blur, interactive && !opt.tween_test ? double(SDL_GetTicksNS()) / 1e9 : double(frame) * 0.02);
                 }
-                fb.scene_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
+                fb.scene_brightness = fb.plane_brightness = 1.0f;  // (the menu's fade, or the attract mode's below)
                 // between game steps the layer over the scene stays as it is (the HUD shows the race,
                 // which only moves with the steps)
                 if (step) layer_ready = false;
@@ -3506,7 +3540,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // attract_mode_overlay, and attract_mode_fade_out's palette
                     attract.draw(fb);
                     const float b = attract.brightness();
-                    if (fb.layered()) fb.scene_brightness = b;
+                    if (fb.layered()) fb.scene_brightness = fb.plane_brightness = b;
                     if (b < 1.0f)
                         for (scr::Rgb& c : fb.palette()) {
                             c.r = uint8_t(float(c.r) * b);
@@ -3869,6 +3903,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.shadows = mv.shadows;
                         now.lighting = mv.lighting;
                         now.bloom = mv.bloom;
+                        now.headlight_shadows = mv.headlight_shadows;
+                        now.headlight_quality = mv.headlight_quality;
                         now.pure_depth = mv.pure_depth;
                         const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                         now.widescreen = mv.widescreen;
@@ -3927,6 +3963,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     save_menu();
                 }
                 fb.set_layered(menu_sink != nullptr);
+                fb.art = menu_sink ? ui_art() : nullptr;
                 if (menu_sink) {
                     fb.clear_layer();
                     menu_sink->set_lighting(0.0f, false);  // (the menus as drawn: not lit by the sun of the race or demo before them)
@@ -3991,7 +4028,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     loading_bars = menu->loading_picture(shared.race->map);  // (its bars: as the race's loading screen has them)
                 }
             } else if (title) {
-                scr::blit_pcx(*title, fb);
+                if (const auto art = ui_art(); art && art->picture(title->ui_key)) {
+                    // (its replacement, at the height the menus have and the shape the original is shown in)
+                    if (fb.height() != opt.fb_height)
+                        fb = scr::Framebuffer(opt.aspect == "wide" ? opt.fb_height * title->width / title->height : menu_width, opt.fb_height);
+                    fb.art = art;
+                    fb.clear();
+                    fb.palette() = title->palette();
+                    scr::HudSurface(fb).replacement(title->ui_key, 0, 0, 320, 200);
+                } else {
+                    scr::blit_pcx(*title, fb);
+                }
             } else {
                 scr::draw_test_pattern(fb, frame);
             }
@@ -4060,8 +4107,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         float backdrop = -1;  // (none)
         if (menu && opt.aspect == "wide" && (dst.w + 1.0f < float(ow) || dst.h + 1.0f < float(oh))) {
             const scr::PcxImage* const want = loading_bars ? loading_bars : menu->backdrop();
-            if (want != bars_of) {
+            if (want != bars_of || bars_art != ui_art()) {
                 bars_of = want;
+                bars_art = ui_art();
                 if (bars_of) make_bars(*bars_of);
             }
             // (fading with the menu; the loading screen's, whole)
@@ -4224,6 +4272,7 @@ int main(int argc, char** argv) {
             if (auto path = scr::resolve_game_file(*game_dir, "GFX/GRAF.DAT")) {
                 if (auto archive = scr::Archive::open(*path)) {
                     if (auto file = archive->read("menu1l.pcx")) title = scr::decode_pcx(*file);
+                    if (title) title->ui_key = scr::ui_picture_key("MENU1");
                 }
             }
         }
