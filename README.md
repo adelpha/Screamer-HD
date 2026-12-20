@@ -342,7 +342,10 @@ the original size or any whole multiple of it (4x, 8x ...):
    restart.
 
 A car's or object's texture is named after the part of the model that uses it, so one file
-changes it on every track (each track's copy differs by a stray texel or so). A track's
+changes it on every track (each track's copy differs by a stray texel or so). Where a track has
+another picture of it (the night track's hoods of `AUTO00` and `AUTO05`, with their headlights
+open), that is written too, with the track in its name (`MV_mauto_02_paint1_MAP4_<hash>_f0.png`):
+it is replaced by a file of that name on that track, else by the one for every track. A track's
 texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha. The
 translucent and darkening materials (glass, shadows, smoke) work through the palette's
 tables and cannot be replaced. The software renderer always draws the originals.

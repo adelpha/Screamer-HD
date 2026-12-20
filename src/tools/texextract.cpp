@@ -7,6 +7,8 @@
 // and GAME.DAT (core/ui_art.h) and the menus' own 3D models (GFX/MENU.DAT).
 //
 //   OUT/cars/AUTO00/MV_mauto_03_<hash>.png      (the model part and the face using it; animated: one file per picture, _f<first frame showing it>)
+//   OUT/cars/AUTO00/MV_mauto_02_paint1_MAP4_<hash>_f0.png   (a track's own picture of it, where it is not the
+//                                                first track's: the night track's open headlights; replaces it there only)
 //   OUT/objects/SMOKE/...
 //   OUT/tracks/MAP1/road/..., scenery/..., sky/..., unused/...  (MAPnL.DAT: tracks/MAP1/low/...)
 //   OUT/ui/backdrops/MENU1_<hash>.png           the menus', loading and championship pictures
@@ -36,6 +38,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -57,7 +60,27 @@ struct Use {
 struct Written {
     std::string file;  // first frame's file, relative to OUT
     std::set<std::string> used_by;
+    std::vector<scr::RgbaImage> pictures;  // (Use::by_texels) every frame, to tell another track's from
 };
+
+// Another picture, not the same with a few stray texels or slightly other colours, as the cars'
+// textures have from track to track: in some frame more than 2% of the texels (and more than 12)
+// are clearly different.
+bool another_picture(const std::vector<scr::RgbaImage>& a, const std::vector<scr::RgbaImage>& b) {
+    if (a.size() != b.size()) return true;
+    for (size_t f = 0; f < a.size(); ++f) {
+        if (a[f].width != b[f].width || a[f].height != b[f].height) return true;
+        size_t differ = 0;
+        const size_t texels = a[f].pixels.size() / 4;
+        for (size_t i = 0; i < texels; ++i) {
+            int most = 0;
+            for (size_t c = 0; c < 4; ++c) most = std::max(most, std::abs(int(a[f].pixels[i * 4 + c]) - int(b[f].pixels[i * 4 + c])));
+            if (most > 60) ++differ;
+        }
+        if (differ > std::max<size_t>(12, texels / 50)) return true;
+    }
+    return false;
+}
 
 bool write_png(const scr::RgbaImage& img, const fs::path& path) {
     scr::SurfacePtr s(SDL_CreateSurface(img.width, img.height, SDL_PIXELFORMAT_RGBA32));
@@ -192,14 +215,25 @@ int main(int argc, char** argv) {
                 const scr::Material& m = mats[mi];
                 if (!scr::texture_replaceable(m)) continue;
                 const uint64_t key = mi < track->object_textures.size() ? track->object_textures[mi].key : 0;
-                const uint64_t h = use[mi].by_texels && key ? key : scr::texture_hash(lib, m, track->palette);
-                const auto it = done.find(h);
+                const bool by_key = use[mi].by_texels && key;
+                uint64_t h = by_key ? key : scr::texture_hash(lib, m, track->palette);
+                std::vector<scr::RgbaImage> pictures_now;
+                if (by_key)
+                    for (int f = 0; f < scr::texture_frames(m); ++f) pictures_now.push_back(scr::material_rgba(lib, m, f, track->palette));
+                auto it = done.find(h);
+                std::string own;  // (this track's own picture: under its colours' hash, which wins over the key)
+                if (by_key && it != done.end() && another_picture(it->second.pictures, pictures_now)) {
+                    h = scr::texture_hash(lib, m, track->palette);
+                    it = done.find(h);
+                    own = "_" + name;
+                }
                 if (it != done.end()) {
                     it->second.used_by.insert(users[mi].begin(), users[mi].end());
                     continue;
                 }
                 Written w;
                 w.used_by = users[mi];
+                w.pictures = std::move(pictures_now);
                 const int frames = scr::texture_frames(m);
                 // one file per picture: frames showing the same pixels (most of the cars' 8) share
                 // the file of the first of them; a picture shown in every frame has no _f
@@ -215,7 +249,7 @@ int main(int argc, char** argv) {
                             if (m.frame_pixels[size_t(g)] == m.frame_pixels[size_t(f)]) (g < 4 ? first : second) = true;
                         if (first != second) paint = first ? "_paint1" : "_paint2";
                     }
-                    const std::string fname = use[mi].label + paint + "_" + scr::hash_name(h) + (pictures.size() > 1 ? "_f" + std::to_string(f) : "") + ".png";
+                    const std::string fname = use[mi].label + paint + own + "_" + scr::hash_name(h) + (pictures.size() > 1 ? "_f" + std::to_string(f) : "") + ".png";
                     const fs::path rel = fs::path(use[mi].folder) / fs::path(fname);
                     if (f == 0) w.file = rel.generic_string();
                     const fs::path full = root / rel;
