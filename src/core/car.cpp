@@ -573,6 +573,20 @@ void Car::wheel_ground(const Track& track) {
         w.z2 = pos_z + oz;
         if (auto g = ground_query(track, w.x2, w.z2)) w.ground_y2 = g->y;
     }
+    if (weighty) {
+        // (ours, WEIGHTY) a drifting car's wheels are found where the drift swings them, which
+        // beside a wall is over the wall or kerb top: the rear jumped up to it (the original has
+        // it too, shaken off by its rougher bounces off walls; WEIGHTY's grinding holds the car
+        // there). A wheel far above or below the ground under the car's middle takes its
+        // undrifted point's height where that is near, else the middle's.
+        if (auto c = ground_query(track, pos_x, pos_z)) {
+            const int step = impacts::kWheelStep;
+            for (CarWheel& w : wheel) {
+                if (std::abs(w.ground_y2 - c->y) > step) w.ground_y2 = c->y;
+                if (std::abs(w.ground_y - c->y) > step) w.ground_y = w.ground_y2;
+            }
+        }
+    }
 }
 
 void Car::update_track_heading(const Track& track) {
