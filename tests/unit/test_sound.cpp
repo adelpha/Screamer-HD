@@ -493,3 +493,50 @@ TEST_CASE("obstacles: MAP1's cones, barriers and slalom gates") {
     CHECK(race.gates.size() == 14);
     CHECK(race.gates[0].x == 900);
 }
+
+TEST_CASE("sound: a lead line that waited too long is dropped") {
+    // Synthetic announcer: every SPFX sample is a short blip, except "checkpoint" (8), which
+    // talks for 8 s and holds up the queue.
+    scr::SoundBank bank;
+    bank.num_base = 1;
+    bank.fx.resize(1 + 58);
+    for (scr::SoundFx& f : bank.fx) f.data.assign(110, 128);  // 0.01 s
+    bank.fx[1 + 8].data.assign(size_t(scr::kSampleRate) * 8, 128);
+    bank.speech_first = 1;
+    bank.num_speech = 58;
+    bank.speech_full = false;  // variant 0 only: "lead" is 31, "lost lead" 34
+    auto heard_lead = [&](bool drop) {
+        scr::Mixer mixer;
+        mixer.set_bank(&bank);
+        scr::Race race;
+        race.started = true;
+        race.time_left = 1000.0f;
+        race.player.speed = 5000.0f;
+        race.player_position = 1;
+        scr::RaceAudio audio;
+        audio.start(mixer, bank, race, 0, 0);
+        audio.drop_stale_speech = drop;
+        std::vector<float> buf(2 * 441);
+        std::vector<int> heard;
+        for (int f = 0; f < 50 * 14; ++f) {
+            race.speech_cues.clear();
+            if (f == 0) race.speech_cues.push_back({4, 0, 0.0f});  // the long line starts at once
+            race.player_position = f < 50 * 6 ? 1 : 2;              // 6 s in the lead, then passed
+            audio.update(race, 0.02f);
+            const int s = mixer.sample_of(audio.speech_handle()) - bank.speech_first;
+            if (s >= 0 && (heard.empty() || heard.back() != s)) heard.push_back(s);
+            mixer.mix(buf.data(), 441, 22050);
+        }
+        return heard;
+    };
+    // The original: "in the lead" after the checkpoint line, 8 s in, when 2nd already.
+    const std::vector<int> original = heard_lead(false);
+    REQUIRE(original.size() >= 2);
+    CHECK(original[0] == 8);
+    CHECK(original[1] == 31);
+    // Ours: dropped. "lost the lead" (queued 5 s after being passed, 11 s in) still comes.
+    const std::vector<int> ours = heard_lead(true);
+    REQUIRE(ours.size() == 2);
+    CHECK(ours[0] == 8);
+    CHECK(ours[1] == 34);
+}

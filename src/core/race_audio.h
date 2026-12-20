@@ -14,7 +14,8 @@
 //   race_countdown_update      "three", "two", "one", "go" (speech_play_event)
 //   speech_check_events        wrong way, stopped, hurry, taking/losing the lead, bend ahead,
 //                              skidding, falling behind, lapping someone
-//   speech_update              plays the queued lines one at a time, 0.7 s apart
+//   speech_update              plays the queued lines one at a time, 0.7 s apart (ours: a lead
+//                              line whose news is out of date by its turn is dropped, see below)
 //   race_on_finished / race_on_failed  the engine stops; "you win" / "you lose" / "no time"
 //
 // The announcer table (0x101fb0) maps 27 events to up to three SPFX samples; variant 3 cycles
@@ -43,6 +44,10 @@ public:
     // (ours) the mirror world (g_race_options & 0x10): the picture is flipped left to right, so
     // the other cars and the moving scenery are heard from the side they are seen on
     bool mirror = false;
+    // (ours) "in the lead" (0x15) is queued after 5 s in first place and "lost the lead" (0x18)
+    // after 5 s out of it; behind other lines they could come after the news had changed again.
+    // When set, such a line is dropped when its turn comes. false = the original.
+    bool drop_stale_speech = true;
 
     // Announcer state (for tests).
     int speech_current() const { return queue_.empty() ? -1 : queue_.front().event; }
@@ -61,7 +66,8 @@ private:
     bool trigger_repeat_after(bool cond, int event, float time, float dt);
     bool say_once(int event, int variant);
     void check_events(const Race& race, float dt);
-    void speech_update(float dt);
+    bool stale(int event, int position) const;
+    void speech_update(float dt, int position);
     void cpu_engines(const Race& race);
 
     Mixer* mixer_ = nullptr;

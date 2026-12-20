@@ -181,7 +181,12 @@ void RaceAudio::check_events(const Race& race, float dt) {
     trigger_once_after(lapping, 0x17, 2.0f, dt);
 }
 
-void RaceAudio::speech_update(float dt) {
+bool RaceAudio::stale(int event, int position) const {
+    if (!drop_stale_speech) return false;
+    return (event == 0x15 && position != 1) || (event == 0x18 && position == 1);
+}
+
+void RaceAudio::speech_update(float dt, int position) {
     if (!speech_) return;
     if (speech_handle_ == -1) {
         speech_wait_ = dt + speech_wait_;
@@ -196,7 +201,12 @@ void RaceAudio::speech_update(float dt) {
             }
         }
         std::swap(queue_[0], queue_[pick]);
-        if (queue_[0].delay <= speech_wait_) {
+        if (stale(queue_[0].event, position)) {
+            // (ours) "in the lead" after the lead is gone again, or "lost the lead" once it is
+            // back: the original says them anyway when they waited behind other lines. Nothing
+            // played, so the gap before the next line keeps running.
+            queue_.erase(queue_.begin());
+        } else if (queue_[0].delay <= speech_wait_) {
             const int s = pick_sample(queue_[0].event, queue_[0].variant);
             if (s != -1) {
                 speech_sample_ = s + bank_->speech_first;
@@ -346,7 +356,7 @@ void RaceAudio::update(const Race& race, float frame_time) {
     // race_countdown_update: "three", "two", "one", "go".
     if (race.countdown_stage >= 0 && race.countdown_stage != countdown_stage_) play_event(race.countdown_stage, 0);
     countdown_stage_ = race.countdown_stage;
-    speech_update(frame_time);
+    speech_update(frame_time, race.player_position);
     // race_on_finished / race_on_failed
     if (race.finished && !finished_) {
         engine_ = mixer_->stop(engine_);
