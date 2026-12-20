@@ -3887,7 +3887,9 @@ struct GlScene::Impl {
     int set_filter = -1, set_aniso = -1;
     // the track's textures
     const MaterialLibrary* lib = nullptr;
+    uint64_t lib_serial = 0;  // (MaterialLibrary::serial: the same materials in another copy of the track, the replay's)
     const PcxImage* pano_of = nullptr;
+    uint64_t pano_serial = 0;
     Palette palette{};
     std::vector<uint8_t> shade_of;
     GLuint palette_tex = 0, shade_tex = 0, pano_tex = 0, pano_rgb_tex = 0;
@@ -4070,7 +4072,7 @@ struct GlScene::Impl {
         // come at the same address, so they go with the textures (not only when lib changes)
         brake_masks.clear();
         brake_lights.clear();
-        brake_masks_of = nullptr;
+        brake_masks_of = 0;
         if (palette_tex) glDeleteTextures(1, &palette_tex);
         if (shade_tex) glDeleteTextures(1, &shade_tex);
         palette_tex = shade_tex = 0;
@@ -4284,7 +4286,7 @@ struct GlScene::Impl {
     static constexpr std::array<float, 3> kBrakeRed{1.0f, 0.06f, 0.02f};
     std::map<const ObjectMesh*, std::pair<uint64_t, std::vector<CarLamp>>> brake_lights;
     std::map<int, LampMask> brake_masks;  // by material
-    const MaterialLibrary* brake_masks_of = nullptr;
+    uint64_t brake_masks_of = 0;
     const TexturePack* brake_masks_pack = nullptr;
     GLuint glow_prog = 0;
     GLint glow_loc[4]{};
@@ -4469,10 +4471,10 @@ struct GlScene::Impl {
     }
     // (another track's materials, or other textures: their lamps are found again)
     void fresh_lamps() {
-        if (brake_masks_of == lib && brake_masks_pack == pack.get()) return;
+        if (brake_masks_of == lib_serial && brake_masks_pack == pack.get()) return;
         brake_masks.clear();
         brake_lights.clear();
-        brake_masks_of = lib;
+        brake_masks_of = lib_serial;
         brake_masks_pack = pack.get();
     }
     // (in the picture's framebuffer, after the cars, before the samples are averaged)
@@ -5110,11 +5112,14 @@ struct GlScene::Impl {
     void ensure_textures(const Track& t, const Palette* other_pal = nullptr) {
         const Palette& pal_in = other_pal ? *other_pal : t.palette;
         const MaterialLibrary* l = t.materials ? &*t.materials : nullptr;
-        if (l == lib && pal_in == palette && t.shade_table == shade_of && palette_tex && !pack_changed) return;
-        if (l && l == lib && t.shade_table == shade_of && palette_tex && !pack_changed && repalette(t, pal_in)) return;
+        const bool same = l ? lib && lib_serial == l->serial() : !lib;
+        if (same) lib = l;
+        if (same && pal_in == palette && t.shade_table == shade_of && palette_tex && !pack_changed) return;
+        if (l && same && t.shade_table == shade_of && palette_tex && !pack_changed && repalette(t, pal_in)) return;
         pack_changed = false;
         free_textures();
         lib = l;
+        lib_serial = l ? l->serial() : 0;
         palette = pal_in;
         shade_of = t.shade_table;
         make_tables(t);
@@ -5962,7 +5967,11 @@ struct GlScene::Impl {
     bool pano_replaced = false;
     void ensure_panorama(const Track& t) {
         const PcxImage* bck = t.background ? &*t.background : nullptr;
+        // (the same track's in another copy, the replay's: the same picture)
+        const uint64_t of_serial = t.materials ? t.materials->serial() : 0;
+        if (bck && pano_of && of_serial && of_serial == pano_serial && pano_tex && !pano_pack_changed) pano_of = bck;
         if (bck == pano_of && (pano_tex || !bck) && !pano_pack_changed) return;
+        pano_serial = of_serial;
         pano_pack_changed = false;
         if (pano_tex) glDeleteTextures(1, &pano_tex);
         if (pano_rgb_tex) glDeleteTextures(1, &pano_rgb_tex);

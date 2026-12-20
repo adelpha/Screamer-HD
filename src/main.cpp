@@ -985,6 +985,14 @@ struct Shared {
     std::string replay_dir;             // <pref>/REPLAYS: temp.rpl and REPLAY<track><n>.RPL
     bool restart_race = false;          // PLAY AGAIN? yes
     uint64_t frames_run = 0;
+    // (ours) the track last read, as read: the replay after a race (and PLAY AGAIN) takes a copy,
+    // not reading and preparing it again (its textures then kept: a pause of seconds)
+    std::string track_cache_path;
+    std::optional<scr::Track> track_cache;
+    // (ours) the textures of the race just run and their folder: its replay keeps them (looked
+    // through again for each race, as edited)
+    std::shared_ptr<const scr::TexturePack> last_pack;
+    std::string last_pack_dir;
 };
 
 // One scene (--scene ...): loads it and runs its loop until it ends.
@@ -1172,7 +1180,19 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     };
     if (opt.scene == "track" || drive) {
         if (game_dir) {
-            if (auto path = scr::resolve_game_file(*game_dir, "GFX/" + opt.track + opt.detail + ".DAT")) track = scr::load_track(*path, opt.track);
+            if (auto path = scr::resolve_game_file(*game_dir, "GFX/" + opt.track + opt.detail + ".DAT")) {
+                const std::string key = *path + "|" + opt.track;
+                if (shared.track_cache && shared.track_cache_path == key) {
+                    track = *shared.track_cache;
+                } else {
+                    shared.track_cache.reset();
+                    track = scr::load_track(*path, opt.track);
+                    if (track) {
+                        shared.track_cache = *track;
+                        shared.track_cache_path = key;
+                    }
+                }
+            }
         }
         if (!track) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "cannot load track %s from the game files", opt.track.c_str());
@@ -1648,10 +1668,16 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 const char* base = SDL_GetBasePath();
                 dir = std::string(base ? base : "") + "textures";
             }
-            texture_pack = std::make_shared<const scr::TexturePack>(scr::TexturePack::scan(dir));
-            SDL_Log("textures: %zu replacements in %s", texture_pack->size(), dir.c_str());
-            shared.ui_art = scr::UiArt::make(texture_pack);
-            if (shared.ui_art) SDL_Log("textures: %zu of them menu and HUD graphics", shared.ui_art->size());
+            if (opt.instant_replay && shared.last_pack && shared.last_pack_dir == dir) {
+                texture_pack = shared.last_pack;  // (the race's, as it was: its textures on the graphics card kept)
+            } else {
+                texture_pack = std::make_shared<const scr::TexturePack>(scr::TexturePack::scan(dir));
+                SDL_Log("textures: %zu replacements in %s", texture_pack->size(), dir.c_str());
+                shared.ui_art = scr::UiArt::make(texture_pack);
+                if (shared.ui_art) SDL_Log("textures: %zu of them menu and HUD graphics", shared.ui_art->size());
+            }
+            shared.last_pack = texture_pack;
+            shared.last_pack_dir = dir;
             pack_lights = read_lights((std::filesystem::path(dir) / "LIGHTS.TXT").string());
         } else if (!opt.textures) {
             texture_pack.reset();

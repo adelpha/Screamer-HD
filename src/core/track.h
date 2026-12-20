@@ -82,6 +82,10 @@ public:
     // (ours) A material of one frame with these texels (width * height, rows one after the other),
     // after the file's: its number.
     size_t add(Material m, const std::vector<uint8_t>& texels);
+    // (ours) Which library this is: a new number for each one read, kept by its copies, changed by
+    // add (the same way each time the same materials are added): what is made of it may be kept
+    // while it is the same.
+    uint64_t serial() const { return serial_; }
     const std::vector<Material>& materials() const { return materials_; }
     // Texel of the given frame (wrapped to the frame count), coordinates wrapped to the material size.
     uint8_t texel(const Material& m, int u, int v, int frame = 0) const;
@@ -90,6 +94,7 @@ public:
 private:
     std::vector<uint8_t> data_;
     std::vector<Material> materials_;
+    uint64_t serial_ = 0;
 };
 
 struct MipSet;

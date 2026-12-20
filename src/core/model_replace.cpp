@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 namespace scr {
@@ -322,7 +323,21 @@ int replace_models(Track& t, const TexturePack& pack) {
             SDL_Log("models: %s in place of object %zu", path.c_str(), oi);
         }
     }
-    if (new_materials) t.mips = std::make_shared<const MipSet>(build_mipmaps(*t.materials, t.palette));
+    if (new_materials) {
+        // (the same materials as last time, in another copy of the track (the replay after a race):
+        // their mipmaps again, not made again)
+        static std::mutex lock;
+        static uint64_t last_serial = 0;
+        static Palette last_palette{};
+        static std::shared_ptr<const MipSet> last_mips;
+        const std::lock_guard<std::mutex> hold(lock);
+        if (!last_mips || last_serial != t.materials->serial() || !(last_palette == t.palette)) {
+            last_mips = std::make_shared<const MipSet>(build_mipmaps(*t.materials, t.palette));
+            last_serial = t.materials->serial();
+            last_palette = t.palette;
+        }
+        t.mips = last_mips;
+    }
     if (replaced) ++t.geometry_version;
     return replaced;
 }
