@@ -15,6 +15,13 @@ namespace {
 
 int chop(double v) { return static_cast<int>(v); }
 
+// The car model's outline where it has one (its extents then size the inertia).
+void use_outline(impacts::Body& b, const std::vector<std::array<int, 2>>& outline) {
+    if (outline.size() < 3) return;
+    b.outline = &outline;
+    impacts::outline_extents(outline, b.front, b.rear, b.half_w);
+}
+
 impacts::Body body_of(const Opponent& o) {
     impacts::Body b;
     b.x = o.pos_x;
@@ -26,6 +33,7 @@ impacts::Body body_of(const Opponent& o) {
     b.vx = double(o.speed) * o.dir_x + o.shove_x;
     b.vz = double(o.speed) * o.dir_z + o.shove_z;
     b.w = o.hit_yaw_rate;
+    use_outline(b, o.setup.outline);
     b.inv_i = impacts::inverse_inertia(b.front, b.rear, b.half_w) * impacts::kCarYawCpu;
     return b;
 }
@@ -41,6 +49,7 @@ impacts::Body body_of(const Car& p) {
     b.vx = double(p.speed) * std::sin(double(p.yaw)) + p.shove_x;
     b.vz = -double(p.speed) * std::cos(double(p.yaw)) + p.shove_z;
     b.w = p.yaw_rate;
+    use_outline(b, p.setup.outline);
     b.inv_i = impacts::inverse_inertia(b.front, b.rear, b.half_w) * impacts::kCarYawPlayer;
     return b;
 }

@@ -1,51 +1,121 @@
 #include "core/impacts.h"
 
+#include "core/model3d.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <string>
 
 namespace scr::impacts {
 namespace {
 
-struct Box {
-    double cx, cz;    // centre
-    double fx, fz;    // forward
-    double rx, rz;    // right
-    double hl, hw;    // half length, half width
-};
+using Pt = std::array<double, 2>;
 
-Box box_of(const Body& b) {
-    Box o;
-    o.fx = std::sin(b.yaw);
-    o.fz = -std::cos(b.yaw);
-    o.rx = std::cos(b.yaw);
-    o.rz = std::sin(b.yaw);
-    // local z is -forward: the box's middle is (front + rear) / 2 along it
-    const double mid = (b.front + b.rear) * 0.5;
-    o.cx = b.x - o.fx * mid;
-    o.cz = b.z - o.fz * mid;
-    o.hl = std::fabs(b.rear - b.front) * 0.5;
-    o.hw = b.half_w;
-    return o;
-}
-
-double radius_on(const Box& b, double ux, double uz) {
-    return b.hl * std::fabs(b.fx * ux + b.fz * uz) + b.hw * std::fabs(b.rx * ux + b.rz * uz);
-}
-
-bool inside(const Box& b, double px, double pz) {
-    const double dx = px - b.cx, dz = pz - b.cz;
-    return std::fabs(dx * b.fx + dz * b.fz) <= b.hl && std::fabs(dx * b.rx + dz * b.rz) <= b.hw;
-}
-
-void corners(const Box& b, double out[4][2]) {
-    const double s[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-    for (int i = 0; i < 4; ++i) {
-        out[i][0] = b.cx + b.fx * b.hl * s[i][0] + b.rx * b.hw * s[i][1];
-        out[i][1] = b.cz + b.fz * b.hl * s[i][0] + b.rz * b.hw * s[i][1];
+// The outline (or box) in the world.
+std::vector<Pt> world_points(const Body& b) {
+    const double c = std::cos(b.yaw), s = std::sin(b.yaw);
+    auto place = [&](double lx, double lz) { return Pt{b.x + lx * c - lz * s, b.z + lx * s + lz * c}; };
+    std::vector<Pt> out;
+    if (b.outline && b.outline->size() >= 3) {
+        for (const auto& p : *b.outline) out.push_back(place(p[0], p[1]));
+    } else {
+        out = {place(-b.half_w, b.front), place(b.half_w, b.front), place(b.half_w, b.rear), place(-b.half_w, b.rear)};
     }
+    return out;
+}
+
+double cross2(const Pt& o, const Pt& a, const Pt& b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); }
+
+bool inside(const std::vector<Pt>& poly, const Pt& p) {
+    bool neg = false, pos = false;
+    for (size_t i = 0; i < poly.size(); ++i) {
+        const double c = cross2(poly[i], poly[(i + 1) % poly.size()], p);
+        neg |= c < 0.0;
+        pos |= c > 0.0;
+        if (neg && pos) return false;
+    }
+    return true;
+}
+
+Pt centroid(const std::vector<Pt>& poly) {
+    Pt c{0, 0};
+    for (const Pt& p : poly) {
+        c[0] += p[0];
+        c[1] += p[1];
+    }
+    c[0] /= double(poly.size());
+    c[1] /= double(poly.size());
+    return c;
 }
 
 } // namespace
+
+std::vector<std::array<int, 2>> body_outline(const Model& car, int wheel_y) {
+    struct V { double x, y, z; };
+    std::vector<V> vs;
+    for (const Part& part : car.parts) {
+        const std::string& n = part.name;
+        if (n != "fauto" && n != "rauto" && n != "MV_mauto" && n != "fai") continue;
+        for (const Vec3i16& v : part.vertices)
+            vs.push_back({double(v.x) + part.offset[0], double(v.y) + part.offset[1], double(v.z) + part.offset[2]});
+    }
+    if (vs.size() < 3) return {};
+    double lo = vs[0].y, hi = vs[0].y;
+    for (const V& v : vs) {
+        lo = std::min(lo, v.y);
+        hi = std::max(hi, v.y);
+    }
+    // the bottom is the end nearer the wheels
+    const bool low_is_bottom = std::fabs(double(wheel_y) - lo) <= std::fabs(double(wheel_y) - hi);
+    const double band = (hi - lo) * kOutlineBand;
+    std::vector<Pt> pts;
+    for (const V& v : vs)
+        if (low_is_bottom ? v.y <= lo + band : v.y >= hi - band) pts.push_back({v.x, v.z});
+    if (pts.size() < 3) return {};
+    // convex hull (monotone chain), anticlockwise in (x, z)
+    std::sort(pts.begin(), pts.end());
+    pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+    if (pts.size() < 3) return {};
+    std::vector<Pt> h(pts.size() * 2);
+    size_t k = 0;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        while (k >= 2 && cross2(h[k - 2], h[k - 1], pts[i]) <= 0) --k;
+        h[k++] = pts[i];
+    }
+    for (size_t i = pts.size() - 1, t = k + 1; i > 0; --i) {
+        while (k >= t && cross2(h[k - 2], h[k - 1], pts[i - 1]) <= 0) --k;
+        h[k++] = pts[i - 1];
+    }
+    h.resize(k - 1);
+    // at most kOutlinePoints: drop the corner that cuts least off, one at a time
+    while (h.size() > size_t(kOutlinePoints)) {
+        size_t best = 0;
+        double area = 1e300;
+        for (size_t i = 0; i < h.size(); ++i) {
+            const double a = std::fabs(cross2(h[(i + h.size() - 1) % h.size()], h[i], h[(i + 1) % h.size()]));
+            if (a < area) {
+                area = a;
+                best = i;
+            }
+        }
+        h.erase(h.begin() + std::ptrdiff_t(best));
+    }
+    std::vector<std::array<int, 2>> out;
+    for (const Pt& p : h) out.push_back({int(std::lround(p[0])), int(std::lround(p[1]))});
+    return out;
+}
+
+void outline_extents(const std::vector<std::array<int, 2>>& o, double& front, double& rear, double& half_w) {
+    front = rear = half_w = 0;
+    if (o.empty()) return;
+    front = rear = o[0][1];
+    for (const auto& p : o) {
+        front = std::min(front, double(p[1]));
+        rear = std::max(rear, double(p[1]));
+        half_w = std::max(half_w, std::fabs(double(p[0])));
+    }
+}
 
 double inverse_inertia(double front, double rear, double half_w) {
     const double len = std::fabs(rear - front), wid = half_w * 2.0;
@@ -54,46 +124,62 @@ double inverse_inertia(double front, double rear, double half_w) {
 }
 
 bool find_contact(const Body& a, const Body& b, Contact& c) {
-    const Box A = box_of(a), B = box_of(b);
-    const double dx = B.cx - A.cx, dz = B.cz - A.cz;
-    const double axes[4][2] = {{A.fx, A.fz}, {A.rx, A.rz}, {B.fx, B.fz}, {B.rx, B.rz}};
+    const std::vector<Pt> A = world_points(a), B = world_points(b);
+    const Pt ca = centroid(A), cb = centroid(B);
     double best = 1e30, bx = 0, bz = 0;
-    for (const auto& ax : axes) {
-        const double d = dx * ax[0] + dz * ax[1];
-        const double overlap = radius_on(A, ax[0], ax[1]) + radius_on(B, ax[0], ax[1]) - std::fabs(d);
-        if (overlap <= 0.0) return false;
-        if (overlap < best) {
-            best = overlap;
-            const double s = d < 0.0 ? -1.0 : 1.0;
-            bx = ax[0] * s;
-            bz = ax[1] * s;
+    for (const std::vector<Pt>* poly : {&A, &B}) {
+        const std::vector<Pt>& P = *poly;
+        for (size_t i = 0; i < P.size(); ++i) {
+            const Pt& p0 = P[i];
+            const Pt& p1 = P[(i + 1) % P.size()];
+            double ax = -(p1[1] - p0[1]), az = p1[0] - p0[0];
+            const double l = std::sqrt(ax * ax + az * az);
+            if (l <= 0.0) continue;
+            ax /= l;
+            az /= l;
+            double amin = 1e300, amax = -1e300, bmin = 1e300, bmax = -1e300;
+            for (const Pt& q : A) {
+                const double d = q[0] * ax + q[1] * az;
+                amin = std::min(amin, d);
+                amax = std::max(amax, d);
+            }
+            for (const Pt& q : B) {
+                const double d = q[0] * ax + q[1] * az;
+                bmin = std::min(bmin, d);
+                bmax = std::max(bmax, d);
+            }
+            const double overlap = std::min(amax, bmax) - std::max(amin, bmin);
+            if (overlap <= 0.0) return false;
+            if (overlap < best) {
+                best = overlap;
+                const double s = (cb[0] - ca[0]) * ax + (cb[1] - ca[1]) * az < 0.0 ? -1.0 : 1.0;
+                bx = ax * s;
+                bz = az * s;
+            }
         }
     }
     c.nx = bx;
     c.nz = bz;
     c.depth = best;
-    // The contact point: the corners of each box inside the other, averaged; with none (the
-    // edges cross), between the two boxes' deepest corners along the normal.
-    double ca[4][2], cb[4][2];
-    corners(A, ca);
-    corners(B, cb);
+    // The contact point: the corners of each outline inside the other, averaged; with none (the
+    // edges cross), between the two outlines' deepest corners along the normal.
     double sx = 0, sz = 0;
     int n = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (inside(B, ca[i][0], ca[i][1])) { sx += ca[i][0]; sz += ca[i][1]; ++n; }
-        if (inside(A, cb[i][0], cb[i][1])) { sx += cb[i][0]; sz += cb[i][1]; ++n; }
-    }
+    for (const Pt& p : A)
+        if (inside(B, p)) { sx += p[0]; sz += p[1]; ++n; }
+    for (const Pt& p : B)
+        if (inside(A, p)) { sx += p[0]; sz += p[1]; ++n; }
     if (n > 0) {
         c.cx = sx / n;
         c.cz = sz / n;
     } else {
-        int ia = 0, ib = 0;
-        for (int i = 1; i < 4; ++i) {
-            if (ca[i][0] * bx + ca[i][1] * bz > ca[ia][0] * bx + ca[ia][1] * bz) ia = i;
-            if (cb[i][0] * bx + cb[i][1] * bz < cb[ib][0] * bx + cb[ib][1] * bz) ib = i;
-        }
-        c.cx = (ca[ia][0] + cb[ib][0]) * 0.5;
-        c.cz = (ca[ia][1] + cb[ib][1]) * 0.5;
+        size_t ia = 0, ib = 0;
+        for (size_t i = 1; i < A.size(); ++i)
+            if (A[i][0] * bx + A[i][1] * bz > A[ia][0] * bx + A[ia][1] * bz) ia = i;
+        for (size_t i = 1; i < B.size(); ++i)
+            if (B[i][0] * bx + B[i][1] * bz < B[ib][0] * bx + B[ib][1] * bz) ib = i;
+        c.cx = (A[ia][0] + B[ib][0]) * 0.5;
+        c.cz = (A[ia][1] + B[ib][1]) * 0.5;
     }
     return true;
 }

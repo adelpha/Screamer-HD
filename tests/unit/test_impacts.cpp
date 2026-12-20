@@ -5,6 +5,7 @@
 #include "core/dtr.h"
 #include "core/gamedata.h"
 #include "core/impacts.h"
+#include "core/model3d.h"
 #include "core/opponent.h"
 #include "core/sim_clock.h"
 #include "core/track.h"
@@ -105,6 +106,38 @@ TEST_CASE("impacts: a glancing wall hit keeps the speed, a straight one stops th
     im::resolve(b, wall, d, im::kWallRestitution, im::kWallFriction);
     CHECK(b.vz > 0.0);  // bounced back
     CHECK(b.vz < 15000.0 * 0.25);
+}
+
+TEST_CASE("impacts: a car's outline is the hull of its lower body, without the spoiler") {
+    scr::Model m;
+    scr::Part body;
+    body.name = "fauto";
+    // a body 600 wide and 1000 long from y -400 (roof) to 0 (sill); the wheels at y 0
+    for (int x : {-300, 300})
+        for (int z : {-500, 500})
+            for (int y : {-400, -100, 0}) body.vertices.push_back({int16_t(x), int16_t(y), int16_t(z)});
+    body.vertices.push_back({0, -50, -560});  // a bumper's nose
+    scr::Part spoiler;
+    spoiler.name = "rauto";
+    for (int x : {-400, 400}) spoiler.vertices.push_back({int16_t(x), -390, 600});  // high and wide: left out
+    spoiler.vertices.push_back({0, 0, 0});
+    m.parts = {body, spoiler};
+    const auto o = im::body_outline(m, 0);
+    REQUIRE(o.size() == 5);
+    double front, rear, half_w;
+    im::outline_extents(o, front, rear, half_w);
+    CHECK(front == -560);
+    CHECK(rear == 500);
+    CHECK(half_w == 300);
+    // two such cars side by side touch along their sides
+    im::Body a = car_at(0, 0, 0, 0), b = car_at(590, 0, 0, 0);
+    a.outline = b.outline = &o;
+    im::Contact c;
+    REQUIRE(im::find_contact(a, b, c));
+    CHECK(std::fabs(c.depth - 10.0) < 1e-6);
+    CHECK(c.nx > 0.99);
+    b.x = 610;
+    CHECK(!im::find_contact(a, b, c));
 }
 
 TEST_CASE("race: WEIGHTY collisions on MAP1 stay on the road and repeat exactly") {

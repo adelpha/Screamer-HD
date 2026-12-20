@@ -22,6 +22,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace scr {
 
@@ -55,6 +56,9 @@ struct CarSetup {
     // (part placements of flx/fli, blx/rli, frx/fri, brx/rri).
     std::array<std::array<int, 2>, 4> wheel_pos{};
     int wheel_y = 0;    // height of the wheel parts (bumper camera)
+    // (ours, WEIGHTY collisions) the body's outline seen from above: a convex polygon (x, z) round
+    // the lower part of the body parts (bumpers, wings, arches; not the roof or a spoiler)
+    std::vector<std::array<int, 2>> outline;
 };
 
 // CarData fields from a packed CARS_DATA record (0x40 bytes, see DtrFile::pack_section) and the

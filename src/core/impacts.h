@@ -20,7 +20,21 @@
 //
 // Units: map units and seconds; 1 m is about 212 units (the HUD's km/h is speed * 0.017).
 
+#include <array>
+#include <vector>
+
+namespace scr {
+struct Model;
+}
+
 namespace scr::impacts {
+
+// A car's outline from above (x, z in the car, convex, anticlockwise, at most kOutlinePoints):
+// the hull of the body parts' (fauto, rauto, MV_mauto, fai) vertices in the lower kOutlineBand
+// of the body's height (wheel_y tells which end is the bottom). Empty: none found.
+constexpr int kOutlinePoints = 16;
+constexpr double kOutlineBand = 0.6;
+std::vector<std::array<int, 2>> body_outline(const Model& car, int wheel_y);
 
 constexpr double kCarRestitution = 0.15;    // car against car
 constexpr double kCarFriction = 0.35;       // their rubbing (Coulomb, times the normal impulse)
@@ -51,11 +65,13 @@ constexpr float kCpuSpinOut = 1.1f;         // radians off the line: the CPU car
 constexpr float kCpuAvoidSpeed = 2500.0f;   // how fast a CPU car steers round the slower player
 constexpr double kSoundImpulse = 300.0;     // the crash sound from this normal impulse (units/s) up
 
-// A car as a box in the ground plane. It turns about (x, z), its position; along the car
-// local z runs from front (negative: forward is -z) to rear, across from -half_w to half_w.
+// A car in the ground plane: its outline (car coordinates; forward is -z), or without one a box
+// from front (negative) to rear along the car and from -half_w to half_w across. It turns about
+// (x, z), its position.
 struct Body {
     double x = 0, z = 0, yaw = 0;
     double front = 0, rear = 0, half_w = 0;
+    const std::vector<std::array<int, 2>>* outline = nullptr;
     double vx = 0, vz = 0, w = 0;   // velocity and yaw rate (rad/s)
     double inv_m = 1, inv_i = 0;
 };
@@ -72,7 +88,9 @@ struct Contact {
     double depth = 0;       // overlap along it
     double cx = 0, cz = 0;  // contact point
 };
-// Separating-axis test of the two boxes; true with the contact when they overlap.
+// The extents of an outline: front (min z), rear (max z) and half width (largest |x|).
+void outline_extents(const std::vector<std::array<int, 2>>& o, double& front, double& rear, double& half_w);
+// Separating-axis test of the two outlines (or boxes); true with the contact when they overlap.
 bool find_contact(const Body& a, const Body& b, Contact& c);
 
 // The impulse at contact c between a and b (b may have inv_m = inv_i = 0: a wall), applied to

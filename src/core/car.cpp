@@ -53,6 +53,7 @@ CarSetup car_setup(const uint8_t* d, const Model& model) {
                 s.wheel_pos[w] = {p.offset[0], p.offset[2]};
                 s.wheel_y = p.offset[1];
             }
+    s.outline = impacts::body_outline(model, s.wheel_y);
     return s;
 }
 
