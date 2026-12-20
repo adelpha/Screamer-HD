@@ -1473,11 +1473,17 @@ vec3 light_at(vec3 p, vec3 n, float sun, float obj, bool sheltered, bool cards, 
     // ground, which keeps half the sky's light off too)
     float amb_obj = car ? min(obj, smoothstep(-0.15, 0.1, ndl)) : obj;
     if (cards) ndl = 0.3 + 0.7 * abs(ndl);
+#ifdef ALL_BAKED  // (track_baked_prog: what has no patch gets no lamps' light; the code for it alone costs a lot)
+    float open = max(baked.a, 0.0);
+    vec3 lamps = max(baked.rgb, 0.0);
+#else
     float open = baked.a >= 0.0 ? baked.a : sheltered ? 0.0 : sky_open(p, n);
+    vec3 lamps = baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards);
+#endif
     vec3 amb = mix(u_light_ground, u_light_sky, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(0.5, 1.0, open);
     // (what moves keeps some of the sky's light off what is under it too)
     vec3 l = (amb * mix(1.0, amb_obj, 0.5) + u_light_sun * max(ndl, 0.0) * sun * obj) * (1.0 - u_lamps_only);
-    l += (baked.a >= 0.0 ? baked.rgb : lamps_at(p, n, cards)) * (1.0 - u_lamp_dim * open);  // (in the open the day outshines them)
+    l += lamps * (1.0 - u_lamp_dim * open);  // (in the open the day outshines them)
     l += floods_at(p, n, cards, baked.a >= 0.0) * (1.0 - u_lamp_dim * open);
     if (u_hl_n > 0) l += headlights_at(p, n, cards) * (1.0 - u_lamp_dim * open);
     vec3 k = max(l - 0.9, 0.0);
@@ -2283,6 +2289,10 @@ struct GlScene::Impl {
     SceneLoc track_again_loc;
     MeshLoc track_again_mesh_loc;
     GLint track_again_bloom = -1;
+    // The track once its light is baked: the same without the lamps' light worked out in the shader
+    GLuint track_baked_prog = 0;
+    SceneLoc track_baked_loc;
+    MeshLoc track_baked_mesh_loc;
     // The cube's faces in one go (draw_cube): the sky and the mesh with the vertex shader choosing
     // the layer, where the driver can do that
     GLuint layer_track_prog = 0, layer_sky_prog = 0;
@@ -3824,6 +3834,7 @@ struct GlScene::Impl {
         }
     };
     SkyLoc sky_loc, scene_sky_loc, track_sky_loc, layer_track_sky_loc, layer_sky_loc, object_sky_loc, layer_object_sky_loc;
+    SkyLoc track_again_sky_loc, track_baked_sky_loc;
     // the picture (multisampled: drawn in ms_fbo, then resolved into fbo's colour texture)
     GLuint fbo = 0, color = 0, depth = 0;
     GLuint ms_fbo = 0, ms_color = 0, ms_depth = 0;
@@ -3965,6 +3976,8 @@ struct GlScene::Impl {
         if (scene_prog) gl::DeleteProgram(scene_prog);
         if (sky_prog) gl::DeleteProgram(sky_prog);
         if (track_prog) gl::DeleteProgram(track_prog);
+        if (track_again_prog) gl::DeleteProgram(track_again_prog);
+        if (track_baked_prog) gl::DeleteProgram(track_baked_prog);
         if (layer_track_prog) gl::DeleteProgram(layer_track_prog);
         if (layer_sky_prog) gl::DeleteProgram(layer_sky_prog);
         if (mesh_buf[0]) gl::DeleteBuffers(3, mesh_buf);
@@ -6158,8 +6171,16 @@ bool GlScene::init() {
             if (d.track_again_prog) {
                 gl::UseProgram(d.track_again_prog);
                 d.track_again_loc.find(d.track_again_prog);
+                d.track_again_sky_loc.find(d.track_again_prog);
                 d.track_again_mesh_loc.find(d.track_again_prog);
                 d.track_again_bloom = gl::GetUniformLocation(d.track_again_prog, "u_bloom");
+            }
+            if (d.baked_ok && d.track_again_prog) d.track_baked_prog = gl::make_program("track baked", Impl::vertex_source(kTrackVs, false).c_str(), (version + "#define ALL_BAKED\n" + kSkyFunc + kSceneFs).c_str());
+            if (d.track_baked_prog) {
+                gl::UseProgram(d.track_baked_prog);
+                d.track_baked_loc.find(d.track_baked_prog);
+                d.track_baked_sky_loc.find(d.track_baked_prog);
+                d.track_baked_mesh_loc.find(d.track_baked_prog);
             }
             if (units >= kMeshUnit + 6) d.object_prog = gl::make_program("objects", Impl::vertex_source(kObjectVs, false).c_str(), (object_version + kSkyFunc + kSceneFs).c_str());
             if (d.object_prog) {
@@ -6954,7 +6975,9 @@ void GlScene::draw_picture(const SceneFrame& f) {
     if (mesh) {
         const prof::Zone z("mesh");
         d.ensure_mesh(*f.mesh);
-        uniforms(d.track_prog, d.track_loc, d.track_sky_loc);
+        const bool all_baked = d.track_baked_prog && d.baked && d.lighting > 0;
+        const GLuint track_prog = all_baked ? d.track_baked_prog : d.track_prog;
+        uniforms(track_prog, all_baked ? d.track_baked_loc : d.track_loc, all_baked ? d.track_baked_sky_loc : d.track_sky_loc);
         for (int i = 0; i < 3; ++i) {
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
             glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
@@ -6971,11 +6994,11 @@ void GlScene::draw_picture(const SceneFrame& f) {
             gl::Uniform1i(l.anim, f.anim_counter);
         };
         if (d.track_again_prog) {
-            uniforms(d.track_again_prog, d.track_again_loc, d.track_sky_loc);
+            uniforms(d.track_again_prog, d.track_again_loc, d.track_again_sky_loc);
             mesh_uniforms(d.track_again_mesh_loc);
-            gl::UseProgram(d.track_prog);
+            gl::UseProgram(track_prog);
         }
-        mesh_uniforms(d.track_mesh_loc);
+        mesh_uniforms(all_baked ? d.track_baked_mesh_loc : d.track_mesh_loc);
         d.mesh_first.clear();
         d.mesh_count.clear();
         size_t tris = 0;
