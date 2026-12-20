@@ -5119,7 +5119,7 @@ struct GlScene::Impl {
         parallel(mats.size(), [&](size_t mi) {
             for (size_t k = 0; k < 4; ++k) hit[mi] |= (mades[mi].uses[k] & changed[k]) ? 1 : 0;
             if (!hit[mi] || !pack || pack->empty() || !texture_replaceable(mats[mi])) return;
-            if (pack->find(texture_hash(*lib, mats[mi], to), mi < t.object_textures.size() ? t.object_textures[mi].key : 0) != mades[mi].hash) same = false;
+            if (pack->find(texture_hash(*lib, mats[mi], to), mi < t.object_textures.size() ? t.object_textures[mi].key : 0, t.map) != mades[mi].hash) same = false;
         });
         if (!same) return false;
         palette = to;
@@ -5269,7 +5269,7 @@ struct GlScene::Impl {
             parallel(mats.size(), [&](size_t mi) {
                 const Material& m = mats[mi];
                 if (!texture_replaceable(m)) return;
-                const uint64_t h = pack->find(texture_hash(*lib, m, palette), mi < t.object_textures.size() ? t.object_textures[mi].key : 0);
+                const uint64_t h = pack->find(texture_hash(*lib, m, palette), mi < t.object_textures.size() ? t.object_textures[mi].key : 0, t.map);
                 mades[mi].hash = h;
                 if (!h) return;
                 const int frames = texture_frames(m);
@@ -5481,7 +5481,7 @@ struct GlScene::Impl {
                 tf.layers = std::move(lay);
                 // (the menus' copy of a car, found by its name, can show another picture than the
                 // tracks' copy the layers were made over)
-                tf.own_picture = texture_hash(*lib, m, palette) == mades[mi].hash;
+                tf.own_picture = texture_hash(*lib, m, palette) == (mades[mi].hash & TexturePack::kHashBits);
                 add_tint_stats(tf);
                 tinted.push_back(std::move(tf));
             }
@@ -5898,7 +5898,7 @@ struct GlScene::Impl {
         pano_tex = make_texture_2d(GL_R8, bck->width, bck->height, GL_RED, GL_UNSIGNED_BYTE, bck->pixels.data());
         std::optional<RgbaImage> img;
         if (pack && !pack->empty())
-            if (const uint64_t hash = texture_hash(*bck, t.palette); pack->has(hash)) img = pack->load(hash);
+            if (const uint64_t hash = pack->find(texture_hash(*bck, t.palette), 0, t.map); hash) img = pack->load(hash);
         pano_replaced = img.has_value();
         if (pano_replaced) SDL_Log("hardware renderer: sky replaced (%dx%d)", img->width, img->height);
         else img = panorama_rgba(*bck, t.palette);

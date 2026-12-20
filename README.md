@@ -345,7 +345,16 @@ A car's or object's texture is named after the part of the model that uses it, s
 changes it on every track (each track's copy differs by a stray texel or so). Where a track has
 another picture of it (the night track's hoods of `AUTO00` and `AUTO05`, with their headlights
 open), that is written too, with the track in its name (`MV_mauto_02_paint1_MAP4_<hash>_f0.png`):
-it is replaced by a file of that name on that track, else by the one for every track. A track's
+it is replaced by a file of that name on that track, else by the one for every track.
+
+A track's name as a word of its own before the hash makes any file one for that track alone, also
+where the texture is the same on every track: `MV_mauto_01_paint1_MAP4_fadd85043b53_f0_fullbright.png`
+lights `AUTO01`'s lamps on MAP4 only. It works for pictures and for every layer (`_fullbright`,
+`_glow`, `_emit`, `_light`, `_bloom`, `_gloss`, `_tint<N>`, ...). On its track it wins over the file
+of that kind and frame for every track; what it has no file for comes from those. (As the first word
+it means nothing: `MAP4_m40_<hash>` serves every track with that texture.)
+
+A track's
 texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha. The
 translucent and darkening materials (glass, shadows, smoke) work through the palette's
 tables and cannot be replaced. The software renderer always draws the originals.

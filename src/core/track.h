@@ -106,6 +106,7 @@ struct ObjectTexture {
 std::vector<ObjectTexture> object_textures(const Archive& archive, const MaterialLibrary& lib);
 
 struct Track {
+    int map = 0;  // (ours) its number (MAP4: 4; 0: none)
     std::vector<Model> objects;
     std::vector<Placement> placements;
     uint64_t geometry_version = 0;  // (ours) counts up when what is drawn of it changes (track edits)

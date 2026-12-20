@@ -121,7 +121,7 @@ public:
     // (ours) TRACK_floodframe.png, anywhere in the folder, with its _bloom and _fullbright maps
     // (null: none, or it cannot be read).
     std::shared_ptr<const FloodFrame> load_flood_frame(const std::string& track) const;
-    size_t size() const { return files_.size(); }
+    size_t size() const { return size_; }  // (how many textures)
     const std::string& dir() const { return dir_; }
     // A replacement for the texture's frame (a file for that frame, else one for them all).
     bool has(uint64_t hash) const { return files_.count(hash) != 0; }
@@ -176,9 +176,16 @@ public:
     std::vector<std::pair<int, int>> layer_groups(uint64_t hash) const;
     // tints.txt
     const TintTable& tints() const { return tints_; }
+    // (ours) What the pack has for a texture on a track (Track::map): for_track(hash, track) where files
+    // are there for that track alone (its name in theirs before the hash, ..._MAP4_<hash>...), with
+    // the files for every track where there are none of its own; else the hash.
+    static constexpr uint64_t kHashBits = 0xffffffffffffull;
+    static uint64_t for_track(uint64_t hash, int track) { return hash | uint64_t(track) << 48; }
+    uint64_t on_track(uint64_t hash, int track) const { return track > 0 && has(for_track(hash, track)) ? for_track(hash, track) : hash; }
     // The material's replacement: by its colours, else by its object key (0: none).
-    uint64_t find(uint64_t colour_hash, uint64_t object_key) const {
-        return has(colour_hash) ? colour_hash : object_key && has(object_key) ? object_key : 0;
+    uint64_t find(uint64_t colour_hash, uint64_t object_key, int track = 0) const {
+        const uint64_t c = on_track(colour_hash, track), o = object_key ? on_track(object_key, track) : 0;
+        return has(c) ? c : o && has(o) ? o : 0;
     }
     std::optional<RgbaImage> load(uint64_t hash, int frame = 0) const;
     // The file a replacement would come from (empty if none).
@@ -190,6 +197,7 @@ private:
         return it != maps.end() && it->second.count(frame) > 0;
     }
     std::string dir_;
+    size_t size_ = 0;
     // per hash: the file for every frame (key -1: for all frames)
     std::map<uint64_t, std::map<int, std::string>> files_;
     // per hash and frame: the tint layers (group, file)
@@ -218,13 +226,14 @@ RgbaImage resample(const RgbaImage& img, int w, int h);
 // Parses "name_<hash>[_f<N>][_tint<N>|_notint|_gloss|_emit|_light|_glow|_fullbright|_bloom][_anything].png": the
 // hash, the frame (-1: none) and, if given, the layer (-1: none, 0: _notint, N: _tint<N>, kGlossLayer:
 // _gloss, kEmitLayer: _emit, kGlowLayer: _glow, kFullbrightLayer: _fullbright, kBloomLayer: _bloom,
-// kLightLayer: _light).
+// kLightLayer: _light); and the track it is for alone (MAP1 .. MAP9 as a word of its own between the
+// name's first and the hash: 1 .. 9, 0: every track).
 constexpr int kGlossLayer = 100;
 constexpr int kEmitLayer = 101;
 constexpr int kGlowLayer = 102;  // _glow
 constexpr int kFullbrightLayer = 103;  // _fullbright
 constexpr int kBloomLayer = 104;       // _bloom
 constexpr int kLightLayer = 105;       // _light
-bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr);
+bool parse_texture_name(const std::string& file_name, uint64_t& hash, int& frame, int* layer = nullptr, int* track = nullptr);
 
 } // namespace scr
