@@ -293,6 +293,8 @@ public:
     virtual void set_moon(bool /* on */) {}
     // (ours) A glow about the cars' brake lights while they brake: 0 off.
     virtual void set_brake_glow(float /* strength */) {}
+    // (ours) Lens flares about the cars' headlights (SceneFrame::headlights) that face the camera: 0 off.
+    virtual void set_headlight_flares(float /* strength */) {}
     // (ours) How strong the glow about the textures' glow maps (_bloom) is (0: none).
     virtual void set_bloom(float /* strength */) {}
     // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)

@@ -1918,6 +1918,69 @@ void main() {
 }
 )";
 
+// (ours) The headlights' lens flares (set_headlight_flares): about each headlight that faces the
+// camera a white-hot middle, a halo, a long thin streak across and a few rays at a slant, as a
+// camera's lens makes of a bright lamp in the dark. How much of each lamp shows is the last
+// picture's occlusion query of a square about it (kHeadTestFs, at the lamp's depth).
+constexpr const char* kHeadTestVs = R"(#version 330 core
+uniform vec4 u_rect;  // x0, y0, x1, y1 (-1..1)
+void main() {
+    gl_Position = vec4((gl_VertexID & 1) != 0 ? u_rect.z : u_rect.x, (gl_VertexID & 2) != 0 ? u_rect.w : u_rect.y, 0.0, 1.0);
+}
+)";
+constexpr const char* kHeadTestFs = R"(#version 330 core
+uniform float u_tz;   // the lamp's 1 / depth
+out vec4 o_color;
+float depth_value(float tz) {
+    float steps = floor(log2(max(tz, exp2(-40.0))) * 1386.64);
+    return (steps + 60000.0) / 131072.0;
+}
+void main() {
+    gl_FragDepth = depth_value(u_tz);
+    o_color = vec4(0.0);
+}
+)";
+constexpr const char* kHeadFlareVs = R"(#version 330 core
+uniform vec4 u_hf[32];   // x, y (pixels), its strength, radius (pixels)
+uniform vec2 u_size;
+flat out int v_id;
+out vec2 v_q;            // from the middle, in radii
+const vec2 kExt = vec2(18.0, 8.0);
+void main() {
+    int id = gl_VertexID / 6, k = gl_VertexID % 6;
+    vec2 c = vec2((k == 1 || k == 2 || k == 4) ? 1.0 : -1.0, (k == 2 || k == 4 || k == 5) ? 1.0 : -1.0);
+    v_q = c * kExt;
+    v_id = id;
+    vec2 p = u_hf[id].xy + v_q * u_hf[id].w;
+    gl_Position = vec4(p / u_size * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+constexpr const char* kHeadFlareFs = R"(#version 330 core
+uniform vec4 u_hf[32];
+flat in int v_id;
+in vec2 v_q;
+out vec4 o_color;
+const vec2 kExt = vec2(18.0, 8.0);
+float ray(vec2 q, float a, float width, float len) {
+    vec2 u = vec2(cos(a), sin(a));
+    float along = abs(dot(q, u)), across = abs(dot(q, vec2(-u.y, u.x)));
+    return exp(-across / (width * (1.0 + along * 0.12))) * exp(-along / len);
+}
+void main() {
+    vec2 q = v_q;
+    float r = length(q);
+    // the white-hot middle and its halo
+    float core = exp(-r * r * 1.4);
+    float halo = exp(-r * 1.1) * 0.45 + exp(-r * 0.35) * 0.07;
+    // the long thin streak across, thinning towards its ends, and the slanting rays
+    float streak = exp(-abs(q.y) * 5.0 / (1.0 + abs(q.x) * 0.06)) * exp(-abs(q.x) * 0.2) * 0.6;
+    float rays = (ray(q, 0.36, 0.09, 2.2) + ray(q, -0.36, 0.09, 2.2)) * 0.45 + (ray(q, 1.25, 0.07, 1.0) + ray(q, -1.25, 0.07, 1.0)) * 0.18;
+    float edge = 1.0 - smoothstep(0.7, 1.0, max(abs(q.x) / kExt.x, abs(q.y) / kExt.y));
+    vec3 c = vec3(1.0) * core * 1.3 + vec3(0.82, 0.9, 1.0) * halo + vec3(0.7, 0.8, 1.0) * (streak + rays);
+    o_color = vec4(c * edge * u_hf[v_id].z, 1.0);
+}
+)";
+
 // (ours) The sun's flare: where its disc shows (an occlusion query of a square of it at the sky's
 // depth), and over the picture a glow round it, a streak across and ghosts along the line from it
 // through the middle of the screen, as a camera's lens would make them.
@@ -4450,6 +4513,159 @@ struct GlScene::Impl {
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glDisable(GL_BLEND);
     }
+    // (ours) The headlights' lens flares (set_headlight_flares; 0: none): each lamp seen in the
+    // last picture where it was on the screen, how much of it showed (its query's), and this
+    // picture's (tested now, drawn over it from the last's showing of the one nearest it)
+    float head_flare = 1.0f;
+    static constexpr int kMaxFlares = 32;
+    struct HeadFlare {
+        float x, y, radius, amount;  // pixels; its strength before how much of it shows
+        float shows;                 // how much of it shows (eased from picture to picture)
+        double area;                 // its query's square: pixels times samples
+        bool tested;
+    };
+    std::vector<HeadFlare> flares_now, flares_last;
+    GLuint flare_test_prog = 0, head_flare_prog = 0, head_flare_query[kMaxFlares]{};
+    GLint flare_test_loc[2]{}, head_flare_loc[2]{};
+    bool head_flare_tried = false;
+    // (in the picture's framebuffer, after the cars, before the samples are averaged)
+    void test_headlights(const SceneFrame& f, int ns) {
+        flares_last.swap(flares_now);
+        flares_now.clear();
+        for (size_t i = 0; i < flares_last.size(); ++i) {
+            HeadFlare& l = flares_last[i];
+            if (!l.tested) continue;
+            GLint passed = 0;
+            gl::GetQueryObjectiv(head_flare_query[i], GL_QUERY_RESULT, &passed);
+            const float seen = l.area > 0 ? std::clamp(float(double(passed) / l.area), 0.0f, 1.0f) : 0.0f;
+            l.shows += (seen - l.shows) * 0.6f;
+        }
+        if (head_flare <= 0 || !f.headlights || !f.objects || !f.object_parts || f.backdrop) return;
+        if (!head_flare_tried) {
+            head_flare_tried = true;
+            flare_test_prog = gl::make_program("headlight test", kHeadTestVs, kHeadTestFs);
+            head_flare_prog = gl::make_program("headlight flare", kHeadFlareVs, kHeadFlareFs);
+            if (flare_test_prog) {
+                flare_test_loc[0] = gl::GetUniformLocation(flare_test_prog, "u_rect");
+                flare_test_loc[1] = gl::GetUniformLocation(flare_test_prog, "u_tz");
+            }
+            if (head_flare_prog) {
+                head_flare_loc[0] = gl::GetUniformLocation(head_flare_prog, "u_hf");
+                head_flare_loc[1] = gl::GetUniformLocation(head_flare_prog, "u_size");
+            }
+            if (flare_test_prog && head_flare_prog) gl::GenQueries(kMaxFlares, head_flare_query);
+        }
+        if (!head_flare_query[0]) return;
+        const Camera& cam = *f.cam;
+        const Mat3 v = view_matrix(cam);
+        const float scale = float(f.height) / 200.0f;
+        const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
+        // the eye (world axes, from the camera): the projection's, at 128 in front of the camera's middle
+        const float eye[3] = {v.m[2][0] * 128.0f, v.m[2][1] * 128.0f, v.m[2][2] * 128.0f};
+        const std::vector<float>& h = *f.headlights;
+        const std::vector<float>& parts = *f.object_parts;
+        const size_t n = h.size() / size_t(SceneFrame::kHeadlightFloats);
+        bool drawing = false;
+        for (size_t i = 0; i < n && flares_now.size() < size_t(kMaxFlares); ++i) {
+            const float* q = h.data() + i * size_t(SceneFrame::kHeadlightFloats);
+            const size_t oi = size_t(q[7]);
+            if (oi >= f.objects->size()) continue;
+            const SceneObject& o = (*f.objects)[oi];
+            if (!o.mesh || o.shadow_only || !o.in_view) continue;
+            const float to[3] = {eye[0] - q[0], eye[1] - q[1], eye[2] - q[2]};
+            const float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+            if (dist < 1.0f) continue;
+            // facing the camera: the way it shines (more level than its beam, which dips to the road)
+            float w[3] = {q[3], q[4] * 0.3f, q[5]};
+            const float wl = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            if (wl < 1e-4f) continue;
+            const float facing = (to[0] * w[0] + to[1] * w[1] + to[2] * w[2]) / (dist * wl);
+            float face = std::clamp((facing - 0.3f) / 0.6f, 0.0f, 1.0f);
+            face = face * face * (3.0f - 2.0f * face);
+            if (face <= 0) continue;
+            float s[3];
+            for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * q[0] + v.m[r][1] * q[1] + v.m[r][2] * q[2];
+            const float d = 128.0f - s[2];
+            if (d < 200.0f) continue;
+            const float x = float(f.width) * 0.5f - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
+            const float radius = std::clamp(fy * 9.0f / d, 1.2f, float(f.height) * 0.035f);
+            if (x < -radius * 18 || y < -radius * 8 || x > float(f.width) + radius * 18 || y > float(f.height) + radius * 8) continue;
+            // (dimmer far off, but never gone: a lamp in the dark flares however far it is)
+            const float amount = head_flare * face * std::clamp(std::sqrt(fy * 40.0f / d), 0.35f, 1.0f);
+            // (as near as the car's nearest part is drawn: see draw_brake_glows)
+            float bias = 0.0f;
+            const size_t np = o.mesh ? o.mesh->parts.size() : 0;
+            for (size_t pi = 0; pi < np; ++pi) {
+                const size_t base = (size_t(o.first_part) + pi) * size_t(SceneFrame::kObjectTexels) * 4;
+                if (base + 16 <= parts.size()) bias = std::max(bias, parts[base + 12]);
+            }
+            const float tz = 1.0f / std::max(1.0f, d - 40.0f - bias);
+            // how much of it showed in the last picture: the one there nearest it, if any was near
+            HeadFlare l{x, y, radius, amount, 0.0f, 0.0, false};
+            float best = std::max(24.0f, radius * 4.0f);
+            best *= best;
+            for (const HeadFlare& p : flares_last) {
+                const float dd = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+                if (dd < best) best = dd, l.shows = p.shows;
+            }
+            // a square of whole pixels about the lamp; only what is on the screen can show
+            const float half = std::max(1.5f, radius * 0.6f);
+            const float x0 = std::floor(x - half), y0 = std::floor(y - half), x1 = std::floor(x + half) + 1, y1 = std::floor(y + half) + 1;
+            l.area = double(x1 - x0) * double(y1 - y0) * double(std::max(ns, 1));
+            const float cx0 = std::max(x0, 0.0f), cy0 = std::max(y0, 0.0f), cx1 = std::min(x1, float(f.width)), cy1 = std::min(y1, float(f.height));
+            if (cx0 < cx1 && cy0 < cy1) {
+                if (!drawing) {
+                    drawing = true;
+                    gl::UseProgram(flare_test_prog);
+                    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                    glDisable(GL_BLEND);
+                    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+                    glDisable(GL_STENCIL_TEST);
+                    glEnable(GL_DEPTH_TEST);
+                    glDepthFunc(GL_GEQUAL);
+                    glDepthMask(GL_FALSE);
+                    gl::BindVertexArray(sky_vao);
+                }
+                gl::Uniform4f(flare_test_loc[0], cx0 / float(f.width) * 2 - 1, cy0 / float(f.height) * 2 - 1, cx1 / float(f.width) * 2 - 1, cy1 / float(f.height) * 2 - 1);
+                gl::Uniform1f(flare_test_loc[1], tz);
+                gl::BeginQuery(GL_SAMPLES_PASSED, head_flare_query[flares_now.size()]);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                gl::EndQuery(GL_SAMPLES_PASSED);
+                l.tested = true;
+            }
+            flares_now.push_back(l);
+        }
+        if (drawing) {
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glDepthMask(GL_TRUE);
+        }
+    }
+    // over the picture (its colour texture's framebuffer)
+    void draw_headlight_flares(const SceneFrame& f) {
+        if (!head_flare_prog || head_flare <= 0) return;
+        std::vector<float> data;
+        for (const HeadFlare& l : flares_now) {
+            const float a = l.amount * l.shows;
+            if (a > 0.003f) data.insert(data.end(), {l.x, l.y, a, l.radius});
+        }
+        if (data.empty()) return;
+        const gl::GpuZone z("headlight flares");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, f.width, f.height);
+        gl::UseProgram(head_flare_prog);
+        gl::Uniform4fv(head_flare_loc[0], GLsizei(data.size() / 4), data.data());
+        gl::Uniform2f(head_flare_loc[1], float(f.width), float(f.height));
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        gl::BindVertexArray(sky_vao);
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(data.size() / 4 * 6));
+        gl::BindVertexArray(0);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+    }
     double blur_time = 0;
     GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
     GLint blur_loc[8]{};
@@ -6049,6 +6265,7 @@ void GlScene::set_moon(bool on) {
     d_->moon = on;
 }
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
+void GlScene::set_headlight_flares(float strength) { d_->head_flare = std::max(0.0f, strength); }
 void GlScene::set_bloom(float strength) { d_->bloom_strength = std::max(0.0f, strength); }
 void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
 void GlScene::set_fresnel(float head_on, float glancing) {
@@ -7016,6 +7233,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
         glViewport(0, 0, f.width, f.height);
         d.draw_brake_glows(f);
+        if (!d.screen_pass) d.test_headlights(f, samples);
     }
     const bool blur = !cube && !d.screen_pass && mesh && d.blur_strength > 0 && d.ensure_blur();
     if (blur) {
@@ -7079,6 +7297,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
     if (blur) d.draw_blur(f);
     else if (!d.screen_pass) d.blur_have_prev = false;
     if (bloom) d.draw_bloom(f);
+    if (!cube && !d.screen_pass) d.draw_headlight_flares(f);
     if (flare) d.draw_flare(f);
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (cube) {
