@@ -737,9 +737,25 @@ struct LampTexels {
     int u0, v0, u1, v1;
 };
 constexpr LampTexels kLampTexels[] = {
-    // AUTO00: the lower lamps of its front (the key on MAP4, and on the tracks whose cars have no beams)
+    // (fauto's textures have two keys: on MAP4, and on the tracks whose cars have no beams)
+    // AUTO00: the lower lamps of its front
     {0xb601e2f98c17, 10, 7, 18, 9}, {0xb601e2f98c17, 55, 7, 63, 9},
     {0x99ddb73c2f71, 10, 7, 18, 9}, {0x99ddb73c2f71, 55, 7, 63, 9},
+    // AUTO01
+    {0xfadd85043b53, 3, 40, 11, 49}, {0xfadd85043b53, 58, 40, 66, 49},
+    // AUTO02
+    {0xd4bed42dfb73, 16, 22, 32, 31}, {0xd4bed42dfb73, 63, 22, 79, 31},
+    {0x805250f6ed25, 16, 22, 32, 31}, {0x805250f6ed25, 63, 22, 79, 31},
+    // AUTO03
+    {0xe6303c2e5acf, 4, 51, 14, 56}, {0xe6303c2e5acf, 39, 51, 49, 56},
+    // AUTO04
+    {0xf94c04e9d419, 2, 3, 11, 14},
+    {0x157030a638e1, 2, 3, 11, 14},
+    // AUTO05: the lower lamps of its front
+    {0xe3b2291ae739, 2, 4, 17, 7}, {0xe3b2291ae739, 46, 4, 61, 7},
+    {0x8f45a5e3eb75, 2, 4, 17, 7}, {0x8f45a5e3eb75, 46, 4, 61, 7},
+    // AUTO06
+    {0xc3d234f5456f, 23, 7, 34, 14},
 };
 
 // Where a headlight is painted on a car's nose (its part with the beams; x >= 0, the other side's is
@@ -762,7 +778,8 @@ bool Renderer::painted_lamp(const Part& part, std::array<float, 3>& at) const {
     for (const Face& f : part.faces) {
         const Material* m = lib.find(f.material);
         if (!m || m->type == 14 || m->width <= 0 || m->height <= 0) continue;
-        if (f.normal[2] < 820 || f.normal[1] > 8192) continue;  // (2.14, pointing in: facing forward, not down)
+        if (f.normal[2] <= 0) continue;  // (pointing in: facing forward)
+        const bool paint = f.normal[2] >= 820 && f.normal[1] <= 8192;  // (2.14: not nearly level, nor facing down)
         const size_t mi = size_t(m - lib.materials().data());
         const uint64_t key = mi < track_->object_textures.size() ? track_->object_textures[mi].key : 0;
         const int frames = std::max(1, texture_frames(*m));
@@ -790,6 +807,7 @@ bool Renderer::painted_lamp(const Part& part, std::array<float, 3>& at) const {
                         for (size_t j = 0; j < 3; ++j) marked[j] += area * double(s.p[j]);
                         marked[3] += area;
                     }
+                    if (!paint) continue;
                     s.light = 255;
                     for (const int frame : {2, 6}) {  // (each scheme's, not braking)
                         const auto& c = track_->palette[lib.texel(*m, tu, tv, frame % frames)];
