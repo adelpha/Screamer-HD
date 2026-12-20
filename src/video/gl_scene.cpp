@@ -2455,7 +2455,7 @@ struct GlScene::Impl {
     static constexpr double kStreetLampSize[3] = {60.0, 110.0, 20.0};
     static constexpr float kStreetLampRgb[3] = {1.0f, 0.82f, 0.59f};
     static constexpr float kStreetLampGain = 4000.0f;
-    static constexpr double kStreetLampFocus = 16.0;  // (a beam down: half as bright 17 degrees off)
+    static constexpr double kStreetLampFocus = 6.0;  // (a beam down: half as bright 28 degrees off)
     static constexpr float kFloodGain = 4000.0f;      // (ours) a floodlight of strength 1: about as bright as a street lamp
     std::vector<Lamp> lamps;
     bool lamps_ok = false;  // (the shader has them)
