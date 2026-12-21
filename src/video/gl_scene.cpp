@@ -171,7 +171,7 @@ uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
 uniform int u_probe_n;
 uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera), the way they look; two texels each
-uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows
+uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows (2: (ours) all of the track's, the SSAO's)
 uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
 flat out float v_emit;           // its emission map's layer (-1: none)
 flat out float v_bloom;          // (ours) its glow map's layer (-1: none)
@@ -217,7 +217,7 @@ void main() {
     vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
     vec4 t4 = texelFetch(u_tris, t + 4), t5 = texelFetch(u_tris, t + 5), t6 = texelFetch(u_tris, t + 6), t7 = texelFetch(u_tris, t + 7);
     int bits = int(t3.w), part = int(t4.w) * 4;
-    if (u_mask != 0 && (bits & 8192) == 0) { hide(); return; }  // (the motion blur's mask: the road alone)
+    if (u_mask == 1 && (bits & 8192) == 0) { hide(); return; }  // (the motion blur's mask: the road alone)
     vec3 origin = texelFetch(u_parts, part).xyz - u_cam;
     v_nz = vec3(0.0);
     v_iz = 1.0;
@@ -1707,6 +1707,15 @@ void main() {
     gl_FragDepth = depth_value(dz);
     if (u_mask != 0) {  // (drawn again: where it is what shows, half a step of depth to spare)
         gl_FragDepth += 0.5 / 131072.0;
+        if (u_mask == 2) {  // (ours) the SSAO's: the solid faces, not the holes of the see-through
+            if (mode >= 3) discard;
+            if (mode == 1 && (flags & 4) != 0) {
+                vec2 bu = uv;
+                if ((flags & 1) != 0) bu = clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
+                else bu -= size * floor(bu / size);
+                if (sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
+            }
+        }
         o_add = vec4(iz, 1.0, 0.0, 0.0);
         o_mul = vec4(0.0);
         return;
@@ -1902,6 +1911,103 @@ void main() {
         }
     }
     o_color = vec4(mix(c.rgb, sum / w, clamp(m.g, 0.0, 1.0)), c.a);
+}
+)";
+
+// (ours) SSAO: how much of what is round each pixel of the track (the mask: its 1 / z, 1 where it
+// shows) hides it, from the track's own depths. Samples over the half sphere off its face, within
+// u_radius (world units), turned pixel by pixel; those behind something nearer count, less the
+// further that is from the pixel.
+constexpr const char* kAoFs = R"(#version 330 core
+flat in int v_face;
+uniform sampler2D u_mask;
+uniform vec4 u_proj;  // cx, cy, fx, fy
+uniform vec2 u_size;
+uniform float u_radius, u_bias, u_far, u_power;
+uniform int u_samples;
+out vec4 o_color;
+float dist_at(ivec2 q) {
+    vec2 m = texelFetch(u_mask, clamp(q, ivec2(0), ivec2(u_size) - 1), 0).rg;
+    return m.g > 0.5 && m.r > 0.0 ? 1.0 / m.r : -1.0;
+}
+vec3 pos(vec2 s, float d) { return vec3((u_proj.x - s.x) * d / u_proj.z, (u_proj.y - s.y) * d / u_proj.w, -d); }
+vec3 side(vec3 p, float d, vec2 at, vec2 step, float d1, float d0, vec3 none) {
+    // (towards the neighbour nearer in depth: not across an edge)
+    if (d1 > 0.0 && (d0 <= 0.0 || abs(d1 - d) <= abs(d0 - d))) return pos(at + step, d1) - p;
+    if (d0 > 0.0) return p - pos(at - step, d0);
+    return none;
+}
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    float d = dist_at(px);
+    if (d <= 0.0 || d > u_far) { o_color = vec4(1.0); return; }
+    vec2 at = gl_FragCoord.xy;
+    vec3 p = pos(at, d);
+    vec3 ex = side(p, d, at, vec2(1.0, 0.0), dist_at(px + ivec2(1, 0)), dist_at(px - ivec2(1, 0)), vec3(-1.0, 0.0, 0.0));
+    vec3 ey = side(p, d, at, vec2(0.0, 1.0), dist_at(px + ivec2(0, 1)), dist_at(px - ivec2(0, 1)), vec3(0.0, -1.0, 0.0));
+    vec3 n = cross(ex, ey);
+    n = dot(n, n) > 1e-20 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+    if (dot(n, p) > 0.0) n = -n;  // (the side towards the eye)
+    float a = 6.2831853 * fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
+    vec3 tt = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
+    vec3 bb = cross(n, tt);
+    vec3 t2 = tt * cos(a) + bb * sin(a), b2 = bb * cos(a) - tt * sin(a);
+    float occ = 0.0;
+    for (int i = 0; i < u_samples; ++i) {
+        float fi = (float(i) + 0.5) / float(u_samples);
+        float phi = float(i) * 2.39996323;
+        float r = sqrt(fi);
+        vec3 h = t2 * (cos(phi) * r) + b2 * (sin(phi) * r) + n * sqrt(1.0 - fi);
+        float len = u_radius * mix(0.1, 1.0, fract(fi * 7.31 + a * 0.159));
+        vec3 s = p + h * len;
+        float sz = -s.z;
+        if (sz < 16.0) continue;
+        vec2 sp = vec2(u_proj.x - s.x * u_proj.z / sz, u_proj.y - s.y * u_proj.w / sz);
+        if (any(lessThan(sp, vec2(0.0))) || any(greaterThanEqual(sp, u_size))) continue;
+        float sd = dist_at(ivec2(sp));
+        if (sd <= 0.0) continue;
+        if (sz - sd > u_bias) occ += clamp(u_radius / max(abs(d - sd), 1e-3), 0.0, 1.0);
+    }
+    float ao = clamp(1.0 - occ / float(u_samples), 0.0, 1.0);
+    ao = mix(ao, 1.0, smoothstep(u_far * 0.6, u_far, d));
+    o_color = vec4(pow(ao, u_power));
+}
+)";
+// (ours) The SSAO blurred (4 x 4, not across depth) and put on the picture: its colour times it,
+// less where the picture is bright (lamps, lit windows)
+constexpr const char* kAoApplyFs = R"(#version 330 core
+flat in int v_face;
+uniform sampler2D u_ao, u_mask, u_color;
+uniform vec2 u_size;
+uniform float u_strength, u_keep;
+uniform int u_show;
+out vec4 o_color;
+float dist_at(ivec2 q) {
+    vec2 m = texelFetch(u_mask, clamp(q, ivec2(0), ivec2(u_size) - 1), 0).rg;
+    return m.g > 0.5 && m.r > 0.0 ? 1.0 / m.r : -1.0;
+}
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec4 c = texelFetch(u_color, px, 0);
+    float d = dist_at(px);
+    float ao = 1.0;
+    if (d > 0.0) {
+        float sum = 0.0, wsum = 0.0;
+        for (int y = -2; y < 2; ++y)
+            for (int x = -2; x < 2; ++x) {
+                ivec2 q = clamp(px + ivec2(x, y), ivec2(0), ivec2(u_size) - 1);
+                float sd = dist_at(q);
+                if (sd <= 0.0) continue;
+                float w = exp(-abs(sd - d) / (0.01 * d + 4.0));
+                sum += texelFetch(u_ao, q, 0).r * w;
+                wsum += w;
+            }
+        if (wsum > 0.0) ao = sum / wsum;
+    }
+    if (u_show != 0) { o_color = vec4(vec3(ao), 1.0); return; }
+    float lum = dot(c.rgb, vec3(0.3, 0.59, 0.11));
+    float k = u_strength * (1.0 - u_keep * smoothstep(0.45, 0.9, lum));
+    o_color = vec4(c.rgb * mix(1.0, ao, k), c.a);
 }
 )";
 
@@ -4097,6 +4203,7 @@ struct GlScene::Impl {
         fbo = color = depth = ms_fbo = ms_color = ms_depth = 0;
         free_blur();
         free_bloom();
+        free_ao();
         w = h = samples = 0;
         drawn = false;
     }
@@ -4843,6 +4950,112 @@ struct GlScene::Impl {
     }
     double blur_time = 0;
     GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
+    // (ours) SSAO (set_ssao): the track's 1 / z beside the picture (attachment 3), resolved into
+    // ao_mask; its occlusion into ao_tex; the picture copied into ao_copy to be darkened
+    SsaoSettings ssao;
+    GLuint ao_mask = 0, ao_ms_mask = 0, ao_mask_fbo = 0, ao_tex = 0, ao_fbo = 0, ao_copy = 0, ao_copy_fbo = 0, ao_prog = 0, ao_apply_prog = 0;
+    GLint ao_loc[7]{}, ao_apply_loc[4]{};
+    bool ao_ok = false;
+    void free_ao() {
+        for (GLuint* f : {&ao_mask_fbo, &ao_fbo, &ao_copy_fbo})
+            if (*f) gl::DeleteFramebuffers(1, f), *f = 0;
+        for (GLuint* x : {&ao_mask, &ao_tex, &ao_copy})
+            if (*x) glDeleteTextures(1, x), *x = 0;
+        if (ao_ms_mask) gl::DeleteRenderbuffers(1, &ao_ms_mask), ao_ms_mask = 0;
+        ao_ok = false;
+    }
+    bool ensure_ao() {
+        if (ao_ok) return true;
+        if (!fbo) return false;
+        ao_mask = make_texture_2d(GL_RG32F, w, h, GL_RG, GL_FLOAT, nullptr);
+        ao_tex = make_texture_2d(GL_R8, w, h, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+        ao_copy = make_texture_2d(GL_RGBA8, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        bool ok = true;
+        const std::pair<GLuint*, GLuint> targets[] = {{&ao_mask_fbo, ao_mask}, {&ao_fbo, ao_tex}, {&ao_copy_fbo, ao_copy}};
+        for (const auto& [fb, tex] : targets) {
+            gl::GenFramebuffers(1, fb);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, *fb);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        }
+        if (samples) {
+            gl::GenRenderbuffers(1, &ao_ms_mask);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, ao_ms_mask);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RG32F, w, h);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
+            gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_RENDERBUFFER, ao_ms_mask);
+        } else {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_TEXTURE_2D, ao_mask, 0);
+        }
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (ok && !ao_prog) {
+            ao_prog = gl::make_program("ssao", vertex_source(kSkyVs, false).c_str(), kAoFs);
+            ao_apply_prog = gl::make_program("ssao apply", vertex_source(kSkyVs, false).c_str(), kAoApplyFs);
+            if (ao_prog && ao_apply_prog) {
+                gl::UseProgram(ao_prog);
+                gl::Uniform1i(gl::GetUniformLocation(ao_prog, "u_mask"), 0);
+                const char* names[] = {"u_proj", "u_size", "u_radius", "u_bias", "u_far", "u_power", "u_samples"};
+                for (int i = 0; i < 7; ++i) ao_loc[i] = gl::GetUniformLocation(ao_prog, names[i]);
+                gl::UseProgram(ao_apply_prog);
+                gl::Uniform1i(gl::GetUniformLocation(ao_apply_prog, "u_color"), 0);
+                gl::Uniform1i(gl::GetUniformLocation(ao_apply_prog, "u_mask"), 1);
+                gl::Uniform1i(gl::GetUniformLocation(ao_apply_prog, "u_ao"), 2);
+                const char* names2[] = {"u_size", "u_strength", "u_keep", "u_show"};
+                for (int i = 0; i < 4; ++i) ao_apply_loc[i] = gl::GetUniformLocation(ao_apply_prog, names2[i]);
+            }
+        }
+        if (!ok || !ao_prog || !ao_apply_prog) {
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no SSAO");
+            free_ao();
+            ssao.on = false;
+            return false;
+        }
+        ao_ok = true;
+        return true;
+    }
+    // The occlusion worked out from the track's depths (resolved into ao_mask), then put on the picture.
+    void draw_ao(const SceneFrame& f) {
+        const gl::GpuZone z("ssao");
+        const Camera& cam = *f.cam;
+        const float scale = float(f.height) / 200.0f;
+        gl::BindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, ao_copy_fbo);
+        gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        gl::BindVertexArray(sky_vao);
+        glViewport(0, 0, f.width, f.height);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, ao_fbo);
+        gl::UseProgram(ao_prog);
+        gl::Uniform4f(ao_loc[0], float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+        gl::Uniform2f(ao_loc[1], float(f.width), float(f.height));
+        gl::Uniform1f(ao_loc[2], ssao.radius);
+        gl::Uniform1f(ao_loc[3], ssao.bias);
+        gl::Uniform1f(ao_loc[4], ssao.reach);
+        gl::Uniform1f(ao_loc[5], ssao.power);
+        gl::Uniform1i(ao_loc[6], std::clamp(ssao.samples, 4, 64));
+        gl::ActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, ao_mask);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        gl::UseProgram(ao_apply_prog);
+        gl::Uniform2f(ao_apply_loc[0], float(f.width), float(f.height));
+        gl::Uniform1f(ao_apply_loc[1], ssao.strength);
+        gl::Uniform1f(ao_apply_loc[2], ssao.keep_bright);
+        gl::Uniform1i(ao_apply_loc[3], ssao.show ? 1 : 0);
+        gl::ActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, ao_tex);
+        gl::ActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, ao_mask);
+        gl::ActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, ao_copy);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        gl::BindVertexArray(0);
+    }
+
     GLint blur_loc[8]{};
     bool blur_ok = false, blur_have_prev = false;
     Camera blur_prev{};
@@ -6465,6 +6678,10 @@ void GlScene::set_moon(bool on) {
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
 void GlScene::set_headlight_flares(float strength) { d_->head_flare = std::max(0.0f, strength); }
 void GlScene::set_bloom(float strength) { d_->bloom_strength = std::max(0.0f, strength); }
+void GlScene::set_ssao(const SsaoSettings& s) {
+    if (!s.on && d_->ssao.on) d_->free_ao();
+    d_->ssao = s;
+}
 void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
 void GlScene::set_fresnel(float head_on, float glancing) {
     d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
@@ -7507,6 +7724,37 @@ void GlScene::draw_picture(const SceneFrame& f) {
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
         gl::DrawBuffers(1, &picture_buffer);
     }
+    const bool ao = !cube && !d.screen_pass && !f.backdrop && mesh && d.ssao.on && d.ensure_ao();
+    if (ao) {
+        // (ours) the track's 1 / z where it is what shows, beside the picture: the SSAO's
+        const gl::GpuZone z("ssao mask");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        glViewport(0, 0, f.width, f.height);
+        const GLenum ao_buffer = GL_COLOR_ATTACHMENT3;
+        gl::DrawBuffers(1, &ao_buffer);
+        const float zero[4] = {0, 0, 0, 0};
+        gl::ClearBufferfv(GL_COLOR, 0, zero);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        d.bind_scene_textures();
+        gl::UseProgram(d.track_again_prog ? d.track_again_prog : d.track_prog);
+        const GLint mask_loc = d.track_again_prog ? d.track_again_mesh_loc.mask : d.track_mesh_loc.mask;
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::Uniform1i(mask_loc, 2);
+        gl::BindVertexArray(d.sky_vao);
+        gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
+        gl::Uniform1i(mask_loc, 0);
+        const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
+        gl::DrawBuffers(1, &picture_buffer);
+    }
     const bool flare = !cube && !d.screen_pass && !f.backdrop && d.sun_disc > 0 && !d.moon;
     if (flare) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
@@ -7537,7 +7785,14 @@ void GlScene::draw_picture(const SceneFrame& f) {
             gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
         }
+        if (ao) {
+            glReadBuffer(GL_COLOR_ATTACHMENT3);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.ao_mask_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
     }
+    if (ao) d.draw_ao(f);
     if (blur) d.draw_blur(f);
     else if (!d.screen_pass) d.blur_have_prev = false;
     if (bloom) d.draw_bloom(f);

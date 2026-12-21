@@ -95,6 +95,8 @@ struct Options {
     float headlight_reach = 18000.0f;  // --headlight-reach UNITS: how far the headlights reach
     bool headlights = true;         // --headlights on|off: the night track's cars' headlights as lights, with the lighting (hardware renderer)
     float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
+    scr::SsaoSettings ssao;         // --ssao on|off|show, --ssao-settings: (ours) the hardware renderer's SSAO (F7: its settings; SSAO.TXT)
+    bool ssao_given = false;        // (on the command line: SSAO.TXT neither read nor written)
     float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
     float fresnel[2] = {0.4f, 0.7f};  // --fresnel <head-on>[,<glancing>]|off: the paint's reflection head on (times its amount) and at a glancing angle
     float lighting = 1.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
@@ -512,6 +514,16 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.headlight_reach = std::strtof(next("--headlight-reach"), nullptr);
         } else if (a == "--headlights") {
             o.headlights = std::string(next("--headlights")) != "off";
+        } else if (a == "--ssao") {
+            const std::string v = next("--ssao");
+            o.ssao.on = v != "off";
+            o.ssao.show = v == "show";
+            o.ssao_given = true;
+        } else if (a == "--ssao-settings") {
+            // radius,strength,power,bias,far,keep_bright,samples (any left out: as they are)
+            scr::SsaoSettings& s = o.ssao;
+            std::sscanf(next("--ssao-settings"), "%f,%f,%f,%f,%f,%f,%d", &s.radius, &s.strength, &s.power, &s.bias, &s.reach, &s.keep_bright, &s.samples);
+            o.ssao_given = true;
         } else if (a == "--bloom") {
             const std::string v = next("--bloom");
             o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -2196,6 +2208,31 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     auto prof_last = std::chrono::steady_clock::now();
     bool layer_ready = false;  // the layer over the hardware renderer's scene shows the race's last step
     bool show_perf = opt.hold.find("perfgraph") != std::string::npos;  // F11 (--hold perfgraph: headless checks)
+    // (ours) F7: the SSAO's settings, kept in SSAO.TXT beside CHOICE.DAT (a line: on or off, then
+    // radius strength power bias far keep_bright samples); --hold ssaopanel shows them (headless checks)
+    bool ssao_panel = opt.hold.find("ssaopanel") != std::string::npos;
+    int ssao_row = 0;
+    constexpr int kSsaoRows = 10;
+    const std::string ssao_path = opt.ssao_given || shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SSAO.TXT").string();
+    if (!ssao_path.empty()) {
+        static bool ssao_read = false;  // (once a run: then as F7 left it)
+        if (!ssao_read) {
+            ssao_read = true;
+            std::ifstream in(ssao_path);
+            std::string onoff;
+            scr::SsaoSettings s;
+            if (in >> onoff >> s.radius >> s.strength >> s.power >> s.bias >> s.reach >> s.keep_bright >> s.samples) {
+                s.on = onoff == "on";
+                opt.ssao = s;
+            }
+        }
+    }
+    const auto save_ssao = [&]() {
+        if (ssao_path.empty()) return;
+        std::ofstream out(ssao_path);
+        const scr::SsaoSettings& s = opt.ssao;
+        out << (s.on ? "on" : "off") << ' ' << s.radius << ' ' << s.strength << ' ' << s.power << ' ' << s.bias << ' ' << s.reach << ' ' << s.keep_bright << ' ' << s.samples << '\n';
+    };
     if (opt.perf || show_perf || !opt.profile.empty()) scr::prof::enable(!opt.profile.empty());
     auto prof_report_at = prof_last + std::chrono::seconds(5);
     auto mark = [&](scr::prof::Section sec) {
@@ -2299,6 +2336,39 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     // F11: the profiler's graph and times over the picture (ours)
                     show_perf = !show_perf;
                     if (show_perf) scr::prof::enable();
+                    break;
+                }
+                if (track && !menu && !editing && !ev.key.repeat && ev.key.key == SDLK_F7) {
+                    // F7: the SSAO's settings over the picture (ours)
+                    ssao_panel = !ssao_panel;
+                    break;
+                }
+                if (ssao_panel && !editing &&
+                    (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ||
+                     ev.key.scancode == SDL_SCANCODE_MINUS || ev.key.scancode == SDL_SCANCODE_EQUALS)) {
+                    // [ ] pick a line, - = change it (Shift: more, Ctrl: less)
+                    const SDL_Scancode sc = ev.key.scancode;
+                    if (sc == SDL_SCANCODE_LEFTBRACKET) ssao_row = (ssao_row + kSsaoRows - 1) % kSsaoRows;
+                    else if (sc == SDL_SCANCODE_RIGHTBRACKET) ssao_row = (ssao_row + 1) % kSsaoRows;
+                    else {
+                        const float dir = sc == SDL_SCANCODE_EQUALS ? 1.0f : -1.0f;
+                        const SDL_Keymod mods = SDL_GetModState();
+                        const float m = (mods & SDL_KMOD_SHIFT) ? 5.0f : (mods & SDL_KMOD_CTRL) ? 0.2f : 1.0f;
+                        scr::SsaoSettings& s = opt.ssao;
+                        switch (ssao_row) {
+                        case 0: s.on = !s.on; break;
+                        case 1: s.radius = std::clamp(s.radius + dir * m * 25.0f, 10.0f, 5000.0f); break;
+                        case 2: s.strength = std::clamp(s.strength + dir * m * 0.05f, 0.0f, 1.0f); break;
+                        case 3: s.power = std::clamp(s.power + dir * m * 0.1f, 0.2f, 6.0f); break;
+                        case 4: s.bias = std::clamp(s.bias + dir * m * 2.0f, 0.0f, 500.0f); break;
+                        case 5: s.reach = std::clamp(s.reach + dir * m * 2000.0f, 1000.0f, 200000.0f); break;
+                        case 6: s.keep_bright = std::clamp(s.keep_bright + dir * m * 0.05f, 0.0f, 1.0f); break;
+                        case 7: s.samples = std::clamp(s.samples + int(dir) * ((mods & SDL_KMOD_SHIFT) ? 8 : 2), 4, 64); break;
+                        case 8: s.show = !s.show; break;
+                        case 9: s = scr::SsaoSettings{true}; break;
+                        }
+                        save_ssao();
+                    }
                     break;
                 }
                 if (track && !menu && !ev.key.repeat && ev.key.key == SDLK_F10) {
@@ -3129,6 +3199,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_headlight_flares(opt.headlight_flares);
                     hw_sink->set_bloom(opt.bloom);
+                    hw_sink->set_ssao(opt.ssao);
                     hw_sink->set_self_shadow(opt.self_shadow);
                     hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
                     hw_sink->set_lighting(opt.lighting, opt.lamps_only);
@@ -3789,6 +3860,28 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         scr::draw_overlay_text(fb, 4 * ts, ty + 10 * ts, buf, edit_colors.selected, edit_colors.shadow, ts);
                     }
                 }
+            if (ssao_panel && track && !editing && !keep_layer) {
+                // F7's panel (ours): the SSAO's settings, the picked one marked
+                const scr::TrackEditor::Colors colors = scr::overlay_colors(track->palette);
+                const scr::SsaoSettings& s = opt.ssao;
+                char lines[kSsaoRows][96];
+                std::snprintf(lines[0], 96, "SSAO %s", s.on ? "ON" : "OFF");
+                std::snprintf(lines[1], 96, "RADIUS %.0f", double(s.radius));
+                std::snprintf(lines[2], 96, "STRENGTH %.2f", double(s.strength));
+                std::snprintf(lines[3], 96, "CONTRAST %.1f", double(s.power));
+                std::snprintf(lines[4], 96, "BIAS %.0f", double(s.bias));
+                std::snprintf(lines[5], 96, "DISTANCE %.0f", double(s.reach));
+                std::snprintf(lines[6], 96, "SPARE BRIGHT %.2f", double(s.keep_bright));
+                std::snprintf(lines[7], 96, "SAMPLES %d", s.samples);
+                std::snprintf(lines[8], 96, "SHOW ONLY THE SSAO %s", s.show ? "ON" : "OFF");
+                std::snprintf(lines[9], 96, "BACK TO THE DEFAULTS");
+                const int ts = std::max(1, fb.height() / 300);
+                int ty = fb.height() - (kSsaoRows + 2) * 10 * ts;
+                scr::draw_overlay_text(fb, 4 * ts, ty, opt.hardware ? "F7 CLOSES   [ ] PICK   - = CHANGE (SHIFT MORE, CTRL LESS)" : "SSAO: HARDWARE RENDERER ONLY", colors.corner, colors.shadow, ts);
+                ty += 12 * ts;
+                for (int i = 0; i < kSsaoRows; ++i, ty += 10 * ts)
+                    scr::draw_overlay_text(fb, 4 * ts, ty, std::string(i == ssao_row ? "* " : "  ") + lines[i], i == ssao_row ? colors.hover : colors.corner, colors.shadow, ts);
+            }
                 if (view_note_timer > 0.0f && hud && !keep_layer) {
                     // F9's note: the new view distance
                     if (step) view_note_timer -= clock.frame_time();

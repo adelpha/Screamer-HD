@@ -402,6 +402,20 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 The model is drawn wherever the track places the object, by both renderers (the software one in the
 track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
 
+#### Ambient occlusion (SSAO)
+
+The hardware renderer can darken the track where what is round it hides it: the ground under
+trees, the foot of walls and kerbs. It is off unless turned on. **F7** (in a race or in photo
+mode) shows its settings over the picture: `[` and `]` pick a line, `-` and `=` change it
+(Shift more, Ctrl less). The lines: SSAO on or off; RADIUS, how far round each point is looked
+at (in the track's units: the road is about 2000 to 4000 across); STRENGTH, how much it darkens;
+CONTRAST, darker in the tight corners; BIAS, what is less than this nearer does not count;
+DISTANCE, none past this far away; SPARE BRIGHT, lamps and lit windows darkened less; SAMPLES
+per pixel (more: smoother, slower); SHOW ONLY THE SSAO, the occlusion alone in grey for tuning;
+and BACK TO THE DEFAULTS. They are kept in `SSAO.TXT` beside `CHOICE.DAT`. On the command line:
+`--ssao on|off|show` and `--ssao-settings radius,strength,contrast,bias,distance,spare,samples`
+(then `SSAO.TXT` is neither read nor written). It covers the track and its scenery, not the cars.
+
 #### Reflections and highlights
 
 With the hardware renderer the cars reflect the world: a cube of the track around the player's
