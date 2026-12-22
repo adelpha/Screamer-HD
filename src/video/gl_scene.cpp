@@ -1709,12 +1709,26 @@ void main() {
         gl_FragDepth += 0.5 / 131072.0;
         if (u_mask == 2) {  // (ours) the SSAO's: the solid faces, not the holes of the see-through
             if (mode >= 3) discard;
-            if (mode == 1 && (flags & 4) != 0) {
+            // (and how much it glows: its emission map's colour or full brightness, its glow map's;
+            // that much of it is left out of the SSAO)
+            float glows = 0.0;
+            if ((flags & 4) != 0) {
                 vec2 bu = uv;
                 if ((flags & 1) != 0) bu = clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
                 else bu -= size * floor(bu / size);
-                if (sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
+                if (mode == 1 && sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
+                if (v_emit >= 0.0) {
+                    vec4 e = sample_group(group, vec3(bu / v_layer, v_emit), gx, gy);
+                    glows = max(e.a, max(e.r, max(e.g, e.b)));
+                }
+                if (v_bloom >= 0.0) {
+                    vec4 b = sample_group(group, vec3(bu / v_layer, v_bloom), gx, gy);
+                    glows = max(glows, max(b.r, max(b.g, b.b)) * b.a);
+                }
             }
+            o_add = vec4(iz, 1.0, clamp(glows, 0.0, 1.0), 0.0);
+            o_mul = vec4(0.0);
+            return;
         }
         o_add = vec4(iz, 1.0, 0.0, 0.0);
         o_mul = vec4(0.0);
@@ -1974,7 +1988,8 @@ void main() {
 }
 )";
 // (ours) The SSAO blurred (4 x 4, not across depth) and put on the picture: its colour times it,
-// less where the picture is bright (lamps, lit windows)
+// none where it glows (by as much as its emission, full-brightness or glow maps say), less where
+// the picture is bright (lamps, lit windows)
 constexpr const char* kAoApplyFs = R"(#version 330 core
 flat in int v_face;
 uniform sampler2D u_ao, u_mask, u_color;
@@ -2006,7 +2021,9 @@ void main() {
     }
     if (u_show != 0) { o_color = vec4(vec3(ao), 1.0); return; }
     float lum = dot(c.rgb, vec3(0.3, 0.59, 0.11));
-    float k = u_strength * (1.0 - u_keep * smoothstep(0.45, 0.9, lum));
+    // (what glows (its emission, full-brightness or glow map) left out by as much as it glows)
+    float glows = texelFetch(u_mask, px, 0).b;
+    float k = u_strength * (1.0 - glows) * (1.0 - u_keep * smoothstep(0.45, 0.9, lum));
     o_color = vec4(c.rgb * mix(1.0, ao, k), c.a);
 }
 )";
@@ -4967,7 +4984,7 @@ struct GlScene::Impl {
     bool ensure_ao() {
         if (ao_ok) return true;
         if (!fbo) return false;
-        ao_mask = make_texture_2d(GL_RG32F, w, h, GL_RG, GL_FLOAT, nullptr);
+        ao_mask = make_texture_2d(GL_RGBA32F, w, h, GL_RGBA, GL_FLOAT, nullptr);
         ao_tex = make_texture_2d(GL_R8, w, h, GL_RED, GL_UNSIGNED_BYTE, nullptr);
         ao_copy = make_texture_2d(GL_RGBA8, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         bool ok = true;
@@ -4981,7 +4998,7 @@ struct GlScene::Impl {
         if (samples) {
             gl::GenRenderbuffers(1, &ao_ms_mask);
             gl::BindRenderbuffer(GL_RENDERBUFFER, ao_ms_mask);
-            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RG32F, w, h);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA32F, w, h);
             gl::BindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
             gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_RENDERBUFFER, ao_ms_mask);
         } else {
