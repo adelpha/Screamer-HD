@@ -1174,9 +1174,15 @@ float csm_at(int i, vec3 q, vec3 n) {
     // (looked up from off the surface, the further the more the sun grazes it, so that it does not
     // shade itself; in place of a slope-scaled offset in the shadow map, which pushed the walls the
     // sun grazes back past the walls they meet: a lit strip along the join)
-    float ndl = abs(dot(n, u_sun));
+    // Only half a texel of it along the normal: the rest towards the sun, which moves where the
+    // point is looked up in the picture not at all, only how near the sun it seems. All of it along
+    // the normal moved the shadows across the ground by many texels, more in each cascade than in
+    // the one before (a low sun: some hundreds of units in the far ones), so they jumped about as
+    // the camera came nearer and a nearer cascade took over.
+    vec3 l = normalize(vec3(u_sun.x, max(u_sun.y, 0.05), u_sun.z));
+    float ndl = abs(dot(n, l));
     float slope = sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05);
-    vec4 c = u_csm_mat[i] * vec4(q + n * u_csm_texel[i] * (1.0 + min(1.5 * slope, 10.0)), 1.0);
+    vec4 c = u_csm_mat[i] * vec4(q + (n * 0.5 + l * min(1.0 + 2.5 * slope, 12.0)) * u_csm_texel[i], 1.0);
     vec3 t = c.xyz * 0.5 + 0.5;
     if (any(lessThan(t.xy, vec2(0.0))) || any(greaterThan(t.xy, vec2(1.0)))) return 1.0;
     float texel = 1.0 / float(textureSize(u_csm, 0).x);
