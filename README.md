@@ -443,6 +443,11 @@ alpha (if it has transparent texels) saying how strong. Only what can be seen gl
 is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
 `--bloom off|on|<strength>`).
 
+Where an animated texture has both a map for one frame and one for all frames (`MAP4_m169_<hash>_f3_fullbright.png`
+and `MAP4_m169_<hash>_fullbright.png`), that frame gets the two together: `_fullbright` and `_bloom` where
+either is, `_emit` and `_light` the frame's where it glows and the other's elsewhere, `_gloss` the frame's
+over the other's. The frames without one of their own get the one for all frames as it is.
+
 On a car `_bloom` is for what always glows, on every track, such as the thruster at the back of
 `AUTO06`: one map for each of its pictures (`MV_mauto_37_<hash>_f0_bloom.png`: braking, `_f2`: not
 braking, `_f3`: not braking and slow), each in its picture's colours, and the halo changes with them. In
