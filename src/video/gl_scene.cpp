@@ -3384,6 +3384,7 @@ struct GlScene::Impl {
     // (ours) the cars' headlights this picture (SceneFrame::headlights; none in the cube's faces)
     static constexpr int kMaxHeadlights = 16;
     static constexpr float kHeadlightPower = 1.2e7f;
+    static constexpr float kHeadlightOut = 12.0f;  // (how far in front of its lamp a headlight shines from)
     float hl_reach = 18000.0f;  // (--headlight-reach)
     int hl_now = 0;
     int hl_cast = 1;       // (set_headlight_shadows) whose cast shadows: none's, the player's car's, and
@@ -7326,7 +7327,10 @@ void GlScene::draw_picture(const SceneFrame& f) {
         for (size_t k = 0; k < order.size() && d.hl_now < Impl::kMaxHeadlights; ++k) {
             const float* q = h.data() + std::get<2>(order[k]) * size_t(SceneFrame::kHeadlightFloats);
             float* o = d.hl_data + d.hl_now * 8;
-            o[0] = q[0], o[1] = q[1], o[2] = q[2], o[3] = Impl::kHeadlightPower;
+            // (from the lamp on the car's nose, a little in front of it, not from the near end of
+            // the original's beam well ahead of the car: so what is beside its nose is lit too)
+            for (int c = 0; c < 3; ++c) o[c] = q[8 + c] + q[3 + c] * Impl::kHeadlightOut;
+            o[3] = Impl::kHeadlightPower;
             o[4] = q[3], o[5] = q[4], o[6] = q[5], o[7] = d.hl_reach;
             d.hl_object[d.hl_now] = int(q[7]);
             ++d.hl_now;
