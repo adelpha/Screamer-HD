@@ -285,7 +285,7 @@ void print_usage() {
         "  --headlight-shadow-quality low|medium|high  (default medium)\n"
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
         "  --flood-car-shadows off|N  the cars' shadows from the floodlights (LIGHTS.TXT), from at most N of the\n"
-        "                       lights on each car (hardware renderer, default 3)\n"
+        "                       rows of lights on each car, one shadow a row (hardware renderer, default 3)\n"
         "  --headlight-flares on|off|S  lens flares about the headlights that face you, S times as strong (default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"

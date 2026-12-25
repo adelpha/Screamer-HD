@@ -496,8 +496,9 @@ textures folder (it goes with the textures) and one beside CHOICE.DAT (your own;
 track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
 shadows sharp enough for a fence's bars (a shadow map for each of a track's first 32; further
 ones are baked with the other lamps), and the cars as they pass. The cars cast shadows from them
-too, onto the track and onto each other: each car near the camera from the 3 brightest lights on it
-(`--flood-car-shadows N` for another number, `off` for none). A line a light, `#` for a comment:
+too, onto the track and onto each other: each car near the camera from the 3 brightest rows of lights
+on it, each row casting one shadow as if from a light in its middle (a light of no row: from itself;
+`--flood-car-shadows N` for another number, `off` for none). A line a light, `#` for a comment:
 
     TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
 

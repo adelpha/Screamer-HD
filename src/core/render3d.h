@@ -321,7 +321,7 @@ public:
     // (ours) whose headlights cast shadows: 0 none's, 1 the player's car's, 2 and 3 also the nearest 2 and 4
     // other cars', 4 all; quality 0 .. 2 (--headlight-shadows, --headlight-shadow-quality)
     virtual void set_headlight_shadows(int, int) {}
-    // (ours) the cars' shadows from the floodlights: from how many of the lights on each car at most (0: none;
+    // (ours) the cars' shadows from the floodlights: from how many of the rows of lights on each car at most (0: none;
     // --flood-car-shadows)
     virtual void set_flood_car_shadows(int) {}
     // (ours) the picture of the floodlights' rig (TexturePack::load_flood_frame; null: none): the two

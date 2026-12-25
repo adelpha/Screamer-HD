@@ -1316,26 +1316,25 @@ uniform ivec2 u_floods;       // where they start in u_ldata (texels), how many 
 uniform int u_flood_mask;     // those whose light gets into the picture (a bit each)
 const float kFloodNear = 60.0;  // (as Impl::kFloodNear)
 // (ours) The cars in the floodlights' light (Impl::draw_flood_cars): a square of the maps' last layer
-// each (8 across, 4 down), seen from its floodlight and just wide enough for the car; the track's shadows are
-// in the floodlight's own map, so these hold the cars only.
-uniform vec4 u_ft[64];    // each: the way it looks, tan of half its view; across it, its near
-uniform float u_ft_far[32];  // how far its car's shadow can reach from the floodlight
+// each (8 across, 4 down), seen from the middle of a row of floodlights (one that hangs from no row:
+// from itself) and just wide enough for the car; the track's shadows are in the floodlight's own map,
+// so these hold the cars only.
+uniform vec4 u_ft[96];    // each: the way it looks, tan of half its view; across it, its near; where it looks from (world), how far its car's shadow can reach
 uniform ivec4 u_ft_of[8]; // each floodlight's (a bit each)
 uniform int u_ft_n;       // how many
-float flood_cars(int k, vec3 q, float reach) {
+float flood_cars(int mine, vec3 q0, vec3 at) {
     float lit = 1.0;
-    int mine = u_ft_of[k >> 2][k & 3];
-    if (mine == 0) return lit;
     ivec3 ts = textureSize(u_flood, 0);
     float layer = float(ts.z - 1), tile = float(ts.x) * 0.125;
     for (int j = 0; j < u_ft_n && (mine >> j) != 0; ++j) {
         if (((mine >> j) & 1) == 0) continue;
-        vec4 a = u_ft[j * 2], b = u_ft[j * 2 + 1];
+        vec4 a = u_ft[j * 3], b = u_ft[j * 3 + 1], c = u_ft[j * 3 + 2];
+        vec3 q = q0 + (at - c.xyz);  // (from where it looks from)
         float z = dot(q, a.xyz);
-        if (z <= b.w || z >= u_ft_far[j]) continue;  // (nearer the light than the car, or past where its shadow ends)
+        if (z <= b.w || z >= c.w) continue;  // (nearer the light than the car, or past where its shadow ends)
         vec2 t = vec2(dot(q, b.xyz), dot(q, cross(a.xyz, b.xyz))) / (z * a.w) * 0.5 + 0.5;
         if (any(lessThan(t, vec2(0.0))) || any(greaterThan(t, vec2(1.0)))) continue;
-        float depth = (reach - reach * b.w / z) / (reach - b.w);
+        float depth = (c.w - c.w * b.w / z) / (c.w - b.w);
         vec2 corner = vec2(float(j & 7), float(j >> 3)) * 0.125;
         float s = 0.0;
         // (the outermost taps first: all lit or all dark, and so are those between)
@@ -1353,6 +1352,8 @@ vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
     vec3 sum = vec3(0.0);
     vec3 w = p + u_cam_world;
     int mask = u_flood_mask;
+    int cars_of = 0;      // (the cars' shadows last looked up: whose, and how lit; a row's lights share them)
+    float cars_lit = 1.0;
     ivec2 c = ivec2(floor((w.xz - u_lgrid.xy) * u_lgrid.z));
     if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, u_lgrid_n))) mask &= texelFetch(u_lcell, c, 0).b;  // (those that reach the cell)
     for (int k = 0; k < u_floods.y && (mask >> k) != 0; ++k) {
@@ -1392,7 +1393,11 @@ vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
                 lit += texture(u_flood, vec4(t + r * vec2(cos(b), sin(b)), float(k), depth));
             }
             direct *= lit / 12.0;
-            if (lit > 0.0 && u_ft_n > 0) direct *= flood_cars(k, q, at.w);
+            if (lit > 0.0 && u_ft_n > 0) {
+                int mine = u_ft_of[k >> 2][k & 3];
+                if (mine != 0 && mine != cars_of) cars_of = mine, cars_lit = flood_cars(mine, q, at.xyz);
+                if (mine != 0) direct *= cars_lit;
+            }
         }
         sum += rgb.rgb * ((direct + fill) * much);
     }
@@ -2341,7 +2346,7 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
-        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1, u_ft = -1, u_ft_of = -1, u_ft_n = -1, u_ft_far = -1;
+        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1, u_ft = -1, u_ft_of = -1, u_ft_n = -1;
         GLint u_hl_n = -1, u_hl = -1, u_hl_shadows = -1, u_hl_side = -1, u_hl_map = -1, u_hl_wide = -1, u_box = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
@@ -2378,7 +2383,6 @@ struct GlScene::Impl {
             u_flood_mask = gl::GetUniformLocation(p, "u_flood_mask");
             u_ft = gl::GetUniformLocation(p, "u_ft");
             u_ft_of = gl::GetUniformLocation(p, "u_ft_of");
-            u_ft_far = gl::GetUniformLocation(p, "u_ft_far");
             u_ft_n = gl::GetUniformLocation(p, "u_ft_n");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_flood"), kFloodUnit);
             u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
@@ -2599,6 +2603,7 @@ struct GlScene::Impl {
     struct Flood {
         double at[3], way[3], side[3];
         double reach, tan;  // (of half its map's view: to where it gives 1/500 of its middle)
+        int row;            // its rig's bar (-1: none)
     };
     std::vector<Flood> floods;
     bool floods_ok = false;     // the shader has them
@@ -2611,8 +2616,7 @@ struct GlScene::Impl {
     static constexpr float kFloodCarsReach = 9000.0f;  // (the cars this near the camera)
     int ft_lights = 3;  // (set_flood_car_shadows) of how many lights a car casts a shadow at most (0: none)
     int ft_n = 0;
-    float ft_data[kFloodTiles * 8]{};
-    float ft_far[kFloodTiles]{};
+    float ft_data[kFloodTiles * 12]{};
     GLint ft_of[kMaxFloods]{};  // (each floodlight's squares, a bit each)
     // (ours) the animated emission maps' lamps: on in the frames of their material showing the
     // picture they were found in (as the texture's frame is picked: material_frame)
@@ -3216,6 +3220,7 @@ struct GlScene::Impl {
                 Flood s{};
                 for (int c = 0; c < 3; ++c) s.at[c] = l.c[c], s.way[c] = aim[c], s.side[c] = a1[c];
                 s.reach = l.reach;
+                s.row = int(q[11]);
                 const double cs = std::pow(0.002, 1.0 / l.focus);
                 s.tan = std::clamp(std::sqrt(1.0 - cs * cs) / cs, 0.05, 2.5);  // (at most 136 degrees across)
                 floods.push_back(s);
@@ -3475,7 +3480,7 @@ struct GlScene::Impl {
         }
         if (l.u_ft_n >= 0) {
             gl::Uniform1i(l.u_ft_n, ft_n);
-            if (ft_n > 0) gl::Uniform4fv(l.u_ft, ft_n * 2, ft_data), gl::Uniform4iv(l.u_ft_of, kMaxFloods / 4, ft_of), gl::Uniform1fv(l.u_ft_far, ft_n, ft_far);
+            if (ft_n > 0) gl::Uniform4fv(l.u_ft, ft_n * 3, ft_data), gl::Uniform4iv(l.u_ft_of, kMaxFloods / 4, ft_of);
         }
         if (l.u_box >= 0 && boxes > 0) gl::Uniform4fv(l.u_box, boxes, box);
         if (l.u_hl_n >= 0) {
@@ -3744,9 +3749,10 @@ struct GlScene::Impl {
         gl::BindVertexArray(0);
     }
     // (ours) The cars' shadows from the floodlights: each car near the camera in a floodlight's cone,
-    // seen from it in a square of the floodlights' maps' last layer just wide enough for the car (the
-    // moving objects that cast shadows drawn into it, so a car's shadow falls on another too). The
-    // nearest cars first, as many as there are squares; of each, the brightest few lights on it.
+    // seen from the middle of the floodlight's row (all of a row's lights cast the one shadow; one of
+    // no row, its own) in a square of the floodlights' maps' last layer just wide enough for the car
+    // (the moving objects that cast shadows drawn into it, so a car's shadow falls on another too).
+    // The nearest cars first, as many as there are squares; of each, the brightest few rows on it.
     // (After draw_floods.)
     void draw_flood_cars(const SceneFrame& f) {
         ft_n = 0;
@@ -3754,10 +3760,28 @@ struct GlScene::Impl {
         if (ft_lights <= 0 || lighting <= 0 || f.backdrop || !floods_ok || !flood_tex || floods.empty() || flood_layers != int(floods.size()) + 1 || !f.objects || !f.cam) return;
         if (!hl_prog || !objects_there || shadow_count <= 0 || list_shadow.count <= 0) return;
         const Camera& cam = *f.cam;
+        // (the rows: where their middle is, their lights)
+        struct Row {
+            int row;
+            double at[3];
+            std::vector<int> k;
+        };
+        std::vector<Row> rows;
+        for (size_t k = 0; k < floods.size(); ++k) {
+            const int row = floods[k].row;
+            auto it = row < 0 ? rows.end() : std::find_if(rows.begin(), rows.end(), [row](const Row& g) { return g.row == row; });
+            if (it == rows.end()) rows.push_back({row, {0, 0, 0}, {}}), it = rows.end() - 1;
+            it->k.push_back(int(k));
+        }
+        for (Row& g : rows) {
+            for (int k : g.k)
+                for (int c = 0; c < 3; ++c) g.at[c] += floods[size_t(k)].at[c];
+            for (double& c : g.at) c /= double(g.k.size());
+        }
         struct Pick {
             float dist;
-            double score;  // (about how much of its light gets to the car)
-            int k;
+            double score;  // (about how much of its lights' light gets to the car)
+            int g;
             float at[3], r;  // (from the camera)
         };
         std::vector<Pick> picks;
@@ -3767,16 +3791,22 @@ struct GlScene::Impl {
             const float dist = std::sqrt(o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2]);
             if (dist > kFloodCarsReach) continue;
             const double r = o.radius * 1.1;
-            for (size_t k = 0; k < floods.size(); ++k) {
-                const Flood& l = floods[k];
-                const double v[3] = {o.at[0] + cam.x - l.at[0], o.at[1] + cam.y - l.at[1], o.at[2] + cam.z - l.at[2]};
-                const double d = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-                if (d > l.reach + r || d < 1.5 * r + kFloodNear) continue;
-                const double along = (v[0] * l.way[0] + v[1] * l.way[1] + v[2] * l.way[2]) / d;
-                if (std::acos(std::clamp(along, -1.0, 1.0)) - std::asin(r / d) > std::atan(l.tan)) continue;
-                const double x = d * d / (l.reach * l.reach), edge = 1.0 / std::sqrt(1.0 + l.tan * l.tan);
-                const double score = (1.0 - x * x) * (1.0 - x * x) * std::clamp((along - edge) / (0.15 * (1.0 - edge)) + 0.2, 0.0, 1.0) / (d * d);
-                picks.push_back({dist, score, int(k), {o.at[0], o.at[1], o.at[2]}, float(r)});
+            for (size_t gi = 0; gi < rows.size(); ++gi) {
+                const Row& g = rows[gi];
+                const double mid[3] = {o.at[0] + cam.x - g.at[0], o.at[1] + cam.y - g.at[1], o.at[2] + cam.z - g.at[2]};
+                if (std::sqrt(mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]) < 1.5 * r + kFloodNear) continue;
+                double score = 0;
+                for (int k : g.k) {
+                    const Flood& l = floods[size_t(k)];
+                    const double v[3] = {o.at[0] + cam.x - l.at[0], o.at[1] + cam.y - l.at[1], o.at[2] + cam.z - l.at[2]};
+                    const double d = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    if (d > l.reach + r || d < r) continue;
+                    const double along = (v[0] * l.way[0] + v[1] * l.way[1] + v[2] * l.way[2]) / d;
+                    if (std::acos(std::clamp(along, -1.0, 1.0)) - std::asin(r / d) > std::atan(l.tan)) continue;
+                    const double x = d * d / (l.reach * l.reach), edge = 1.0 / std::sqrt(1.0 + l.tan * l.tan);
+                    score += (1.0 - x * x) * (1.0 - x * x) * std::clamp((along - edge) / (0.15 * (1.0 - edge)) + 0.2, 0.0, 1.0) / (d * d);
+                }
+                if (score > 0) picks.push_back({dist, score, int(gi), {o.at[0], o.at[1], o.at[2]}, float(r)});
             }
         }
         // (by car, nearest first; of a car's, the brightest first, as many as ft_lights, leaving out
@@ -3819,8 +3849,8 @@ struct GlScene::Impl {
         const int tile = flood_size / 8;
         for (const Pick& p : picks) {
             const int j = ft_n;
-            const Flood& l = floods[size_t(p.k)];
-            const double rel[3] = {l.at[0] - cam.x, l.at[1] - cam.y, l.at[2] - cam.z};  // (the floodlight, from the camera)
+            const Row& g = rows[size_t(p.g)];
+            const double rel[3] = {g.at[0] - cam.x, g.at[1] - cam.y, g.at[2] - cam.z};  // (the row's middle, from the camera)
             double way[3] = {p.at[0] - rel[0], p.at[1] - rel[1], p.at[2] - rel[2]};
             const double d = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
             for (double& c : way) c /= d;
@@ -3830,7 +3860,9 @@ struct GlScene::Impl {
             else s[0] = 1.0, s[2] = 0.0;
             const double high[3] = {way[1] * s[2] - way[2] * s[1], way[2] * s[0] - way[0] * s[2], way[0] * s[1] - way[1] * s[0]};
             const double t = p.r / std::sqrt(d * d - double(p.r) * p.r);
-            const double n = std::max(d - p.r, kFloodNear), fr = l.reach;
+            // (as far as the shadow of a car about as high as it is round, under a light this high above it)
+            const double up = std::max(-way[1], 0.1);
+            const double n = std::max(d - p.r, kFloodNear), fr = d + p.r + std::min(p.r / up, 8.0 * p.r);
             float m[16]{};
             for (int c = 0; c < 3; ++c) {
                 m[c] = float(s[c] / t);
@@ -3840,13 +3872,11 @@ struct GlScene::Impl {
             }
             for (int r = 0; r < 4; ++r) m[r * 4 + 3] = float(-(m[r * 4] * rel[0] + m[r * 4 + 1] * rel[1] + m[r * 4 + 2] * rel[2]));
             m[11] -= float(2.0 * fr * n / (fr - n));
-            float* o = ft_data + j * 8;
+            float* o = ft_data + j * 12;
             o[0] = float(way[0]), o[1] = float(way[1]), o[2] = float(way[2]), o[3] = float(t);
             o[4] = float(s[0]), o[5] = float(s[1]), o[6] = float(s[2]), o[7] = float(n);
-            ft_of[p.k] |= int(1u << j);
-            // (the shadow of a car about as high as it is round, under a light this high above it)
-            const double up = std::max(-way[1], 0.1);
-            ft_far[j] = float(d + p.r + std::min(p.r / up, 8.0 * p.r));
+            o[8] = float(g.at[0]), o[9] = float(g.at[1]), o[10] = float(g.at[2]), o[11] = float(fr);
+            for (int k : g.k) ft_of[k] |= int(1u << j);
             const GLint x = (j & 7) * tile, y = (j >> 3) * tile;
             glViewport(x, y, tile, tile);
             glScissor(x, y, tile, tile);
