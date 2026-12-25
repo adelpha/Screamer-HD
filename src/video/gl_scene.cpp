@@ -1316,7 +1316,7 @@ uniform ivec2 u_floods;       // where they start in u_ldata (texels), how many 
 uniform int u_flood_mask;     // those whose light gets into the picture (a bit each)
 const float kFloodNear = 60.0;  // (as Impl::kFloodNear)
 // (ours) The cars in the floodlights' light (Impl::draw_flood_cars): a square of the maps' last layer
-// each (8 across, 4 down), seen from the middle of a row of floodlights (one that hangs from no row:
+// each (1, 2, 4 or 8 across: the fewer, the larger), seen from the middle of a row of floodlights (one that hangs from no row:
 // from itself) and just wide enough for the car; the track's shadows are in the floodlight's own map,
 // so these hold the cars only.
 uniform vec4 u_ft[96];    // each: the way it looks, tan of half its view; across it, its near; where it looks from (world), how far its car's shadow can reach
@@ -1325,7 +1325,8 @@ uniform int u_ft_n;       // how many
 float flood_cars(int mine, vec3 q0, vec3 at) {
     float lit = 1.0;
     ivec3 ts = textureSize(u_flood, 0);
-    float layer = float(ts.z - 1), tile = float(ts.x) * 0.125;
+    int across = u_ft_n <= 1 ? 1 : u_ft_n <= 4 ? 2 : u_ft_n <= 16 ? 4 : 8;  // (as Impl::draw_flood_cars)
+    float part = 1.0 / float(across), layer = float(ts.z - 1), tile = float(ts.x) * part;
     for (int j = 0; j < u_ft_n && (mine >> j) != 0; ++j) {
         if (((mine >> j) & 1) == 0) continue;
         vec4 a = u_ft[j * 3], b = u_ft[j * 3 + 1], c = u_ft[j * 3 + 2];
@@ -1335,14 +1336,14 @@ float flood_cars(int mine, vec3 q0, vec3 at) {
         vec2 t = vec2(dot(q, b.xyz), dot(q, cross(a.xyz, b.xyz))) / (z * a.w) * 0.5 + 0.5;
         if (any(lessThan(t, vec2(0.0))) || any(greaterThan(t, vec2(1.0)))) continue;
         float depth = (c.w - c.w * b.w / z) / (c.w - b.w);
-        vec2 corner = vec2(float(j & 7), float(j >> 3)) * 0.125;
+        vec2 corner = vec2(float(j % across), float(j / across)) * part;
         float s = 0.0;
         // (the outermost taps first: all lit or all dark, and so are those between)
         for (int i = 7; i >= 0; --i) {
             if (i == 3 && (s <= 0.0 || s >= 4.0)) { s *= 2.0; break; }
             float r = sqrt((float(i) + 0.5) / 8.0) * 1.5 / tile, ang = float(i) * 2.3999632;
             vec2 u = clamp(t + r * vec2(cos(ang), sin(ang)), vec2(0.5 / tile), vec2(1.0 - 0.5 / tile));
-            s += texture(u_flood, vec4(corner + u * 0.125, layer, depth));
+            s += texture(u_flood, vec4(corner + u * part, layer, depth));
         }
         lit *= s / 8.0;
     }
@@ -2612,7 +2613,7 @@ struct GlScene::Impl {
     int flood_size = 0, flood_layers = 0;
     int floods_at = 0;          // (u_floods.x)
     // (ours) the cars in their light: a square each in their maps' last layer (draw_flood_cars)
-    static constexpr int kFloodTiles = 32;          // (as in the shader: 8 across, 4 down)
+    static constexpr int kFloodTiles = 32;          // (as in the shader: at most 8 across, 4 down)
     static constexpr float kFloodCarsReach = 9000.0f;  // (the cars this near the camera)
     int ft_lights = 3;  // (set_flood_car_shadows) of how many lights a car casts a shadow at most (0: none)
     int ft_n = 0;
@@ -3846,7 +3847,9 @@ struct GlScene::Impl {
         gl::Uniform1i(hl_first_loc, list_shadow.first);
         gl::Uniform1i(hl_anim_loc, f.anim_counter);
         gl::Uniform2ui(hl_skip_loc, 0u, 0u);
-        const int tile = flood_size / 8;
+        // (the fewer, the larger: 1, 2, 4 or 8 across, as in the shader's flood_cars)
+        const int n_tiles = int(picks.size()), across = n_tiles <= 1 ? 1 : n_tiles <= 4 ? 2 : n_tiles <= 16 ? 4 : 8;
+        const int tile = flood_size / across;
         for (const Pick& p : picks) {
             const int j = ft_n;
             const Row& g = rows[size_t(p.g)];
@@ -3877,7 +3880,7 @@ struct GlScene::Impl {
             o[4] = float(s[0]), o[5] = float(s[1]), o[6] = float(s[2]), o[7] = float(n);
             o[8] = float(g.at[0]), o[9] = float(g.at[1]), o[10] = float(g.at[2]), o[11] = float(fr);
             for (int k : g.k) ft_of[k] |= int(1u << j);
-            const GLint x = (j & 7) * tile, y = (j >> 3) * tile;
+            const GLint x = (j % across) * tile, y = (j / across) * tile;
             glViewport(x, y, tile, tile);
             glScissor(x, y, tile, tile);
             glClear(GL_DEPTH_BUFFER_BIT);
