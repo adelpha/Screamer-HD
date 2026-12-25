@@ -40,6 +40,7 @@ public:
     void set_glass(bool on) override;
     void set_headlight_reach(float reach) override;
     void set_headlight_shadows(int whose, int quality) override;
+    void set_flood_car_shadows(int lights) override;
     void set_flood_frame(std::shared_ptr<const FloodFrame> frame) override;
     void set_live_screen(int material, bool into) override;
     bool read_live_screen(std::vector<uint8_t>& rgba, int& w, int& h) override;

@@ -495,7 +495,9 @@ VIDEO's settings and textures, and quits.
 textures folder (it goes with the textures) and one beside CHOICE.DAT (your own; where it has a
 track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
 shadows sharp enough for a fence's bars (a shadow map for each of a track's first 32; further
-ones are baked with the other lamps), and the cars as they pass (they cast none from these lights). A line a light, `#` for a comment:
+ones are baked with the other lamps), and the cars as they pass. The cars cast shadows from them
+too, onto the track and onto each other: each car near the camera from the 3 brightest lights on it
+(`--flood-car-shadows N` for another number, `off` for none). A line a light, `#` for a comment:
 
     TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
 

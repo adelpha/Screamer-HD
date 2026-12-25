@@ -93,6 +93,7 @@ struct Options {
     int headlight_shadows = 1;  // --headlight-shadows off|own|2|4|all: whose headlights cast shadows (0 .. 4)
     int headlight_quality = 1;      // --headlight-shadow-quality low|medium|high (0 .. 2)
     float headlight_reach = 18000.0f;  // --headlight-reach UNITS: how far the headlights reach
+    int flood_car_shadows = 3;      // --flood-car-shadows off|N: the cars' shadows from the floodlights, from at most N of the lights on each (hardware renderer)
     bool headlights = true;         // --headlights on|off: the night track's cars' headlights as lights, with the lighting (hardware renderer)
     float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
     scr::SsaoSettings ssao;         // --ssao on|off|show, --ssao-settings: (ours) the hardware renderer's SSAO (F7: its settings; SSAO.TXT)
@@ -283,6 +284,8 @@ void print_usage() {
         "                       4 other cars', or all cars' (default own)\n"
         "  --headlight-shadow-quality low|medium|high  (default medium)\n"
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
+        "  --flood-car-shadows off|N  the cars' shadows from the floodlights (LIGHTS.TXT), from at most N of the\n"
+        "                       lights on each car (hardware renderer, default 3)\n"
         "  --headlight-flares on|off|S  lens flares about the headlights that face you, S times as strong (default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
@@ -510,6 +513,9 @@ bool parse_args(int argc, char** argv, Options& o) {
             const std::string v = next("--headlight-shadow-quality");
             if (v != "low" && v != "medium" && v != "high") { std::fprintf(stderr, "--headlight-shadow-quality takes low, medium or high\n"); return false; }
             o.headlight_quality = v == "low" ? 0 : v == "high" ? 2 : 1;
+        } else if (a == "--flood-car-shadows") {
+            const std::string v = next("--flood-car-shadows");
+            o.flood_car_shadows = v == "off" ? 0 : v == "on" ? 3 : std::clamp(std::atoi(v.c_str()), 0, 32);
         } else if (a == "--headlight-reach") {
             o.headlight_reach = std::strtof(next("--headlight-reach"), nullptr);
         } else if (a == "--headlights") {
@@ -3183,7 +3189,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (the street lamps' light cones: lamps instead, where the lighting is on)
                 renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
                 renderer3d.set_headlights(hw_sink && opt.lighting > 0.0f && opt.headlights);
-                if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality);
+                if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality), hw_sink->set_flood_car_shadows(opt.flood_car_shadows);
                 renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{}, flood_frame ? flood_frame->color.width : 0, flood_frame ? flood_frame->color.height : 0);
                 if (hw_sink) hw_sink->set_flood_frame(floods_now.empty() ? nullptr : flood_frame);
                 // (soft shadows take the place of the original's)
