@@ -338,15 +338,54 @@ bool TexturePack::has_fullbright(uint64_t hash, int frame) const {
     return it != fullbright_.end() && (it->second.count(frame) || it->second.count(-1));
 }
 
+namespace {
+// (a frame's map and the one for all frames, both there: the two together, the frame's size;
+// each texel by `both` of the frame's and the other's)
+template <class Load, class Both>
+std::optional<RgbaImage> with_all_frames(const std::map<int, std::string>& files, int frame, Load load, Both both) {
+    const auto own = files.find(frame), all = files.find(-1);
+    if (own == files.end()) return all == files.end() ? std::nullopt : load(all->second);
+    auto img = load(own->second);
+    if (frame < 0 || all == files.end()) return img;
+    auto rest = load(all->second);
+    if (!img || img->width <= 0 || img->height <= 0) return rest;
+    if (!rest || rest->width <= 0 || rest->height <= 0) return img;
+    if (rest->width != img->width || rest->height != img->height) rest = resample(*rest, img->width, img->height);
+    for (size_t i = 0; i + 3 < img->pixels.size(); i += 4) both(img->pixels.data() + i, rest->pixels.data() + i);
+    return img;
+}
+std::optional<RgbaImage> read_rgba(const std::string& file) {
+    SurfacePtr s = load_image_rgba(file);
+    if (!s) {
+        SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
+        return std::nullopt;
+    }
+    RgbaImage img;
+    img.width = s->w;
+    img.height = s->h;
+    img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
+    for (int y = 0; y < s->h; ++y)
+        std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
+                    size_t(s->w) * 4);
+    return img;
+}
+std::optional<RgbaImage> read_fullbright(const std::string& file);
+std::optional<RgbaImage> read_bloom(const std::string& file);
+}  // namespace
+
+// (a frame's _fullbright, _bloom, _emit or _light map adds to the one for all frames, where both are)
 std::optional<RgbaImage> TexturePack::load_fullbright(uint64_t hash, int frame) const {
     const auto it = fullbright_.find(hash);
     if (it == fullbright_.end()) return std::nullopt;
-    auto f = it->second.find(frame);
-    if (f == it->second.end()) f = it->second.find(-1);
-    if (f == it->second.end()) return std::nullopt;
-    SurfacePtr s = load_image_rgba(f->second);
+    // (unlit where either is)
+    return with_all_frames(it->second, frame, read_fullbright, [](uint8_t* a, const uint8_t* b) { a[3] = std::max(a[3], b[3]); });
+}
+
+namespace {
+std::optional<RgbaImage> read_fullbright(const std::string& file) {
+    SurfacePtr s = load_image_rgba(file);
     if (!s) {
-        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
+        SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
         return std::nullopt;
     }
     RgbaImage img;
@@ -369,6 +408,7 @@ std::optional<RgbaImage> TexturePack::load_fullbright(uint64_t hash, int frame) 
     }
     return img;
 }
+}  // namespace
 
 bool TexturePack::has_bloom(uint64_t hash, int frame) const {
     const auto it = bloom_.find(hash);
@@ -378,12 +418,17 @@ bool TexturePack::has_bloom(uint64_t hash, int frame) const {
 std::optional<RgbaImage> TexturePack::load_bloom(uint64_t hash, int frame) const {
     const auto it = bloom_.find(hash);
     if (it == bloom_.end()) return std::nullopt;
-    auto f = it->second.find(frame);
-    if (f == it->second.end()) f = it->second.find(-1);
-    if (f == it->second.end()) return std::nullopt;
-    SurfacePtr s = load_image_rgba(f->second);
+    // (the stronger glow of the two, colour by colour)
+    return with_all_frames(it->second, frame, read_bloom, [](uint8_t* a, const uint8_t* b) {
+        for (int c = 0; c < 3; ++c) a[c] = std::max(a[c], b[c]);
+    });
+}
+
+namespace {
+std::optional<RgbaImage> read_bloom(const std::string& file) {
+    SurfacePtr s = load_image_rgba(file);
     if (!s) {
-        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
+        SDL_Log("textures: cannot read %s: %s", file.c_str(), SDL_GetError());
         return std::nullopt;
     }
     RgbaImage img;
@@ -408,6 +453,7 @@ std::optional<RgbaImage> TexturePack::load_bloom(uint64_t hash, int frame) const
     }
     return img;
 }
+}  // namespace
 
 std::shared_ptr<const FloodFrame> TexturePack::load_flood_frame(const std::string& track) const {
     std::string name = track + "_floodframe";
@@ -494,34 +540,29 @@ std::optional<RgbaImage> TexturePack::load_light(uint64_t hash, int frame) const
 std::optional<RgbaImage> TexturePack::load_emit(uint64_t hash, int frame) const {
     const auto it = emit_.find(hash);
     if (it == emit_.end()) return std::nullopt;
-    auto f = it->second.find(frame);
-    if (f == it->second.end()) f = it->second.find(-1);
-    if (f == it->second.end()) return std::nullopt;
-    SurfacePtr s = load_image_rgba(f->second);
-    if (!s) {
-        SDL_Log("textures: cannot read %s: %s", f->second.c_str(), SDL_GetError());
-        return std::nullopt;
-    }
-    RgbaImage img;
-    img.width = s->w;
-    img.height = s->h;
-    img.pixels.resize(size_t(s->w) * size_t(s->h) * 4);
-    for (int y = 0; y < s->h; ++y)
-        std::memcpy(img.pixels.data() + size_t(y) * size_t(s->w) * 4, static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch),
-                    size_t(s->w) * 4);
-    return img;
+    // (the frame's where it glows, else the other's: black or transparent glows not)
+    return with_all_frames(it->second, frame, read_rgba, [](uint8_t* a, const uint8_t* b) {
+        if (a[3] == 0 || (a[0] | a[1] | a[2]) == 0) std::memcpy(a, b, 4);
+    });
 }
 
 std::optional<RgbaImage> TexturePack::load_gloss(uint64_t hash, int frame) const {
     const auto it = gloss_.find(hash);
     if (it == gloss_.end()) return std::nullopt;
-    auto f = it->second.find(frame);
-    if (f == it->second.end()) f = it->second.find(-1);
-    if (f == it->second.end()) return std::nullopt;
+    const auto own = it->second.find(frame), all = it->second.find(-1);
+    if (own == it->second.end() && all == it->second.end()) return std::nullopt;
     // (several files, a layer's part each: one over the other, each where it covers (alpha),
-    // in name order; the first's size)
-    std::vector<std::string> files = f->second;
+    // in name order; the first's size. The frame's own over those for all frames.)
+    std::vector<std::string> files, mine;
+    if (all != it->second.end()) files = all->second;
+    if (own != it->second.end() && frame >= 0) mine = own->second;
     std::sort(files.begin(), files.end());
+    std::sort(mine.begin(), mine.end());
+    if (!mine.empty() && !files.empty()) {
+        // (the frame's size)
+        files.insert(files.begin(), mine.front());
+        files.insert(files.end(), mine.begin(), mine.end());
+    } else if (!mine.empty()) files = mine;
     RgbaImage img;
     for (const std::string& file : files) {
         SurfacePtr s = load_image_rgba(file);

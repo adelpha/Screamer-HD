@@ -171,7 +171,7 @@ uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
 uniform int u_probe_n;
 uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera), the way they look; two texels each
-uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows
+uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows (2: (ours) all of the track's, the SSAO's)
 uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
 flat out float v_emit;           // its emission map's layer (-1: none)
 flat out float v_bloom;          // (ours) its glow map's layer (-1: none)
@@ -217,7 +217,7 @@ void main() {
     vec4 t0 = texelFetch(u_tris, t), t1 = texelFetch(u_tris, t + 1), t2 = texelFetch(u_tris, t + 2), t3 = texelFetch(u_tris, t + 3);
     vec4 t4 = texelFetch(u_tris, t + 4), t5 = texelFetch(u_tris, t + 5), t6 = texelFetch(u_tris, t + 6), t7 = texelFetch(u_tris, t + 7);
     int bits = int(t3.w), part = int(t4.w) * 4;
-    if (u_mask != 0 && (bits & 8192) == 0) { hide(); return; }  // (the motion blur's mask: the road alone)
+    if (u_mask == 1 && (bits & 8192) == 0) { hide(); return; }  // (the motion blur's mask: the road alone)
     vec3 origin = texelFetch(u_parts, part).xyz - u_cam;
     v_nz = vec3(0.0);
     v_iz = 1.0;
@@ -1174,9 +1174,15 @@ float csm_at(int i, vec3 q, vec3 n) {
     // (looked up from off the surface, the further the more the sun grazes it, so that it does not
     // shade itself; in place of a slope-scaled offset in the shadow map, which pushed the walls the
     // sun grazes back past the walls they meet: a lit strip along the join)
-    float ndl = abs(dot(n, u_sun));
+    // Only half a texel of it along the normal: the rest towards the sun, which moves where the
+    // point is looked up in the picture not at all, only how near the sun it seems. All of it along
+    // the normal moved the shadows across the ground by many texels, more in each cascade than in
+    // the one before (a low sun: some hundreds of units in the far ones), so they jumped about as
+    // the camera came nearer and a nearer cascade took over.
+    vec3 l = normalize(vec3(u_sun.x, max(u_sun.y, 0.05), u_sun.z));
+    float ndl = abs(dot(n, l));
     float slope = sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05);
-    vec4 c = u_csm_mat[i] * vec4(q + n * u_csm_texel[i] * (1.0 + min(1.5 * slope, 10.0)), 1.0);
+    vec4 c = u_csm_mat[i] * vec4(q + (n * 0.5 + l * min(1.0 + 2.5 * slope, 12.0)) * u_csm_texel[i], 1.0);
     vec3 t = c.xyz * 0.5 + 0.5;
     if (any(lessThan(t.xy, vec2(0.0))) || any(greaterThan(t.xy, vec2(1.0)))) return 1.0;
     float texel = 1.0 / float(textureSize(u_csm, 0).x);
@@ -1309,10 +1315,46 @@ uniform sampler2DArrayShadow u_flood;
 uniform ivec2 u_floods;       // where they start in u_ldata (texels), how many (0: none)
 uniform int u_flood_mask;     // those whose light gets into the picture (a bit each)
 const float kFloodNear = 60.0;  // (as Impl::kFloodNear)
+// (ours) The cars in the floodlights' light (Impl::draw_flood_cars): a square of the maps' last layer
+// each (1, 2, 4 or 8 across: the fewer, the larger), seen from the middle of a row of floodlights (one that hangs from no row:
+// from itself) and just wide enough for the car; the track's shadows are in the floodlight's own map,
+// so these hold the cars only.
+uniform vec4 u_ft[96];    // each: the way it looks, tan of half its view; across it, its near; where it looks from (world), how far its car's shadow can reach
+uniform ivec4 u_ft_of[8]; // each floodlight's (a bit each)
+uniform int u_ft_n;       // how many
+float flood_cars(int mine, vec3 q0, vec3 at) {
+    float lit = 1.0;
+    ivec3 ts = textureSize(u_flood, 0);
+    int across = u_ft_n <= 1 ? 1 : u_ft_n <= 4 ? 2 : u_ft_n <= 16 ? 4 : 8;  // (as Impl::draw_flood_cars)
+    float part = 1.0 / float(across), layer = float(ts.z - 1), tile = float(ts.x) * part;
+    for (int j = 0; j < u_ft_n && (mine >> j) != 0; ++j) {
+        if (((mine >> j) & 1) == 0) continue;
+        vec4 a = u_ft[j * 3], b = u_ft[j * 3 + 1], c = u_ft[j * 3 + 2];
+        vec3 q = q0 + (at - c.xyz);  // (from where it looks from)
+        float z = dot(q, a.xyz);
+        if (z <= b.w || z >= c.w) continue;  // (nearer the light than the car, or past where its shadow ends)
+        vec2 t = vec2(dot(q, b.xyz), dot(q, cross(a.xyz, b.xyz))) / (z * a.w) * 0.5 + 0.5;
+        if (any(lessThan(t, vec2(0.0))) || any(greaterThan(t, vec2(1.0)))) continue;
+        float depth = (c.w - c.w * b.w / z) / (c.w - b.w);
+        vec2 corner = vec2(float(j % across), float(j / across)) * part;
+        float s = 0.0;
+        // (the outermost taps first: all lit or all dark, and so are those between)
+        for (int i = 7; i >= 0; --i) {
+            if (i == 3 && (s <= 0.0 || s >= 4.0)) { s *= 2.0; break; }
+            float r = sqrt((float(i) + 0.5) / 8.0) * 1.5 / tile, ang = float(i) * 2.3999632;
+            vec2 u = clamp(t + r * vec2(cos(ang), sin(ang)), vec2(0.5 / tile), vec2(1.0 - 0.5 / tile));
+            s += texture(u_flood, vec4(corner + u * part, layer, depth));
+        }
+        lit *= s / 8.0;
+    }
+    return lit;
+}
 vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
     vec3 sum = vec3(0.0);
     vec3 w = p + u_cam_world;
     int mask = u_flood_mask;
+    int cars_of = 0;      // (the cars' shadows last looked up: whose, and how lit; a row's lights share them)
+    float cars_lit = 1.0;
     ivec2 c = ivec2(floor((w.xz - u_lgrid.xy) * u_lgrid.z));
     if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, u_lgrid_n))) mask &= texelFetch(u_lcell, c, 0).b;  // (those that reach the cell)
     for (int k = 0; k < u_floods.y && (mask >> k) != 0; ++k) {
@@ -1352,6 +1394,11 @@ vec3 floods_at(vec3 p, vec3 n, bool cards, bool baked) {
                 lit += texture(u_flood, vec4(t + r * vec2(cos(b), sin(b)), float(k), depth));
             }
             direct *= lit / 12.0;
+            if (lit > 0.0 && u_ft_n > 0) {
+                int mine = u_ft_of[k >> 2][k & 3];
+                if (mine != 0 && mine != cars_of) cars_of = mine, cars_lit = flood_cars(mine, q, at.xyz);
+                if (mine != 0) direct *= cars_lit;
+            }
         }
         sum += rgb.rgb * ((direct + fill) * much);
     }
@@ -1707,6 +1754,29 @@ void main() {
     gl_FragDepth = depth_value(dz);
     if (u_mask != 0) {  // (drawn again: where it is what shows, half a step of depth to spare)
         gl_FragDepth += 0.5 / 131072.0;
+        if (u_mask == 2) {  // (ours) the SSAO's: the solid faces, not the holes of the see-through
+            if (mode >= 3) discard;
+            // (and how much it glows: its emission map's colour or full brightness, its glow map's;
+            // that much of it is left out of the SSAO)
+            float glows = 0.0;
+            if ((flags & 4) != 0) {
+                vec2 bu = uv;
+                if ((flags & 1) != 0) bu = clamp(bu, vec2(0.0), size - vec2(1.0 / 256.0));
+                else bu -= size * floor(bu / size);
+                if (mode == 1 && sample_group(group, vec3(bu / v_layer, float(layer)), gx, gy).a < 0.5) discard;
+                if (v_emit >= 0.0) {
+                    vec4 e = sample_group(group, vec3(bu / v_layer, v_emit), gx, gy);
+                    glows = max(e.a, max(e.r, max(e.g, e.b)));
+                }
+                if (v_bloom >= 0.0) {
+                    vec4 b = sample_group(group, vec3(bu / v_layer, v_bloom), gx, gy);
+                    glows = max(glows, max(b.r, max(b.g, b.b)) * b.a);
+                }
+            }
+            o_add = vec4(iz, 1.0, clamp(glows, 0.0, 1.0), 0.0);
+            o_mul = vec4(0.0);
+            return;
+        }
         o_add = vec4(iz, 1.0, 0.0, 0.0);
         o_mul = vec4(0.0);
         return;
@@ -1902,6 +1972,106 @@ void main() {
         }
     }
     o_color = vec4(mix(c.rgb, sum / w, clamp(m.g, 0.0, 1.0)), c.a);
+}
+)";
+
+// (ours) SSAO: how much of what is round each pixel of the track (the mask: its 1 / z, 1 where it
+// shows) hides it, from the track's own depths. Samples over the half sphere off its face, within
+// u_radius (world units), turned pixel by pixel; those behind something nearer count, less the
+// further that is from the pixel.
+constexpr const char* kAoFs = R"(#version 330 core
+flat in int v_face;
+uniform sampler2D u_mask;
+uniform vec4 u_proj;  // cx, cy, fx, fy
+uniform vec2 u_size;
+uniform float u_radius, u_bias, u_far, u_power;
+uniform int u_samples;
+out vec4 o_color;
+float dist_at(ivec2 q) {
+    vec2 m = texelFetch(u_mask, clamp(q, ivec2(0), ivec2(u_size) - 1), 0).rg;
+    return m.g > 0.5 && m.r > 0.0 ? 1.0 / m.r : -1.0;
+}
+vec3 pos(vec2 s, float d) { return vec3((u_proj.x - s.x) * d / u_proj.z, (u_proj.y - s.y) * d / u_proj.w, -d); }
+vec3 side(vec3 p, float d, vec2 at, vec2 step, float d1, float d0, vec3 none) {
+    // (towards the neighbour nearer in depth: not across an edge)
+    if (d1 > 0.0 && (d0 <= 0.0 || abs(d1 - d) <= abs(d0 - d))) return pos(at + step, d1) - p;
+    if (d0 > 0.0) return p - pos(at - step, d0);
+    return none;
+}
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    float d = dist_at(px);
+    if (d <= 0.0 || d > u_far) { o_color = vec4(1.0); return; }
+    vec2 at = gl_FragCoord.xy;
+    vec3 p = pos(at, d);
+    vec3 ex = side(p, d, at, vec2(1.0, 0.0), dist_at(px + ivec2(1, 0)), dist_at(px - ivec2(1, 0)), vec3(-1.0, 0.0, 0.0));
+    vec3 ey = side(p, d, at, vec2(0.0, 1.0), dist_at(px + ivec2(0, 1)), dist_at(px - ivec2(0, 1)), vec3(0.0, -1.0, 0.0));
+    vec3 n = cross(ex, ey);
+    n = dot(n, n) > 1e-20 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+    if (dot(n, p) > 0.0) n = -n;  // (the side towards the eye)
+    float a = 6.2831853 * fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
+    vec3 tt = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
+    vec3 bb = cross(n, tt);
+    vec3 t2 = tt * cos(a) + bb * sin(a), b2 = bb * cos(a) - tt * sin(a);
+    float occ = 0.0;
+    for (int i = 0; i < u_samples; ++i) {
+        float fi = (float(i) + 0.5) / float(u_samples);
+        float phi = float(i) * 2.39996323;
+        float r = sqrt(fi);
+        vec3 h = t2 * (cos(phi) * r) + b2 * (sin(phi) * r) + n * sqrt(1.0 - fi);
+        float len = u_radius * mix(0.1, 1.0, fract(fi * 7.31 + a * 0.159));
+        vec3 s = p + h * len;
+        float sz = -s.z;
+        if (sz < 16.0) continue;
+        vec2 sp = vec2(u_proj.x - s.x * u_proj.z / sz, u_proj.y - s.y * u_proj.w / sz);
+        if (any(lessThan(sp, vec2(0.0))) || any(greaterThanEqual(sp, u_size))) continue;
+        float sd = dist_at(ivec2(sp));
+        if (sd <= 0.0) continue;
+        if (sz - sd > u_bias) occ += clamp(u_radius / max(abs(d - sd), 1e-3), 0.0, 1.0);
+    }
+    float ao = clamp(1.0 - occ / float(u_samples), 0.0, 1.0);
+    ao = mix(ao, 1.0, smoothstep(u_far * 0.6, u_far, d));
+    o_color = vec4(pow(ao, u_power));
+}
+)";
+// (ours) The SSAO blurred (4 x 4, not across depth) and put on the picture: its colour times it,
+// none where it glows (by as much as its emission, full-brightness or glow maps say), less where
+// the picture is bright (lamps, lit windows)
+constexpr const char* kAoApplyFs = R"(#version 330 core
+flat in int v_face;
+uniform sampler2D u_ao, u_mask, u_color;
+uniform vec2 u_size;
+uniform float u_strength, u_keep;
+uniform int u_show;
+out vec4 o_color;
+float dist_at(ivec2 q) {
+    vec2 m = texelFetch(u_mask, clamp(q, ivec2(0), ivec2(u_size) - 1), 0).rg;
+    return m.g > 0.5 && m.r > 0.0 ? 1.0 / m.r : -1.0;
+}
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec4 c = texelFetch(u_color, px, 0);
+    float d = dist_at(px);
+    float ao = 1.0;
+    if (d > 0.0) {
+        float sum = 0.0, wsum = 0.0;
+        for (int y = -2; y < 2; ++y)
+            for (int x = -2; x < 2; ++x) {
+                ivec2 q = clamp(px + ivec2(x, y), ivec2(0), ivec2(u_size) - 1);
+                float sd = dist_at(q);
+                if (sd <= 0.0) continue;
+                float w = exp(-abs(sd - d) / (0.01 * d + 4.0));
+                sum += texelFetch(u_ao, q, 0).r * w;
+                wsum += w;
+            }
+        if (wsum > 0.0) ao = sum / wsum;
+    }
+    if (u_show != 0) { o_color = vec4(vec3(ao), 1.0); return; }
+    float lum = dot(c.rgb, vec3(0.3, 0.59, 0.11));
+    // (what glows (its emission, full-brightness or glow map) left out by as much as it glows)
+    float glows = texelFetch(u_mask, px, 0).b;
+    float k = u_strength * (1.0 - glows) * (1.0 - u_keep * smoothstep(0.45, 0.9, lum));
+    o_color = vec4(c.rgb * mix(1.0, ao, k), c.a);
 }
 )";
 
@@ -2177,7 +2347,7 @@ struct GlScene::Impl {
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_sheen = -1, u_sun_shift = -1;
-        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1;
+        GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1, u_ft = -1, u_ft_of = -1, u_ft_n = -1;
         GLint u_hl_n = -1, u_hl = -1, u_hl_shadows = -1, u_hl_side = -1, u_hl_map = -1, u_hl_wide = -1, u_box = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
         void find(GLuint p) {
@@ -2212,6 +2382,9 @@ struct GlScene::Impl {
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pdata"), kPatchUnit + 1);
             u_floods = gl::GetUniformLocation(p, "u_floods");
             u_flood_mask = gl::GetUniformLocation(p, "u_flood_mask");
+            u_ft = gl::GetUniformLocation(p, "u_ft");
+            u_ft_of = gl::GetUniformLocation(p, "u_ft_of");
+            u_ft_n = gl::GetUniformLocation(p, "u_ft_n");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_flood"), kFloodUnit);
             u_csm_mat = gl::GetUniformLocation(p, "u_csm_mat");
             u_csm_end = gl::GetUniformLocation(p, "u_csm_end");
@@ -2431,6 +2604,7 @@ struct GlScene::Impl {
     struct Flood {
         double at[3], way[3], side[3];
         double reach, tan;  // (of half its map's view: to where it gives 1/500 of its middle)
+        int row;            // its rig's bar (-1: none)
     };
     std::vector<Flood> floods;
     bool floods_ok = false;     // the shader has them
@@ -2438,6 +2612,13 @@ struct GlScene::Impl {
     GLuint flood_tex = 0, flood_fbo = 0;
     int flood_size = 0, flood_layers = 0;
     int floods_at = 0;          // (u_floods.x)
+    // (ours) the cars in their light: a square each in their maps' last layer (draw_flood_cars)
+    static constexpr int kFloodTiles = 32;          // (as in the shader: at most 8 across, 4 down)
+    static constexpr float kFloodCarsReach = 9000.0f;  // (the cars this near the camera)
+    int ft_lights = 3;  // (set_flood_car_shadows) of how many lights a car casts a shadow at most (0: none)
+    int ft_n = 0;
+    float ft_data[kFloodTiles * 12]{};
+    GLint ft_of[kMaxFloods]{};  // (each floodlight's squares, a bit each)
     // (ours) the animated emission maps' lamps: on in the frames of their material showing the
     // picture they were found in (as the texture's frame is picked: material_frame)
     struct AnimLamp {
@@ -2487,6 +2668,7 @@ struct GlScene::Impl {
     void draw_floods(const TrackMesh& mesh) {
         if (!floods_stale) return;
         floods_stale = false;
+        ft_n = 0;  // (the cars' layer: drawn again)
         if (floods.empty()) return;
         // (called in the middle of other drawing too: everything put back)
         GLint fbo_was = 0, vp[4]{}, prog = 0, vao_was = 0, func = 0;
@@ -2500,20 +2682,21 @@ struct GlScene::Impl {
         const GLenum caps[] = {GL_SCISSOR_TEST, GL_CULL_FACE, GL_BLEND, GL_STENCIL_TEST, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_DEPTH_TEST, GL_POLYGON_OFFSET_FILL};
         bool was[std::size(caps)];
         for (size_t i = 0; i < std::size(caps); ++i) was[i] = glIsEnabled(caps[i]) == GL_TRUE, glDisable(caps[i]);
+        // (and one more: the cars', draw_flood_cars)
         const int layers = int(floods.size()), size = layers <= 8 ? 2048 : layers <= 16 ? 1536 : 1024;
-        if (!flood_tex || layers != flood_layers || size != flood_size) {
+        if (!flood_tex || layers + 1 != flood_layers || size != flood_size) {
             if (flood_tex) glDeleteTextures(1, &flood_tex);
             glGenTextures(1, &flood_tex);
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kFloodUnit));
             glBindTexture(GL_TEXTURE_2D_ARRAY, flood_tex);
-            gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, size, size, layers, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, size, size, layers + 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884C /* GL_TEXTURE_COMPARE_MODE */, 0x884E /* GL_COMPARE_REF_TO_TEXTURE */);
             glTexParameteri(GL_TEXTURE_2D_ARRAY, 0x884D /* GL_TEXTURE_COMPARE_FUNC */, GL_LEQUAL);
-            flood_layers = layers;
+            flood_layers = layers + 1;
             flood_size = size;
         }
         if (!flood_fbo) gl::GenFramebuffers(1, &flood_fbo);
@@ -3038,6 +3221,7 @@ struct GlScene::Impl {
                 Flood s{};
                 for (int c = 0; c < 3; ++c) s.at[c] = l.c[c], s.way[c] = aim[c], s.side[c] = a1[c];
                 s.reach = l.reach;
+                s.row = int(q[11]);
                 const double cs = std::pow(0.002, 1.0 / l.focus);
                 s.tan = std::clamp(std::sqrt(1.0 - cs * cs) / cs, 0.05, 2.5);  // (at most 136 degrees across)
                 floods.push_back(s);
@@ -3200,6 +3384,7 @@ struct GlScene::Impl {
     // (ours) the cars' headlights this picture (SceneFrame::headlights; none in the cube's faces)
     static constexpr int kMaxHeadlights = 16;
     static constexpr float kHeadlightPower = 1.2e7f;
+    static constexpr float kHeadlightOut = 12.0f;  // (how far in front of its lamp a headlight shines from)
     float hl_reach = 18000.0f;  // (--headlight-reach)
     int hl_now = 0;
     int hl_cast = 1;       // (set_headlight_shadows) whose cast shadows: none's, the player's car's, and
@@ -3294,6 +3479,10 @@ struct GlScene::Impl {
         if (l.u_floods >= 0) {
             gl::Uniform2i(l.u_floods, floods_at, int(floods.size()));
             gl::Uniform1i(l.u_flood_mask, flood_mask(cam, way));
+        }
+        if (l.u_ft_n >= 0) {
+            gl::Uniform1i(l.u_ft_n, ft_n);
+            if (ft_n > 0) gl::Uniform4fv(l.u_ft, ft_n * 3, ft_data), gl::Uniform4iv(l.u_ft_of, kMaxFloods / 4, ft_of);
         }
         if (l.u_box >= 0 && boxes > 0) gl::Uniform4fv(l.u_box, boxes, box);
         if (l.u_hl_n >= 0) {
@@ -3560,6 +3749,152 @@ struct GlScene::Impl {
         glDisable(GL_POLYGON_OFFSET_FILL);
         glDisable(GL_DEPTH_TEST);
         gl::BindVertexArray(0);
+    }
+    // (ours) The cars' shadows from the floodlights: each car near the camera in a floodlight's cone,
+    // seen from the middle of the floodlight's row (all of a row's lights cast the one shadow; one of
+    // no row, its own) in a square of the floodlights' maps' last layer just wide enough for the car
+    // (the moving objects that cast shadows drawn into it, so a car's shadow falls on another too).
+    // The nearest cars first, as many as there are squares; of each, the brightest few rows on it.
+    // (After draw_floods.)
+    void draw_flood_cars(const SceneFrame& f) {
+        ft_n = 0;
+        std::fill(std::begin(ft_of), std::end(ft_of), 0);
+        if (ft_lights <= 0 || lighting <= 0 || f.backdrop || !floods_ok || !flood_tex || floods.empty() || flood_layers != int(floods.size()) + 1 || !f.objects || !f.cam) return;
+        if (!hl_prog || !objects_there || shadow_count <= 0 || list_shadow.count <= 0) return;
+        const Camera& cam = *f.cam;
+        // (the rows: where their middle is, their lights)
+        struct Row {
+            int row;
+            double at[3];
+            std::vector<int> k;
+        };
+        std::vector<Row> rows;
+        for (size_t k = 0; k < floods.size(); ++k) {
+            const int row = floods[k].row;
+            auto it = row < 0 ? rows.end() : std::find_if(rows.begin(), rows.end(), [row](const Row& g) { return g.row == row; });
+            if (it == rows.end()) rows.push_back({row, {0, 0, 0}, {}}), it = rows.end() - 1;
+            it->k.push_back(int(k));
+        }
+        for (Row& g : rows) {
+            for (int k : g.k)
+                for (int c = 0; c < 3; ++c) g.at[c] += floods[size_t(k)].at[c];
+            for (double& c : g.at) c /= double(g.k.size());
+        }
+        struct Pick {
+            float dist;
+            double score;  // (about how much of its lights' light gets to the car)
+            int g;
+            float at[3], r;  // (from the camera)
+        };
+        std::vector<Pick> picks;
+        for (size_t i = 0; i < f.objects->size() && i < object_shadow.size(); ++i) {
+            const SceneObject& o = (*f.objects)[i];
+            if (!o.car || o.radius <= 0 || object_shadow[i] < 0) continue;
+            const float dist = std::sqrt(o.at[0] * o.at[0] + o.at[1] * o.at[1] + o.at[2] * o.at[2]);
+            if (dist > kFloodCarsReach) continue;
+            const double r = o.radius * 1.1;
+            for (size_t gi = 0; gi < rows.size(); ++gi) {
+                const Row& g = rows[gi];
+                const double mid[3] = {o.at[0] + cam.x - g.at[0], o.at[1] + cam.y - g.at[1], o.at[2] + cam.z - g.at[2]};
+                if (std::sqrt(mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]) < 1.5 * r + kFloodNear) continue;
+                double score = 0;
+                for (int k : g.k) {
+                    const Flood& l = floods[size_t(k)];
+                    const double v[3] = {o.at[0] + cam.x - l.at[0], o.at[1] + cam.y - l.at[1], o.at[2] + cam.z - l.at[2]};
+                    const double d = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    if (d > l.reach + r || d < r) continue;
+                    const double along = (v[0] * l.way[0] + v[1] * l.way[1] + v[2] * l.way[2]) / d;
+                    if (std::acos(std::clamp(along, -1.0, 1.0)) - std::asin(r / d) > std::atan(l.tan)) continue;
+                    const double x = d * d / (l.reach * l.reach), edge = 1.0 / std::sqrt(1.0 + l.tan * l.tan);
+                    score += (1.0 - x * x) * (1.0 - x * x) * std::clamp((along - edge) / (0.15 * (1.0 - edge)) + 0.2, 0.0, 1.0) / (d * d);
+                }
+                if (score > 0) picks.push_back({dist, score, int(gi), {o.at[0], o.at[1], o.at[2]}, float(r)});
+            }
+        }
+        // (by car, nearest first; of a car's, the brightest first, as many as ft_lights, leaving out
+        // those that give it under a seventh of what its brightest one does)
+        std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.dist != b.dist ? a.dist < b.dist : a.score > b.score; });
+        {
+            size_t kept = 0;
+            double best = 0;
+            int of_car = 0;
+            for (size_t i = 0; i < picks.size(); ++i) {
+                if (i == 0 || picks[i].dist != picks[i - 1].dist) best = picks[i].score, of_car = 0;
+                if (picks[i].score >= best * 0.15 && of_car < ft_lights) picks[kept++] = picks[i], ++of_car;
+            }
+            picks.resize(kept);
+        }
+        if (picks.empty()) return;
+        if (picks.size() > size_t(kFloodTiles)) picks.resize(size_t(kFloodTiles));
+        const gl::GpuZone zone("floodlight car shadows");
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, flood_fbo);
+        gl::FramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, flood_tex, 0, flood_layers - 1);
+        glDrawBuffer(GL_NONE);
+        glEnable(GL_SCISSOR_TEST);  // (only its square cleared)
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(0.0f, 2.0f);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glClearDepth(1.0);
+        bind_scene_textures();
+        bind_objects();
+        gl::BindVertexArray(sky_vao);
+        gl::UseProgram(hl_prog);
+        gl::Uniform1i(hl_first_loc, list_shadow.first);
+        gl::Uniform1i(hl_anim_loc, f.anim_counter);
+        gl::Uniform2ui(hl_skip_loc, 0u, 0u);
+        // (the fewer, the larger: 1, 2, 4 or 8 across, as in the shader's flood_cars)
+        const int n_tiles = int(picks.size()), across = n_tiles <= 1 ? 1 : n_tiles <= 4 ? 2 : n_tiles <= 16 ? 4 : 8;
+        const int tile = flood_size / across;
+        for (const Pick& p : picks) {
+            const int j = ft_n;
+            const Row& g = rows[size_t(p.g)];
+            const double rel[3] = {g.at[0] - cam.x, g.at[1] - cam.y, g.at[2] - cam.z};  // (the row's middle, from the camera)
+            double way[3] = {p.at[0] - rel[0], p.at[1] - rel[1], p.at[2] - rel[2]};
+            const double d = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+            for (double& c : way) c /= d;
+            double s[3] = {way[2], 0.0, -way[0]};
+            const double len = std::sqrt(s[0] * s[0] + s[2] * s[2]);
+            if (len > 1e-6) s[0] /= len, s[2] /= len;
+            else s[0] = 1.0, s[2] = 0.0;
+            const double high[3] = {way[1] * s[2] - way[2] * s[1], way[2] * s[0] - way[0] * s[2], way[0] * s[1] - way[1] * s[0]};
+            const double t = p.r / std::sqrt(d * d - double(p.r) * p.r);
+            // (as far as the shadow of a car about as high as it is round, under a light this high above it)
+            const double up = std::max(-way[1], 0.1);
+            const double n = std::max(d - p.r, kFloodNear), fr = d + p.r + std::min(p.r / up, 8.0 * p.r);
+            float m[16]{};
+            for (int c = 0; c < 3; ++c) {
+                m[c] = float(s[c] / t);
+                m[4 + c] = float(high[c] / t);
+                m[8 + c] = float(way[c] * (fr + n) / (fr - n));
+                m[12 + c] = float(way[c]);
+            }
+            for (int r = 0; r < 4; ++r) m[r * 4 + 3] = float(-(m[r * 4] * rel[0] + m[r * 4 + 1] * rel[1] + m[r * 4 + 2] * rel[2]));
+            m[11] -= float(2.0 * fr * n / (fr - n));
+            float* o = ft_data + j * 12;
+            o[0] = float(way[0]), o[1] = float(way[1]), o[2] = float(way[2]), o[3] = float(t);
+            o[4] = float(s[0]), o[5] = float(s[1]), o[6] = float(s[2]), o[7] = float(n);
+            o[8] = float(g.at[0]), o[9] = float(g.at[1]), o[10] = float(g.at[2]), o[11] = float(fr);
+            for (int k : g.k) ft_of[k] |= int(1u << j);
+            const GLint x = (j % across) * tile, y = (j / across) * tile;
+            glViewport(x, y, tile, tile);
+            glScissor(x, y, tile, tile);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            gl::UniformMatrix4fv(hl_mat_loc, 1, GL_TRUE, m);
+            prof::count("draw calls", 1);
+            glDrawArrays(GL_TRIANGLES, 0, list_shadow.count * 3);
+            ++ft_n;
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisable(GL_DEPTH_TEST);
+        gl::BindVertexArray(0);
+        bind_lamps();
     }
     // the sun's shadows: what casts one this frame (SceneObject), seen from the sun
     GLuint shadow_prog = 0, shadow_fbo = 0, shadow_tex = 0, shadow_sampler = 0;
@@ -4097,6 +4432,7 @@ struct GlScene::Impl {
         fbo = color = depth = ms_fbo = ms_color = ms_depth = 0;
         free_blur();
         free_bloom();
+        free_ao();
         w = h = samples = 0;
         drawn = false;
     }
@@ -4843,6 +5179,112 @@ struct GlScene::Impl {
     }
     double blur_time = 0;
     GLuint blur_mask = 0, blur_ms_mask = 0, blur_mask_fbo = 0, blur_copy = 0, blur_copy_fbo = 0, blur_prog = 0;
+    // (ours) SSAO (set_ssao): the track's 1 / z beside the picture (attachment 3), resolved into
+    // ao_mask; its occlusion into ao_tex; the picture copied into ao_copy to be darkened
+    SsaoSettings ssao;
+    GLuint ao_mask = 0, ao_ms_mask = 0, ao_mask_fbo = 0, ao_tex = 0, ao_fbo = 0, ao_copy = 0, ao_copy_fbo = 0, ao_prog = 0, ao_apply_prog = 0;
+    GLint ao_loc[7]{}, ao_apply_loc[4]{};
+    bool ao_ok = false;
+    void free_ao() {
+        for (GLuint* f : {&ao_mask_fbo, &ao_fbo, &ao_copy_fbo})
+            if (*f) gl::DeleteFramebuffers(1, f), *f = 0;
+        for (GLuint* x : {&ao_mask, &ao_tex, &ao_copy})
+            if (*x) glDeleteTextures(1, x), *x = 0;
+        if (ao_ms_mask) gl::DeleteRenderbuffers(1, &ao_ms_mask), ao_ms_mask = 0;
+        ao_ok = false;
+    }
+    bool ensure_ao() {
+        if (ao_ok) return true;
+        if (!fbo) return false;
+        ao_mask = make_texture_2d(GL_RGBA32F, w, h, GL_RGBA, GL_FLOAT, nullptr);
+        ao_tex = make_texture_2d(GL_R8, w, h, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+        ao_copy = make_texture_2d(GL_RGBA8, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        bool ok = true;
+        const std::pair<GLuint*, GLuint> targets[] = {{&ao_mask_fbo, ao_mask}, {&ao_fbo, ao_tex}, {&ao_copy_fbo, ao_copy}};
+        for (const auto& [fb, tex] : targets) {
+            gl::GenFramebuffers(1, fb);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, *fb);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        }
+        if (samples) {
+            gl::GenRenderbuffers(1, &ao_ms_mask);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, ao_ms_mask);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA32F, w, h);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
+            gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_RENDERBUFFER, ao_ms_mask);
+        } else {
+            gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_TEXTURE_2D, ao_mask, 0);
+        }
+        ok = ok && gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (ok && !ao_prog) {
+            ao_prog = gl::make_program("ssao", vertex_source(kSkyVs, false).c_str(), kAoFs);
+            ao_apply_prog = gl::make_program("ssao apply", vertex_source(kSkyVs, false).c_str(), kAoApplyFs);
+            if (ao_prog && ao_apply_prog) {
+                gl::UseProgram(ao_prog);
+                gl::Uniform1i(gl::GetUniformLocation(ao_prog, "u_mask"), 0);
+                const char* names[] = {"u_proj", "u_size", "u_radius", "u_bias", "u_far", "u_power", "u_samples"};
+                for (int i = 0; i < 7; ++i) ao_loc[i] = gl::GetUniformLocation(ao_prog, names[i]);
+                gl::UseProgram(ao_apply_prog);
+                gl::Uniform1i(gl::GetUniformLocation(ao_apply_prog, "u_color"), 0);
+                gl::Uniform1i(gl::GetUniformLocation(ao_apply_prog, "u_mask"), 1);
+                gl::Uniform1i(gl::GetUniformLocation(ao_apply_prog, "u_ao"), 2);
+                const char* names2[] = {"u_size", "u_strength", "u_keep", "u_show"};
+                for (int i = 0; i < 4; ++i) ao_apply_loc[i] = gl::GetUniformLocation(ao_apply_prog, names2[i]);
+            }
+        }
+        if (!ok || !ao_prog || !ao_apply_prog) {
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no SSAO");
+            free_ao();
+            ssao.on = false;
+            return false;
+        }
+        ao_ok = true;
+        return true;
+    }
+    // The occlusion worked out from the track's depths (resolved into ao_mask), then put on the picture.
+    void draw_ao(const SceneFrame& f) {
+        const gl::GpuZone z("ssao");
+        const Camera& cam = *f.cam;
+        const float scale = float(f.height) / 200.0f;
+        gl::BindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+        gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, ao_copy_fbo);
+        gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        gl::BindVertexArray(sky_vao);
+        glViewport(0, 0, f.width, f.height);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, ao_fbo);
+        gl::UseProgram(ao_prog);
+        gl::Uniform4f(ao_loc[0], float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+        gl::Uniform2f(ao_loc[1], float(f.width), float(f.height));
+        gl::Uniform1f(ao_loc[2], ssao.radius);
+        gl::Uniform1f(ao_loc[3], ssao.bias);
+        gl::Uniform1f(ao_loc[4], ssao.reach);
+        gl::Uniform1f(ao_loc[5], ssao.power);
+        gl::Uniform1i(ao_loc[6], std::clamp(ssao.samples, 4, 64));
+        gl::ActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, ao_mask);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        gl::UseProgram(ao_apply_prog);
+        gl::Uniform2f(ao_apply_loc[0], float(f.width), float(f.height));
+        gl::Uniform1f(ao_apply_loc[1], ssao.strength);
+        gl::Uniform1f(ao_apply_loc[2], ssao.keep_bright);
+        gl::Uniform1i(ao_apply_loc[3], ssao.show ? 1 : 0);
+        gl::ActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, ao_tex);
+        gl::ActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, ao_mask);
+        gl::ActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, ao_copy);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        gl::BindVertexArray(0);
+    }
+
     GLint blur_loc[8]{};
     bool blur_ok = false, blur_have_prev = false;
     Camera blur_prev{};
@@ -6449,6 +6891,7 @@ void GlScene::set_flood_frame(std::shared_ptr<const FloodFrame> frame) {
 }
 void GlScene::set_headlight_shadows(int whose, int quality) { d_->hl_cast = std::clamp(whose, 0, 4), d_->hl_quality = std::clamp(quality, 0, 2); }
 void GlScene::set_cube_halves(bool on) { d_->cube_halves = on; }
+void GlScene::set_flood_car_shadows(int lights) { d_->ft_lights = std::clamp(lights, 0, Impl::kFloodTiles); }
 void GlScene::set_headlight_reach(float reach) { d_->hl_reach = std::max(1000.0f, reach); }
 void GlScene::set_live_screen(int material, bool into) {
     d_->screen_mat = material;
@@ -6465,6 +6908,10 @@ void GlScene::set_moon(bool on) {
 void GlScene::set_brake_glow(float strength) { d_->brake_glow = std::max(0.0f, strength); }
 void GlScene::set_headlight_flares(float strength) { d_->head_flare = std::max(0.0f, strength); }
 void GlScene::set_bloom(float strength) { d_->bloom_strength = std::max(0.0f, strength); }
+void GlScene::set_ssao(const SsaoSettings& s) {
+    if (!s.on && d_->ssao.on) d_->free_ao();
+    d_->ssao = s;
+}
 void GlScene::set_self_shadow(float offset) { d_->self_shadow = std::max(0.0f, offset); }
 void GlScene::set_fresnel(float head_on, float glancing) {
     d_->fresnel[0] = std::clamp(head_on, 0.0f, 4.0f);
@@ -6754,7 +7201,9 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
     if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter);
     d.hl_now = 0;  // (no headlights in the cube)
+    const int ft_was = std::exchange(d.ft_n, 0);  // (nor the cars' floodlight shadows)
     d.light_uniforms(l, cams[0], !d.probing);
+    d.ft_n = ft_was;
     float views[6 * 9];
     for (int i = 0; i < 6; ++i) {
         const Mat3 v = view_matrix(cams[i]);
@@ -6798,7 +7247,11 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         d.glass_uniforms(ol, f, true, false);
         gl::Uniform4f(ol.u_proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         d.sky_uniforms(f, d.layer_object_sky_loc, cams, 6);
-        d.light_uniforms(ol, cams[0], true);
+        {
+            const int ft_before = std::exchange(d.ft_n, 0);
+            d.light_uniforms(ol, cams[0], true);
+            d.ft_n = ft_before;
+        }
         face_from(d.layer_object_prog, 2);
         gl::UniformMatrix3fv(oo.view, 6, GL_TRUE, views);
         gl::Uniform3f(oo.shift, cams[0].x - d.object_cam.x, cams[0].y - d.object_cam.y, cams[0].z - d.object_cam.z);
@@ -6874,7 +7327,10 @@ void GlScene::draw_picture(const SceneFrame& f) {
         for (size_t k = 0; k < order.size() && d.hl_now < Impl::kMaxHeadlights; ++k) {
             const float* q = h.data() + std::get<2>(order[k]) * size_t(SceneFrame::kHeadlightFloats);
             float* o = d.hl_data + d.hl_now * 8;
-            o[0] = q[0], o[1] = q[1], o[2] = q[2], o[3] = Impl::kHeadlightPower;
+            // (from the lamp on the car's nose, a little in front of it, not from the near end of
+            // the original's beam well ahead of the car: so what is beside its nose is lit too)
+            for (int c = 0; c < 3; ++c) o[c] = q[8 + c] + q[3 + c] * Impl::kHeadlightOut;
+            o[3] = Impl::kHeadlightPower;
             o[4] = q[3], o[5] = q[4], o[6] = q[5], o[7] = d.hl_reach;
             d.hl_object[d.hl_now] = int(q[7]);
             ++d.hl_now;
@@ -6908,6 +7364,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         d.draw_csm(f);
         d.draw_head_shadows(f);
         if (d.lighting > 0 && f.mesh) d.find_lamps(*f.mesh), d.draw_floods(*f.mesh);
+        d.draw_flood_cars(f);
         if (d.lighting > 0 && f.mesh) d.anim_frame(f.anim_counter), d.draw_lattice();
     }
     if (!cube && f.backdrop && d.quality.reflections > 0) d.make_studio();
@@ -7507,6 +7964,37 @@ void GlScene::draw_picture(const SceneFrame& f) {
         const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
         gl::DrawBuffers(1, &picture_buffer);
     }
+    const bool ao = !cube && !d.screen_pass && !f.backdrop && mesh && d.ssao.on && d.ensure_ao();
+    if (ao) {
+        // (ours) the track's 1 / z where it is what shows, beside the picture: the SSAO's
+        const gl::GpuZone z("ssao mask");
+        gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
+        glViewport(0, 0, f.width, f.height);
+        const GLenum ao_buffer = GL_COLOR_ATTACHMENT3;
+        gl::DrawBuffers(1, &ao_buffer);
+        const float zero[4] = {0, 0, 0, 0};
+        gl::ClearBufferfv(GL_COLOR, 0, zero);
+        glDisable(GL_BLEND);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_STENCIL_TEST);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GEQUAL);
+        glDepthMask(GL_FALSE);
+        d.bind_scene_textures();
+        gl::UseProgram(d.track_again_prog ? d.track_again_prog : d.track_prog);
+        const GLint mask_loc = d.track_again_prog ? d.track_again_mesh_loc.mask : d.track_mesh_loc.mask;
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::Uniform1i(mask_loc, 2);
+        gl::BindVertexArray(d.sky_vao);
+        gl::MultiDrawArrays(GL_TRIANGLES, d.mesh_first.data(), d.mesh_count.data(), GLsizei(d.mesh_first.size()));
+        gl::Uniform1i(mask_loc, 0);
+        const GLenum picture_buffer = GL_COLOR_ATTACHMENT0;
+        gl::DrawBuffers(1, &picture_buffer);
+    }
     const bool flare = !cube && !d.screen_pass && !f.backdrop && d.sun_disc > 0 && !d.moon;
     if (flare) {
         gl::BindFramebuffer(GL_FRAMEBUFFER, samples ? d.ms_fbo : d.fbo);
@@ -7537,7 +8025,14 @@ void GlScene::draw_picture(const SceneFrame& f) {
             gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
         }
+        if (ao) {
+            glReadBuffer(GL_COLOR_ATTACHMENT3);
+            gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, d.ao_mask_fbo);
+            gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, f.width, f.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
     }
+    if (ao) d.draw_ao(f);
     if (blur) d.draw_blur(f);
     else if (!d.screen_pass) d.blur_have_prev = false;
     if (bloom) d.draw_bloom(f);

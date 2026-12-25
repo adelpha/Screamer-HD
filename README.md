@@ -402,6 +402,20 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 The model is drawn wherever the track places the object, by both renderers (the software one in the
 track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
 
+#### Ambient occlusion (SSAO)
+
+The hardware renderer can darken the track where what is round it hides it: the ground under
+trees, the foot of walls and kerbs. It is off unless turned on. **F7** (in a race or in photo
+mode) shows its settings over the picture: `[` and `]` pick a line, `-` and `=` change it
+(Shift more, Ctrl less). The lines: SSAO on or off; RADIUS, how far round each point is looked
+at (in the track's units: the road is about 2000 to 4000 across); STRENGTH, how much it darkens;
+CONTRAST, darker in the tight corners; BIAS, what is less than this nearer does not count;
+DISTANCE, none past this far away; SPARE BRIGHT, lamps and lit windows darkened less; SAMPLES
+per pixel (more: smoother, slower); SHOW ONLY THE SSAO, the occlusion alone in grey for tuning;
+and BACK TO THE DEFAULTS. They are kept in `SSAO.TXT` beside `CHOICE.DAT`. On the command line:
+`--ssao on|off|show` and `--ssao-settings radius,strength,contrast,bias,distance,spare,samples`
+(then `SSAO.TXT` is neither read nor written). It covers the track and its scenery, not the cars.
+
 #### Reflections and highlights
 
 With the hardware renderer the cars reflect the world: a cube of the track around the player's
@@ -428,6 +442,11 @@ soft halo about the texels, as on a neon or lit sign, in the picture's colour (b
 alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
 is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
 `--bloom off|on|<strength>`).
+
+Where an animated texture has both a map for one frame and one for all frames (`MAP4_m169_<hash>_f3_fullbright.png`
+and `MAP4_m169_<hash>_fullbright.png`), that frame gets the two together: `_fullbright` and `_bloom` where
+either is, `_emit` and `_light` the frame's where it glows and the other's elsewhere, `_gloss` the frame's
+over the other's. The frames without one of their own get the one for all frames as it is.
 
 On a car `_bloom` is for what always glows, on every track, such as the thruster at the back of
 `AUTO06`: one map for each of its pictures (`MV_mauto_37_<hash>_f0_bloom.png`: braking, `_f2`: not
@@ -476,7 +495,10 @@ VIDEO's settings and textures, and quits.
 textures folder (it goes with the textures) and one beside CHOICE.DAT (your own; where it has a
 track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
 shadows sharp enough for a fence's bars (a shadow map for each of a track's first 32; further
-ones are baked with the other lamps), and the cars as they pass (they cast none from these lights). A line a light, `#` for a comment:
+ones are baked with the other lamps), and the cars as they pass. The cars cast shadows from them
+too, onto the track and onto each other: each car near the camera from the 3 brightest rows of lights
+on it, each row casting one shadow as if from a light in its middle (a light of no row: from itself;
+`--flood-car-shadows N` for another number, `off` for none). A line a light, `#` for a comment:
 
     TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
 
