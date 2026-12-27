@@ -651,16 +651,28 @@ TEST_CASE("track edits: a wall of MAP3 made one face, its texture even") {
     named.track = "MAP3H";
     named.placements = t.placements.size();
     if (const char* from = std::getenv("SCR_FACE_EDITS")) REQUIRE(named.load(from));  // (to look at: over someone's edits)
+    else named.corners[{918, {3102, -4448, -2068}}] = {0, -16, 0};  // (a corner along the top edge 16 units out past it)
     scr::TrackEditor e(t, t.welds, named, true);
     const int pl = std::getenv("SCR_FACE_PL") ? std::atoi(std::getenv("SCR_FACE_PL")) : 918;
     const scr::Model& m = scr::drawn_model(t, pl);
     std::vector<int> faces;
     for (size_t fi = 0; fi < m.parts[0].faces.size(); ++fi) {
-        const scr::Face& f = m.parts[0].faces[fi], &f0 = m.parts[0].faces[0];
+        const scr::Face& f = m.parts[0].faces[fi], &f0 = m.parts[0].faces[std::getenv("SCR_FACE_REF") ? size_t(std::atoi(std::getenv("SCR_FACE_REF"))) : 0];
         const bool front = pl == 918 ? std::abs(f.normal[0]) > 16000
                                      : f.count >= 3 && f.material == f0.material &&
                                            int64_t(f.normal[0]) * f0.normal[0] + int64_t(f.normal[1]) * f0.normal[1] + int64_t(f.normal[2]) * f0.normal[2] > int64_t(16000) * 16000;
+        if (const char* mat = std::getenv("SCR_FACE_MAT"))  // (to look at: the faces of that texture, facing as the first)
+            if (f.count >= 3 && f.material == std::atoi(mat) * 16 && std::abs(int64_t(f.normal[0]) * f0.normal[0] + int64_t(f.normal[2]) * f0.normal[2]) > int64_t(15000) * 16384) faces.push_back(int(fi));
+        if (std::getenv("SCR_FACE_MAT")) continue;
         if (f.count >= 3 && front) faces.push_back(int(fi));
+    }
+    if (const char* list = std::getenv("SCR_FACE_LIST")) {  // (to look at: these faces instead)
+        faces.clear();
+        for (const char* c = list; *c;) {
+            faces.push_back(std::atoi(c));
+            while (*c && *c != ',') ++c;
+            if (*c) ++c;
+        }
     }
     for (size_t i = 0; i < faces.size(); ++i) e.select_face({pl, 0, faces[i]}, i > 0);
     const size_t before = t.placements.size();
@@ -670,7 +682,7 @@ TEST_CASE("track edits: a wall of MAP3 made one face, its texture even") {
     REQUIRE(made);
     REQUIRE(t.placements.size() == before + 1);
     const scr::Part& flat = scr::drawn_model(t, before).parts[0];
-    if (pl == 918) CHECK(flat.vertices.size() == 4);  // (the front's four corners)
+    if (pl == 918) CHECK(flat.vertices.size() == 4);  // (the front's four corners: the one off the edge put on it)
     if (std::getenv("SCR_FACE_PL")) std::fprintf(stderr, "%zu faces picked; flat: %zu corners, %zu faces\n", faces.size(), flat.vertices.size(), flat.faces.size());
     CHECK(flat.fine_uvs.size() == flat.vertices.size());
     for (const int fi : faces) CHECK(scr::drawn_model(t, pl).parts[0].faces[size_t(fi)].count == 0);  // (put away)

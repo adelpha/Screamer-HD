@@ -1551,6 +1551,39 @@ bool TrackEditor::slide_texture(int du, int dv) {
     return true;
 }
 
+// The outline round points in a plane (Andrew's convex hull), without the corners that sit
+// within 2 units (or the share `bend` of the edge past them, up to 32 units) of the straight
+// line between their neighbours: corners a hair off a line are not corners of the shape.
+static std::vector<std::array<double, 2>> outline_round(std::vector<std::array<double, 2>> pts, double bend) {
+    std::sort(pts.begin(), pts.end());
+    pts.erase(std::unique(pts.begin(), pts.end(), [](const auto& a, const auto& b) { return std::fabs(a[0] - b[0]) < 0.5 && std::fabs(a[1] - b[1]) < 0.5; }), pts.end());
+    const auto cross2 = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    };
+    std::vector<std::array<double, 2>> hull;
+    for (int pass = 0; pass < 2 && pts.size() >= 3; ++pass) {
+        const size_t start = hull.size();
+        for (size_t k = 0; k < pts.size(); ++k) {
+            const auto& q = pts[pass == 0 ? k : pts.size() - 1 - k];
+            while (hull.size() >= start + 2 && cross2(hull[hull.size() - 2], hull.back(), q) <= 0) hull.pop_back();
+            hull.push_back(q);
+        }
+        hull.pop_back();
+    }
+    for (bool again = true; again && hull.size() > 3;) {
+        again = false;
+        for (size_t k = 0; k < hull.size() && hull.size() > 3; ++k) {
+            const auto &a = hull[(k + hull.size() - 1) % hull.size()], &b = hull[(k + 1) % hull.size()];
+            const double len = std::hypot(b[0] - a[0], b[1] - a[1]);
+            if (cross2(a, hull[k], b) <= std::max(2.0, std::min(32.0, bend * len)) * len) {
+                hull.erase(hull.begin() + std::ptrdiff_t(k));
+                again = true;
+            }
+        }
+    }
+    return hull;
+}
+
 bool TrackEditor::even_wall(std::string* why, bool one) {
     const auto fail = [&](const char* w) {
         if (why) *why = w;
@@ -1610,21 +1643,46 @@ bool TrackEditor::even_wall(std::string* why, bool one) {
     if (one)
         for (const Corner& c : all)
             if (c.material != all[0].material) return fail("THE PICKED FACES HAVE MORE THAN ONE TEXTURE");
-    const State before = state();
-    for (const int c : corners) {
-        const auto p = position(c);
-        const double off = mid - dot3d(n, {p[0], p[1], p[2]});
-        if (std::fabs(off) < 0.01) continue;
-        const EditCorner& e = corners_[size_t(c)];
-        edits_.corners[{e.placement, e.spot}] = {float(p[0] + n[0] * off - e.file[0]), float(p[1] + n[1] * off - e.file[1]), float(p[2] + n[2] * off - e.file[2])};
-    }
-    commit();  // (one: so that the faces round them meet the new face)
-    // the texture: for each material one even mapping over the wall (across level, along down
-    // it), fitted to the corners' texture spots as they are, each corner kept on its repeat
     D3 across = cross3({0, 1, 0}, n);
     if (dot3d(across, across) < 1e-6) across = cross3({1, 0, 0}, n);
     across = unit3(across);
     const D3 down = cross3(n, across);
+    // one: the outline, edges a little bent taken as straight (to 1%, up to 32 units), the corners
+    // along them moved onto them, so that one face can cover them and the faces round still meet it
+    std::vector<std::array<double, 2>> rough;
+    if (one) {
+        std::vector<std::array<double, 2>> pts;
+        for (const int c : corners) {
+            const auto p = position(c);
+            pts.push_back({dot3d({p[0], p[1], p[2]}, across), dot3d({p[0], p[1], p[2]}, down)});
+        }
+        rough = outline_round(pts, 0.01);
+    }
+    const State before = state();
+    for (const int c : corners) {
+        const auto p = position(c);
+        const double off = mid - dot3d(n, {p[0], p[1], p[2]});
+        D3 move{n[0] * off, n[1] * off, n[2] * off};
+        if (rough.size() >= 3) {
+            const double s0 = dot3d({p[0], p[1], p[2]}, across), t0 = dot3d({p[0], p[1], p[2]}, down);
+            double best = 1e30, ds = 0, dt = 0;
+            for (size_t k = 0; k < rough.size(); ++k) {
+                const auto &a = rough[k], &b = rough[(k + 1) % rough.size()];
+                const double ex = b[0] - a[0], ey = b[1] - a[1], len2 = ex * ex + ey * ey;
+                if (len2 < 1) continue;
+                const double f = std::clamp(((s0 - a[0]) * ex + (t0 - a[1]) * ey) / len2, 0.0, 1.0);
+                const double qs = a[0] + ex * f, qt = a[1] + ey * f, d = std::hypot(qs - s0, qt - t0);
+                if (d < best && d <= std::max(2.0, std::min(32.0, 0.01 * std::sqrt(len2)))) best = d, ds = qs - s0, dt = qt - t0;
+            }
+            for (int k = 0; k < 3; ++k) move[size_t(k)] += across[size_t(k)] * ds + down[size_t(k)] * dt;
+        }
+        if (dot3d(move, move) < 1e-4) continue;
+        const EditCorner& e = corners_[size_t(c)];
+        edits_.corners[{e.placement, e.spot}] = {float(p[0] + move[0] - e.file[0]), float(p[1] + move[1] - e.file[1]), float(p[2] + move[2] - e.file[2])};
+    }
+    commit();  // (one: so that the faces round them meet the new face)
+    // the texture: for each material one even mapping over the wall (across level, along down
+    // it), fitted to the corners' texture spots as they are, each corner kept on its repeat
     std::map<uint16_t, std::vector<size_t>> by_material;
     for (size_t i = 0; i < all.size(); ++i) by_material[all[i].material].push_back(i);
     std::set<std::array<int, 3>> covered;
@@ -1699,33 +1757,10 @@ bool TrackEditor::even_wall(std::string* why, bool one) {
             // plane, the texture as fitted; the faces put away
             std::vector<std::array<double, 2>> pts;
             for (const Sample& x : samples) pts.push_back({x.s, x.t});
-            std::sort(pts.begin(), pts.end());
-            pts.erase(std::unique(pts.begin(), pts.end(), [](const auto& a, const auto& b) { return std::fabs(a[0] - b[0]) < 0.5 && std::fabs(a[1] - b[1]) < 0.5; }), pts.end());
+            const auto hull = outline_round(pts, 0.0);
             const auto cross2 = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
                 return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
             };
-            std::vector<std::array<double, 2>> hull;  // (Andrew's: the corners on straight edges left out)
-            for (int pass = 0; pass < 2; ++pass) {
-                const size_t start = hull.size();
-                for (size_t k = 0; k < pts.size(); ++k) {
-                    const auto& q = pts[pass == 0 ? k : pts.size() - 1 - k];
-                    while (hull.size() >= start + 2 && cross2(hull[hull.size() - 2], hull.back(), q) <= 0) hull.pop_back();
-                    hull.push_back(q);
-                }
-                hull.pop_back();
-            }
-            // (then the corners within 2 units of the straight line between their neighbours left out:
-            // corners a hair off a line, their positions rounded, are not corners of the shape)
-            for (bool again = true; again && hull.size() > 3;) {
-                again = false;
-                for (size_t k = 0; k < hull.size() && hull.size() > 3; ++k) {
-                    const auto &a = hull[(k + hull.size() - 1) % hull.size()], &b = hull[(k + 1) % hull.size()];
-                    if (cross2(a, hull[k], b) <= 2.0 * std::hypot(b[0] - a[0], b[1] - a[1])) {
-                        hull.erase(hull.begin() + std::ptrdiff_t(k));
-                        again = true;
-                    }
-                }
-            }
             if (hull.size() < 3) return fail("THOSE FACES MAKE NO SHAPE");
             if (hull.size() > 64) return fail("TOO MANY CORNERS ROUND THEM");
             double hull_area = 0, faces_area = 0;
