@@ -450,6 +450,8 @@ public:
     // 1/depth of what was drawn at pixel x, y in the last finished frame (0: sky; ours, for
     // telling whether a point is hidden).
     float depth_at(int x, int y) const;
+    // The last frame's depths, a row of the picture at a time (as depth_at gives them, signed), or null.
+    const float* depths() const;
     WorkerPool* pool() { return pool_.get(); }
     // Skipped frames (a game step that is not shown): begin .. finish do nothing.
     void set_skip(bool skip) { skip_ = skip; }  // the fill threads, for other per-pixel work

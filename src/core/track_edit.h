@@ -71,6 +71,8 @@ struct MeshOp {
     std::array<int, 2> tiles{1, 1};
     int quarters = 0;
     std::vector<std::array<int, 3>> points;
+    // Flat: each corner's texture spot (kSlideSteps a step), or empty: laid by tiles and quarters
+    std::vector<std::array<int, 2>> uvs;
     bool operator==(const MeshOp&) const = default;
 };
 
@@ -228,7 +230,9 @@ public:
     // (pure edits) The picked faces made one flat wall: their corners moved straight onto the plane
     // through their middle, and each material's texture laid evenly over them (fitted to how it lies
     // now, each corner kept on its repeat). why: what was wrong.
-    bool even_wall(std::string* why);
+    // one: the faces (one texture, filling one convex shape) put away for a single flat over
+    // them instead, the texture laid on it the same way: no seams between them.
+    bool even_wall(std::string* why, bool one = false);
     bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
     bool hide_faces();
     // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.

@@ -2488,7 +2488,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_turn(ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ? -1.0f : 1.0f, shift, ctrl);
                     } else if (k == SDLK_T && ctrl && !ev.key.repeat) {
                         std::string why;
-                        if (editor->even_wall(&why)) edit_changed("ONE FLAT WALL, ITS TEXTURE EVEN");
+                        if (editor->even_wall(&why, shift)) edit_changed(shift ? "ONE FACE INSTEAD, ITS TEXTURE EVEN" : "ONE FLAT WALL, ITS TEXTURE EVEN");
                         else edit_note = why;
                     } else if (k == SDLK_T && !ev.key.repeat) {
                         bool tiles = false;
@@ -3896,7 +3896,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   CTRL+L LINE UP BETWEEN THE FIRST AND LAST PICKED   DEL PUT BACK",
                         "CTRL+F FLAT OVER THE PICKED CORNERS   , . ITS TEXTURE (I: THE ONE UNDER THE MOUSE)   ; ' TILES ACROSS (SHIFT: ALONG)   / TURN",
                         edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
-                        "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   ALT+ARROWS SLIDE THE TEXTURE   CTRL+T PICKED FACES: ONE FLAT WALL   CTRL+Z UNDO   G NEXT GAP",
+                        "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   ALT+ARROWS SLIDE THE TEXTURE   CTRL+T PICKED FACES: ONE FLAT WALL (SHIFT: ONE FACE)   CTRL+Z UNDO   G NEXT GAP",
                         editor->road_locked() ? "U ROAD LOCKED (ITS FACES, CORNERS AND PIECES CANNOT BE PICKED): UNLOCK" : "U LOCK THE ROAD: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED",
                     };
                     const int ts = std::max(1, fb.height() / 300);
