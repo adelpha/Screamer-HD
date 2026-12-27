@@ -690,4 +690,9 @@ TEST_CASE("track edits: a wall of MAP3 made one face, its texture even") {
     REQUIRE(back.parse(e.edits().serialize()));
     CHECK(back.ops == e.edits().ops);
     if (const char* out = std::getenv("SCR_FACE_OUT")) e.edits().save(out);
+    if (std::getenv("SCR_FACE_PL")) return;
+    // the new face made one face again (picked from the front only): the first put away, back too
+    e.select_face({int(before), 0, 0}, false);
+    REQUIRE(e.even_wall(&why, true));
+    for (const scr::Face& f : scr::drawn_model(t, before).parts[0].faces) CHECK(f.count == 0);
 }

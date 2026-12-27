@@ -269,6 +269,13 @@ bool apply_op(Model& m, const MeshOp& op, Born& born, std::vector<int>* made = n
     const Face f = part.faces[size_t(op.face)];
     const size_t n = f.count;
     if (op.kind == MeshOp::Hide) {
+        // (a flat's faces come in pairs, front and back on the same corners: both go)
+        if (const size_t twin = size_t(op.face) ^ 1; part.name == "flat" && twin < part.faces.size() && part.faces[twin].count == n && n >= 3) {
+            const Face& t = part.faces[twin];
+            bool same = true;
+            for (size_t i = 0; i < n; ++i) same &= t.vtx[i] == f.vtx[n - 1 - i];
+            if (same) part.faces[twin].count = 0;
+        }
         part.faces[size_t(op.face)].count = 0;
         return true;
     }
