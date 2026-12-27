@@ -2566,6 +2566,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         } else {
                             edit_note = "NO OPEN GAPS";
                         }
+                    } else if ((mod & SDL_KMOD_ALT) && (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT)) {
+                        // Alt+arrows: the texture slid at the picked faces (or corners): across, along
+                        const int by = shift ? 8 : 1;
+                        const int du = k == SDLK_RIGHT ? by : k == SDLK_LEFT ? -by : 0, dv = k == SDLK_DOWN ? by : k == SDLK_UP ? -by : 0;
+                        if (editor->selection().empty()) edit_note = "PICK A FACE (F) OR CORNERS FIRST";
+                        else if (editor->slide_texture(du, dv)) edit_changed(editor->selected_faces().empty() ? "TEXTURE SLID AT THE CORNERS" : "TEXTURE SLID ON THE FACES");
+                        else edit_note = "ONLY IN DEPTH PURE (P)";
                     } else if (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_PAGEUP || k == SDLK_PAGEDOWN) {
                         // on the ground away from the eye and across the screen, or up and down
                         const float step = shift ? 8.0f : ctrl ? 0.25f : 1.0f;
@@ -3872,7 +3879,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   CTRL+L LINE UP BETWEEN THE FIRST AND LAST PICKED   DEL PUT BACK",
                         "CTRL+F FLAT OVER THE PICKED CORNERS   , . ITS TEXTURE (I: THE ONE UNDER THE MOUSE)   ; ' TILES ACROSS (SHIFT: ALONG)   / TURN",
                         edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
-                        "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
+                        "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   ALT+ARROWS SLIDE THE TEXTURE   CTRL+Z UNDO   G NEXT GAP",
                         editor->road_locked() ? "U ROAD LOCKED (ITS FACES, CORNERS AND PIECES CANNOT BE PICKED): UNLOCK" : "U LOCK THE ROAD: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED",
                     };
                     const int ts = std::max(1, fb.height() / 300);

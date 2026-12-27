@@ -226,6 +226,7 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | Arrows, Page Up / Down | Nudge the picked corners 1 unit (Shift: 8, Ctrl: a quarter) away from you, sideways, up or down |
 | Del / Backspace | Put the picked corners back where they were |
 | Ctrl+C | Copy what is picked as text (every corner and face of the picked pieces and of those touching them) to the clipboard and to `TRACKS\MAPnH_PICKED.TXT` beside the edits, to work on outside the game |
+| Alt+arrows | (Depth pure) Slide the texture on the picked faces (F), or at the picked corners on every face there: left and right across it, up and down along it (Shift: 8 steps; 256 steps is once across the texture). Neighbouring faces that share those corners stretch to follow |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | G / Shift+G | Fly to the next / previous gap the automatic welding left open (red) |
 | Esc | Drop the picked corners (with none picked: leave photo mode) |

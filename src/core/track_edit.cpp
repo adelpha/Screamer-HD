@@ -122,6 +122,15 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
             op.quarters &= 3;
             ops.push_back(op);
             ++copies;
+        } else if (word == "uv") {
+            MeshOp op;
+            op.kind = MeshOp::Slide;
+            std::array<int, 3> d{};
+            if (!(ls >> op.placement >> op.part >> op.face >> op.at[0] >> op.at[1] >> op.at[2] >> d[0] >> d[1]))
+                return fail("expected: uv <placement> <part> <face> <x> <y> <z> <du> <dv>");
+            if (op.placement < 0 || (placements && size_t(op.placement) >= placements + copies)) return fail("no such placement");
+            op.points = {d};
+            ops.push_back(op);
         } else if (word == "split" || word == "point" || word == "hide") {
             MeshOp op;
             op.kind = word == "split" ? MeshOp::Split : word == "point" ? MeshOp::Point : MeshOp::Hide;
@@ -155,6 +164,12 @@ std::string TrackEdits::serialize() const {
                 s += buf;
             }
             s += '\n';
+            continue;
+        }
+        if (op.kind == MeshOp::Slide) {
+            const std::array<int, 3> d = op.points.empty() ? std::array<int, 3>{} : op.points[0];
+            std::snprintf(buf, sizeof buf, "uv %d %d %d %d %d %d %d %d\n", op.placement, op.part, op.face, op.at[0], op.at[1], op.at[2], d[0], d[1]);
+            s += buf;
             continue;
         }
         if (op.kind == MeshOp::Copy || op.kind == MeshOp::Turn) {
@@ -559,6 +574,23 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
                 tile_moved(part, moves, !turns.empty());
             }
         }
+        if (const auto it = ops.find(pl); it != ops.end())
+            for (const MeshOp* op : it->second) {
+                if (op->kind != MeshOp::Slide || op->points.empty()) continue;
+                for (size_t qi = 0; qi < m.parts.size(); ++qi) {
+                    Part& part = m.parts[qi];
+                    if ((op->part >= 0 && size_t(op->part) != qi) || !still_part(part)) continue;
+                    std::vector<char> on(part.vertices.size(), op->face < 0);
+                    if (op->face >= 0)
+                        for (size_t fi = 0; fi < part.faces.size(); ++fi)
+                            if (fi < origin[qi].size() && origin[qi][fi] == op->face)
+                                for (size_t i = 0; i < part.faces[fi].count; ++i) on[part.faces[fi].vtx[i]] = 1;
+                    part.uvs.resize(part.vertices.size());
+                    for (size_t v = 0; v < part.vertices.size(); ++v)
+                        if (on[v] && spot_of(part, part.vertices[v]) == op->at)
+                            part.uvs[v] = {to_short(part.uvs[v][0] + op->points[0][0]), to_short(part.uvs[v][1] + op->points[0][1])};
+                }
+            }
         for (Part& part : m.parts) {
             if (part.radius >= 0) part.radius += far;
             if (!still_part(part)) continue;
@@ -644,7 +676,7 @@ RoadEdits find_road_edits(const Track& t, const TrackEdits& edits) {
     };
     for (size_t i = 0; i < edits.ops.size(); ++i) {
         const MeshOp& op = edits.ops[i];
-        if (op.kind == MeshOp::Copy || op.kind == MeshOp::Turn || op.kind == MeshOp::Tile || op.kind == MeshOp::Flat) {
+        if (op.kind >= MeshOp::Copy) {
             out.ops[i] = op.kind != MeshOp::Flat && any_road(op.placement);
             continue;
         }
@@ -1397,6 +1429,51 @@ bool TrackEditor::toggle_tiling(bool& now) {
     now = !is(*pieces.begin());
     for (const int p : pieces)
         if (is(p) != now) edits_.ops.push_back({MeshOp::Tile, p, 0, 0, {}});
+    remember(before);
+    commit();
+    return true;
+}
+
+bool TrackEditor::slide_texture(int du, int dv) {
+    if (!pure_ || (du == 0 && dv == 0)) return false;
+    std::vector<MeshOp> want;
+    const auto add = [&](int pl, int part, int face, const std::array<int, 3>& spot) {
+        MeshOp op;
+        op.kind = MeshOp::Slide;
+        op.placement = pl;
+        op.part = part;
+        op.face = face;
+        op.at = spot;
+        if (std::find(want.begin(), want.end(), op) == want.end()) want.push_back(op);
+    };
+    for (const FaceRef& f : faces_) {
+        const Model& m = drawn_model(track_, size_t(f.placement));
+        if (size_t(f.part) >= m.parts.size()) continue;
+        const Part& part = m.parts[size_t(f.part)];
+        for (size_t fi = 0; fi < part.faces.size(); ++fi)
+            if (source_face({f.placement, f.part, int(fi)}) == f)
+                for (size_t i = 0; i < part.faces[fi].count; ++i) add(f.placement, f.part, f.face, spot_of(part, part.vertices[part.faces[fi].vtx[i]]));
+    }
+    if (faces_.empty())
+        for (const auto& item : selection_)
+            for (const int c : item) add(corners_[size_t(c)].placement, -1, -1, corners_[size_t(c)].spot);
+    if (want.empty()) return false;
+    const State before = state();
+    for (MeshOp& op : want) {
+        // (one line for each: slid again, it is added to)
+        const auto same = std::find_if(edits_.ops.begin(), edits_.ops.end(), [&](const MeshOp& o) {
+            return o.kind == MeshOp::Slide && o.placement == op.placement && o.part == op.part && o.face == op.face && o.at == op.at;
+        });
+        if (same == edits_.ops.end()) {
+            op.points = {{du, dv, 0}};
+            edits_.ops.push_back(op);
+            continue;
+        }
+        same->points.resize(1);
+        same->points[0][0] += du;
+        same->points[0][1] += dv;
+        if (same->points[0][0] == 0 && same->points[0][1] == 0) edits_.ops.erase(same);
+    }
     remember(before);
     commit();
     return true;

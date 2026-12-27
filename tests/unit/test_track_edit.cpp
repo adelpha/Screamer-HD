@@ -558,3 +558,38 @@ TEST_CASE("track edits: what is picked as text") {
     const std::string wide = e.dump_selection(200.0f);
     CHECK(wide.find("piece 1 object") != std::string::npos);
 }
+
+TEST_CASE("track edits: the texture slid at picked corners or faces, kept in the file") {
+    scr::Track t = two_pieces(2000);
+    t.welds.assign(2, {});
+    scr::TrackEdits named;
+    named.track = "TEST";
+    scr::TrackEditor e(t, t.welds, named, true);
+    const int c = corner(e, 0, 1000, 0);
+    REQUIRE(c >= 0);
+    e.select({c}, false);
+    REQUIRE(e.slide_texture(8, -3));
+    REQUIRE(e.slide_texture(1, 0));
+    REQUIRE(e.edits().ops.size() == 1);  // (slid again: added to)
+    {
+        const scr::Part& part = scr::drawn_model(t, 0).parts[0];
+        REQUIRE(part.uvs.size() >= 4);
+        CHECK((part.uvs[1] == std::array<int16_t, 2>{9, -3}));
+        CHECK((part.uvs[0] == std::array<int16_t, 2>{0, 0}));
+        CHECK((part.uvs[2] == std::array<int16_t, 2>{0, 0}));
+    }
+    scr::TrackEdits back;
+    REQUIRE(back.parse(e.edits().serialize()));
+    REQUIRE(back.ops.size() == 1);
+    CHECK(back.ops[0] == e.edits().ops[0]);
+    REQUIRE(e.slide_texture(-9, 3));
+    CHECK(e.edits().ops.empty());  // (slid back: gone)
+    // a picked face: all of its corners
+    e.clear_selection();
+    e.select_face({0, 0, 0}, false);
+    REQUIRE(e.slide_texture(0, 5));
+    const scr::Part& part = scr::drawn_model(t, 0).parts[0];
+    for (size_t v = 0; v < 4; ++v) CHECK(part.uvs[v][1] == 5);
+    REQUIRE(e.undo());
+    CHECK(e.edits().ops.empty());
+}

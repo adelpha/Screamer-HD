@@ -59,12 +59,14 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat };
+    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat, Slide };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
     // Flat: the material (its number in the track's table), the texture's repeats across and
     // along, its quarter turns, the corners (world axes)
+    // Slide: the texture at a spot (at, object axes) moved by points[0][0], [1] (256: once across
+    // the texture), for the vertices there of one face (part, face; -1: of every face)
     int material = 0;
     std::array<int, 2> tiles{1, 1};
     int quarters = 0;
@@ -217,6 +219,9 @@ public:
     bool flat_texture_of(const FaceRef& f);
     bool flat_tiles(int across, int along);
     bool flat_turn();
+    // (pure edits) The texture slid at the picked faces' corners (none picked: at the picked
+    // corners, on every face there) by du, dv (256: once across the texture).
+    bool slide_texture(int du, int dv);
     bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
     bool hide_faces();
     // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.
