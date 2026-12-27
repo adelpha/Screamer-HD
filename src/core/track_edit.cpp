@@ -1126,6 +1126,72 @@ std::vector<TrackEditor::Mark> TrackEditor::marks(const Camera& cam, const Frame
     return out;
 }
 
+std::string TrackEditor::dump_selection(float near) const {
+    std::set<int> picked;
+    for (const auto& item : selection_)
+        for (const int c : item) picked.insert(c);
+    for (const FaceRef& f : faces_)
+        for (size_t i = 0; i < corners_.size(); ++i)
+            if (corners_[i].placement == f.placement) {
+                // (the face's corners: those of its vertices)
+                const Model& m = drawn_model(track_, size_t(f.placement));
+                if (size_t(f.part) >= m.parts.size() || size_t(f.face) >= m.parts[size_t(f.part)].faces.size()) continue;
+                const Face& face = m.parts[size_t(f.part)].faces[size_t(f.face)];
+                for (const auto& [part, vertex] : corners_[i].vertices)
+                    if (part == f.part && std::find(face.vtx.begin(), face.vtx.begin() + face.count, vertex) != face.vtx.begin() + face.count) picked.insert(int(i));
+            }
+    std::set<int> pieces;
+    for (const int c : picked) pieces.insert(corners_[size_t(c)].placement);
+    // (and the pieces next to them)
+    const float nn = near * near;
+    for (size_t i = 0; i < corners_.size(); ++i) {
+        if (pieces.count(corners_[i].placement)) continue;
+        const auto p = position(int(i));
+        for (const int c : picked) {
+            const auto q = position(c);
+            const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+            if (dx * dx + dy * dy + dz * dz <= nn) {
+                pieces.insert(corners_[i].placement);
+                break;
+            }
+        }
+    }
+    std::ostringstream o;
+    o << "# selection of " << edits_.track << (pure_ ? " (DEPTH PURE)" : " (DEPTH ORIGINAL)") << ": " << picked.size() << " corners picked, " << pieces.size() << " pieces\n";
+    o << "# piece <placement> object <n> made <flat or -1> at <x y z> turn <ax ay az>\n";
+    o << "# corner <id> piece <placement> spot <x y z> now <x y z> file <x y z> edited <0/1> picked <0/1> open <0/1>\n";
+    o << "# face <placement> <part> <face> material <m> corners <ids> (- for a vertex of a moving part)\n";
+    for (const int pi : pieces) {
+        const Placement& pl = track_.placements[size_t(pi)];
+        o << "piece " << pi << " object " << pl.object << " made " << pl.made << " at " << pl.x << ' ' << pl.y << ' ' << pl.z << " turn " << pl.ax << ' ' << pl.ay << ' ' << pl.az << '\n';
+        std::map<std::pair<int, int>, int> of;  // (part, vertex) -> corner
+        for (size_t i = 0; i < corners_.size(); ++i) {
+            const EditCorner& c = corners_[i];
+            if (c.placement != pi) continue;
+            for (const auto& [part, vertex] : c.vertices) of[{part, vertex}] = int(i);
+            const auto p = position(int(i));
+            char line[256];
+            std::snprintf(line, sizeof line, "corner %zu piece %d spot %d %d %d now %.2f %.2f %.2f file %.2f %.2f %.2f edited %d picked %d open %d\n", i, pi, c.spot[0], c.spot[1], c.spot[2], p[0], p[1], p[2],
+                          c.file[0], c.file[1], c.file[2], edits_.corners.count({c.placement, c.spot}) ? 1 : 0, picked.count(int(i)) ? 1 : 0, c.open ? 1 : 0);
+            o << line;
+        }
+        const Model& m = drawn_model(track_, size_t(pi));
+        for (size_t part = 0; part < m.parts.size(); ++part)
+            for (size_t fi = 0; fi < m.parts[part].faces.size(); ++fi) {
+                const Face& f = m.parts[part].faces[fi];
+                if (f.count < 3) continue;
+                o << "face " << pi << ' ' << part << ' ' << fi << " material " << f.material << " corners";
+                for (size_t k = 0; k < f.count; ++k) {
+                    const auto it = of.find({int(part), int(f.vtx[k])});
+                    if (it == of.end()) o << " -";
+                    else o << ' ' << it->second;
+                }
+                o << '\n';
+            }
+    }
+    return o.str();
+}
+
 std::array<float, 3> TrackEditor::position(int corner) const {
     const EditCorner& c = corners_[size_t(corner)];
     if (const auto it = edits_.corners.find({c.placement, c.spot}); it != edits_.corners.end())

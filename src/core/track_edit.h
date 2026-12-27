@@ -272,6 +272,12 @@ public:
     void draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
                       const Colors& colors, float range = 3000.0f, float mx = -1e9f, float my = -1e9f) const;
 
+    // What is picked as text, to look at or work on outside the game: every corner of the pieces
+    // something is picked of, and of those with a corner within `near` units of a picked corner
+    // (where it is now, where the file puts it, its spot, picked or not, open or not), and their
+    // faces (as drawn: part, face, material, corners). See dump_selection's header line.
+    std::string dump_selection(float near = 24.0f) const;
+
     bool dirty() const { return dirty_; }  // changed since mark_saved()
     void mark_saved() { dirty_ = false; }
 

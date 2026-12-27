@@ -541,3 +541,20 @@ TEST_CASE("track edits: a piece copied next to itself along an axis, edge on edg
     REQUIRE(e.copy_along(e.axis(0, false), 1));
     CHECK(t.placements[5].x == 2000 + 1200);
 }
+
+TEST_CASE("track edits: what is picked as text") {
+    scr::Track t = two_pieces();
+    const auto base = t.welds;
+    scr::TrackEditor e(t, base, {});
+    const int a = corner(e, 0, 0, 1000);
+    REQUIRE(a >= 0);
+    e.select({a}, false);
+    const std::string near = e.dump_selection();
+    CHECK(near.find("piece 0 object") != std::string::npos);
+    CHECK(near.find("piece 1 object") == std::string::npos);  // (150 units away)
+    CHECK(near.find("corner " + std::to_string(a) + " piece 0 spot 0 0 1000") != std::string::npos);
+    CHECK(near.find("picked 1") != std::string::npos);
+    CHECK(near.find("\nface 0 ") != std::string::npos);
+    const std::string wide = e.dump_selection(200.0f);
+    CHECK(wide.find("piece 1 object") != std::string::npos);
+}

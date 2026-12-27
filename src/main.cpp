@@ -2409,6 +2409,28 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         const size_t n = editor->corners_in(edit_ball_at, edit_ball_radius).size();
                         if (editor->meet_in(edit_ball_at, edit_ball_radius)) edit_changed((std::to_string(n) + " CORNERS PUT TOGETHER").c_str());
                         else edit_note = n < 2 ? "LESS THAN TWO CORNERS IN THE BALL" : "THEY ARE TOGETHER ALREADY";
+                    } else if (k == SDLK_C && ctrl && !ev.key.repeat) {
+                        // Ctrl+C: what is picked as text, to a file next to the edits (and the clipboard)
+                        if (editor->selection().empty() && editor->selected_faces().empty()) {
+                            edit_note = "PICK SOMETHING FIRST";
+                        } else {
+                            const std::string text = editor->dump_selection();
+                            SDL_SetClipboardText(text.c_str());
+                            std::string where = "CLIPBOARD";
+                            if (!track_edits_path.empty()) {
+                                const std::filesystem::path dir = std::filesystem::path(track_edits_path).parent_path();
+                                std::error_code ec;
+                                std::filesystem::create_directories(dir, ec);
+                                const std::filesystem::path file = dir / (editor->edits().track + "_PICKED.TXT");
+                                std::ofstream out(file, std::ios::binary);
+                                out << text;
+                                if (out) {
+                                    where = "CLIPBOARD AND " + editor->edits().track + "_PICKED.TXT";
+                                    SDL_Log("track edits: what is picked written to %s", file.string().c_str());
+                                }
+                            }
+                            edit_note = "COPIED TO THE " + where;
+                        }
                     } else if (k == SDLK_M && !ev.key.repeat) {
                         if (editor->meet()) edit_changed("MET HALF WAY");
                     } else if (k == SDLK_J && !ev.key.repeat) {
