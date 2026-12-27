@@ -867,13 +867,24 @@ bool make_flat(const Track& t, const MeshOp& op, Placement& placement, Model& mo
     const auto turn2 = [&](size_t a, size_t b, size_t c) {
         return (flat2[b][0] - flat2[a][0]) * (flat2[c][1] - flat2[a][1]) - (flat2[b][1] - flat2[a][1]) * (flat2[c][0] - flat2[a][0]);
     };
+    // (convex: no corner turns back by more than a hair, the corners' rounding to whole units aside)
     bool convex = true;
-    for (size_t i = 0; i < m; ++i)
-        if (turn2(i, (i + 1) % m, (i + 2) % m) < 0) convex = false;
+    for (size_t i = 0; i < m; ++i) {
+        const size_t j = (i + 1) % m, k = (i + 2) % m;
+        const double la = std::hypot(flat2[j][0] - flat2[i][0], flat2[j][1] - flat2[i][1]), lb = std::hypot(flat2[k][0] - flat2[j][0], flat2[k][1] - flat2[j][1]);
+        if (turn2(i, j, k) < -0.01 * la * lb) convex = false;
+    }
     std::vector<std::vector<uint16_t>> polys;
     if (convex && m <= 6 && off < 2.0) {
         polys.emplace_back();
         for (size_t i = 0; i < m; ++i) polys.back().push_back(uint16_t(i));
+    } else if (convex && off < 2.0) {
+        // (a fan from the first corner, up to six corners a face)
+        for (size_t i = 1; i + 1 < m; i += 4) {
+            polys.emplace_back();
+            polys.back().push_back(0);
+            for (size_t k = i; k < m && k <= i + 4; ++k) polys.back().push_back(uint16_t(k));
+        }
     } else {
         std::vector<size_t> left(m);
         for (size_t i = 0; i < m; ++i) left[i] = i;
@@ -1698,15 +1709,22 @@ bool TrackEditor::even_wall(std::string* why, bool one) {
                 const size_t start = hull.size();
                 for (size_t k = 0; k < pts.size(); ++k) {
                     const auto& q = pts[pass == 0 ? k : pts.size() - 1 - k];
-                    while (hull.size() >= start + 2) {
-                        const double c = cross2(hull[hull.size() - 2], hull.back(), q);
-                        const double len = std::hypot(q[0] - hull[hull.size() - 2][0], q[1] - hull[hull.size() - 2][1]);
-                        if (c > 2.0 * len) break;  // (within 2 units of a straight line: on it)
-                        hull.pop_back();
-                    }
+                    while (hull.size() >= start + 2 && cross2(hull[hull.size() - 2], hull.back(), q) <= 0) hull.pop_back();
                     hull.push_back(q);
                 }
                 hull.pop_back();
+            }
+            // (then the corners within 2 units of the straight line between their neighbours left out:
+            // corners a hair off a line, their positions rounded, are not corners of the shape)
+            for (bool again = true; again && hull.size() > 3;) {
+                again = false;
+                for (size_t k = 0; k < hull.size() && hull.size() > 3; ++k) {
+                    const auto &a = hull[(k + hull.size() - 1) % hull.size()], &b = hull[(k + 1) % hull.size()];
+                    if (cross2(a, hull[k], b) <= 2.0 * std::hypot(b[0] - a[0], b[1] - a[1])) {
+                        hull.erase(hull.begin() + std::ptrdiff_t(k));
+                        again = true;
+                    }
+                }
             }
             if (hull.size() < 3) return fail("THOSE FACES MAKE NO SHAPE");
             if (hull.size() > 64) return fail("TOO MANY CORNERS ROUND THEM");

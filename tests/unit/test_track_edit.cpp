@@ -652,12 +652,15 @@ TEST_CASE("track edits: a wall of MAP3 made one face, its texture even") {
     named.placements = t.placements.size();
     if (const char* from = std::getenv("SCR_FACE_EDITS")) REQUIRE(named.load(from));  // (to look at: over someone's edits)
     scr::TrackEditor e(t, t.welds, named, true);
-    const int pl = 918;
+    const int pl = std::getenv("SCR_FACE_PL") ? std::atoi(std::getenv("SCR_FACE_PL")) : 918;
     const scr::Model& m = scr::drawn_model(t, pl);
     std::vector<int> faces;
     for (size_t fi = 0; fi < m.parts[0].faces.size(); ++fi) {
-        const scr::Face& f = m.parts[0].faces[fi];
-        if (f.count >= 3 && std::abs(f.normal[0]) > 16000) faces.push_back(int(fi));
+        const scr::Face& f = m.parts[0].faces[fi], &f0 = m.parts[0].faces[0];
+        const bool front = pl == 918 ? std::abs(f.normal[0]) > 16000
+                                     : f.count >= 3 && f.material == f0.material &&
+                                           int64_t(f.normal[0]) * f0.normal[0] + int64_t(f.normal[1]) * f0.normal[1] + int64_t(f.normal[2]) * f0.normal[2] > int64_t(16000) * 16000;
+        if (f.count >= 3 && front) faces.push_back(int(fi));
     }
     for (size_t i = 0; i < faces.size(); ++i) e.select_face({pl, 0, faces[i]}, i > 0);
     const size_t before = t.placements.size();
@@ -667,7 +670,8 @@ TEST_CASE("track edits: a wall of MAP3 made one face, its texture even") {
     REQUIRE(made);
     REQUIRE(t.placements.size() == before + 1);
     const scr::Part& flat = scr::drawn_model(t, before).parts[0];
-    CHECK(flat.vertices.size() == 4);  // (the front's four corners)
+    if (pl == 918) CHECK(flat.vertices.size() == 4);  // (the front's four corners)
+    if (std::getenv("SCR_FACE_PL")) std::fprintf(stderr, "%zu faces picked; flat: %zu corners, %zu faces\n", faces.size(), flat.vertices.size(), flat.faces.size());
     CHECK(flat.fine_uvs.size() == flat.vertices.size());
     for (const int fi : faces) CHECK(scr::drawn_model(t, pl).parts[0].faces[size_t(fi)].count == 0);  // (put away)
     scr::TrackEdits back;
