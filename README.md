@@ -359,7 +359,8 @@ of that kind and frame for every track; what it has no file for comes from those
 it means nothing: `MAP4_m40_<hash>` serves every track with that texture.)
 
 A track's
-texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha. The
+texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha, and
+so do solid ones whose PNG has transparent pixels (the hardware renderer; the name stays the same). The
 translucent and darkening materials (glass, shadows, smoke) work through the palette's
 tables and cannot be replaced. The software renderer always draws the originals.
 `--textures DIR` reads another folder, `--textures off` none.

@@ -4083,7 +4083,13 @@ struct GlScene::Impl {
         for (const SceneObject& o : *f.objects)
             if (!object_first.count(o.mesh->serial)) {
                 object_first[o.mesh->serial] = uint32_t(object_tris.size() / (size_t(ObjectMesh::kTriTexels) * 4));
+                const size_t at = object_tris.size();
                 object_tris.insert(object_tris.end(), o.mesh->tris.begin(), o.mesh->tris.end());
+                if (!mesh_cuts.empty()) {
+                    std::vector<float> mine(object_tris.begin() + std::ptrdiff_t(at), object_tris.end());
+                    cut_modes(mine, size_t(ObjectMesh::kTriTexels));
+                    std::copy(mine.begin(), mine.end(), object_tris.begin() + std::ptrdiff_t(at));
+                }
                 more = true;
             }
         if (more) fill_object_texture(0, GL_RGBA32F, object_tris.data(), object_tris.size() * sizeof(float), GL_STATIC_DRAW);
@@ -4272,7 +4278,30 @@ struct GlScene::Impl {
         std::vector<char> stock;
         std::vector<char> gloss;  // which of its frames have a gloss map
         bool matte = false;       // (a car's) its frames without one have no shine: the car has gloss maps elsewhere
+        bool cut = false;         // (ours) a solid material whose replacement has transparent texels: holes there too
     };
+    // (ours) Whether the material's texels can be holes: a see-through one's, or a solid one's cut by its replacement.
+    bool holes_in(size_t mi) const {
+        return (lib && mi < lib->materials().size() && texture_has_holes(lib->materials()[mi])) || (mi < mades.size() && mades[mi].cut);
+    }
+    // The triangles (TrackMesh or ObjectMesh layout: bits in texel 3's w, the material in texel 5's x) of
+    // the materials cut by their replacements made see-through.
+    void cut_modes(std::vector<float>& tris, size_t texels) const {
+        const size_t step = texels * 4;
+        for (size_t t = 0; t + step <= tris.size(); t += step) {
+            float& bits = tris[t + 15];
+            const int b = int(bits), mi = int(tris[t + 20]);
+            if ((b & TrackMesh::kMode) == int(detail::FillMode::Textured) && mi >= 0 && size_t(mi) < mades.size() && mades[size_t(mi)].cut)
+                bits = float((b & ~TrackMesh::kMode) | int(detail::FillMode::Transparent));
+        }
+    }
+    std::vector<int> mesh_cuts;  // (the cut materials the mesh was sent with)
+    std::vector<int> cut_list() const {
+        std::vector<int> out;
+        for (size_t i = 0; i < mades.size(); ++i)
+            if (mades[i].cut) out.push_back(int(i));
+        return out;
+    }
     std::vector<Made> mades;
     bool tints_stale = false;  // the tinted frames' originals have changed (retint)
     // The tinted frames (TexturePack tint layers) of the cars' materials: made again when the
@@ -4360,9 +4389,16 @@ struct GlScene::Impl {
     }
     // The mesh and where its materials' textures are.
     void ensure_mesh(const TrackMesh& mesh) {
-        if (mesh_serial != mesh.serial) {
+        if (std::vector<int> cuts = cut_list(); mesh_serial != mesh.serial || cuts != mesh_cuts) {
             mesh_serial = mesh.serial;
-            fill_buffer_texture(0, mesh.tris.data(), mesh.tris.size() * sizeof(float));
+            if (cuts.empty()) {
+                fill_buffer_texture(0, mesh.tris.data(), mesh.tris.size() * sizeof(float));
+            } else {
+                std::vector<float> tris = mesh.tris;
+                cut_modes(tris, size_t(TrackMesh::kTriTexels));
+                fill_buffer_texture(0, tris.data(), tris.size() * sizeof(float));
+            }
+            mesh_cuts = std::move(cuts);
             fill_buffer_texture(1, mesh.parts.data(), mesh.parts.size() * sizeof(float));
             mesh_glow = !mesh.floods.empty();
         }
@@ -4388,6 +4424,7 @@ struct GlScene::Impl {
             // on the side towards the sun only, not a card (a tree's) lit from either side (-1)
             const bool matte = i < mades.size() && mades[i].matte;
             float solid = 0.0f;
+            if (!matte && i < mades.size() && mades[i].cut) solid = -1.0f;  // (a wall cut by its replacement)
             if (!matte && texture_has_holes(mat) && mat.width > 0 && mat.height > 0) {
                 size_t holes = 0;
                 for (int v = 0; v < mat.height; ++v)
@@ -5667,7 +5704,7 @@ struct GlScene::Impl {
             const Material& m = mats[jobs[i].mi];
             const Entry& e = entries[jobs[i].mi];
             RgbaImage img = stock_frame(m, jobs[i].frame, mades[jobs[i].mi].scale);
-            if (texture_has_holes(m)) dilate(img.pixels.data(), img.width, img.height);
+            if (holes_in(jobs[i].mi)) dilate(img.pixels.data(), img.width, img.height);
             made[i] = layer_image(e.group, e.layer + jobs[i].frame, img);
         });
         upload_layers(made);
@@ -5910,7 +5947,13 @@ struct GlScene::Impl {
                     any = true;
                 }
                 if (!any && !any_layers && !any_gloss && !any_emit && !any_fb && !any_bloom && !any_light) return;
-                const bool holes = texture_has_holes(m);
+                // (ours) a solid material's replacement with transparent texels cuts holes in it too
+                bool cut = false;
+                if (!texture_has_holes(m))
+                    for (const RgbaImage& img : imgs)
+                        for (size_t i = 3; i < img.pixels.size() && !cut; i += 4) cut = img.pixels[i] < 128;
+                mades[mi].cut = cut;
+                const bool holes = texture_has_holes(m) || cut;
                 mades[mi].stock.assign(size_t(frames), 1);
                 for (int f = 0; f < frames; ++f) {
                     RgbaImage& img = imgs[size_t(f)];
@@ -6283,7 +6326,7 @@ struct GlScene::Impl {
     // stock paint untouched, not made again in a colour measured off it)
     RgbaImage compose(const TintedFrame& tf) const {
         RgbaImage out = tf.stock;
-        const bool holes = texture_has_holes(lib->materials()[tf.mi]);
+        const bool holes = holes_in(tf.mi);
         for (const auto& [group, img] : tf.layers) {
             if (group > kHueLayer && group <= kHueLayer + kTintGroups) {
                 // a hue layer: its own colours, turned round to the colour picked (STOCK: as they are)
@@ -6601,6 +6644,7 @@ struct GlScene::Impl {
             layer = int16_t((fl.paint && e.tint_layer >= 0 ? e.tint_layer : e.layer) + ((fl.frame % e.frames) + e.frames) % e.frames);
         }
         int mode = fl.mode;
+        if (mode == int(detail::FillMode::Textured) && mi >= 0 && size_t(mi) < mades.size() && mades[size_t(mi)].cut) mode = int(detail::FillMode::Transparent);
         int16_t flags = 0;
         if (fl.clamp_uv) flags |= kClampUv;
         if (fl.seal_behind) flags |= kSealBehind;
