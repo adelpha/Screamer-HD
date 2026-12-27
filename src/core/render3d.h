@@ -62,6 +62,11 @@ class ScreenProjection {
 public:
     ScreenProjection(const Camera& cam, const Framebuffer& fb);
     bool operator()(float x, float y, float z, float& sx, float& sy, float& iz) const;
+    // The same in two steps, for cutting a polygon at the near plane: world -> camera space
+    // (in front when cz <= -near_plane()), then camera space -> the picture.
+    void to_camera(float x, float y, float z, float& cx, float& cy, float& cz) const;
+    void to_screen(float cx, float cy, float cz, float& sx, float& sy, float& iz) const;
+    static float near_plane();
 
 private:
     Mat3 view_{};

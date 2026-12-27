@@ -1687,6 +1687,16 @@ bool ScreenProjection::operator()(float x, float y, float z, float& sx, float& s
     return true;
 }
 
+void ScreenProjection::to_camera(float x, float y, float z, float& cx, float& cy, float& cz) const { apply(view_, x - ex_, y - ey_, z - ez_, cx, cy, cz); }
+
+void ScreenProjection::to_screen(float cx, float cy, float cz, float& sx, float& sy, float& iz) const {
+    iz = 1.0f / (128.0f - cz);
+    sx = cx_ - cx * fx_ * iz;
+    sy = cy_ - cy * fy_ * iz;
+}
+
+float ScreenProjection::near_plane() { return kNear; }
+
 float Renderer::depth_at(int x, int y) const {
     if (!fb_ || x < 0 || y < 0 || x >= fb_->width() || y >= fb_->height() || depth_.size() < size_t(fb_->width()) * size_t(fb_->height())) return 0.0f;
     return std::fabs(depth_[size_t(y) * size_t(fb_->width()) + size_t(x)]);

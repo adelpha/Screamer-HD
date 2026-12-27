@@ -1294,7 +1294,7 @@ FaceRef TrackEditor::source_face(const FaceRef& f) const {
     return {f.placement, f.part, origin[size_t(f.part)][size_t(f.face)]};
 }
 
-FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my) const {
+FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my, bool drawn) const {
     const ScreenProjection project(cam, fb);
     FaceRef best;
     float best_iz = 0;
@@ -1371,7 +1371,7 @@ FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float m
         }
     }
     if (best.placement >= 0 && road_locked_ && road_face(best)) return {};
-    return best.placement < 0 ? best : source_face(best);
+    return best.placement < 0 || drawn ? best : source_face(best);
 }
 
 void TrackEditor::select_face(const FaceRef& f, bool add) {
@@ -2419,10 +2419,73 @@ bool TrackEditor::select_gap(int dir, std::array<float, 3>& middle) {
     return true;
 }
 
+// A face's outline in the picture (x, y, 1/depth per corner), its part behind the eye cut away
+// at the near plane. Empty when none of it is in front or a corner is not a corner of the editor's.
+std::vector<std::array<float, 3>> TrackEditor::face_on_screen(const ScreenProjection& project, const FaceRef& drawn) const {
+    std::vector<std::array<float, 3>> out;
+    if (drawn.placement < 0 || size_t(drawn.placement) >= track_.placements.size()) return out;
+    const Model& m = drawn_model(track_, size_t(drawn.placement));
+    if (size_t(drawn.part) >= m.parts.size()) return out;
+    const Part& part = m.parts[size_t(drawn.part)];
+    if (size_t(drawn.face) >= part.faces.size()) return out;
+    const Face& f = part.faces[size_t(drawn.face)];
+    std::vector<std::array<float, 3>> cam;
+    for (size_t i = 0; i < f.count; ++i) {
+        const auto it = index_.find({drawn.placement, spot_of(part, part.vertices[f.vtx[i]])});
+        if (it == index_.end()) return out;
+        const auto p = position(it->second);
+        std::array<float, 3> q;
+        project.to_camera(p[0], p[1], p[2], q[0], q[1], q[2]);
+        cam.push_back(q);
+    }
+    const float limit = -ScreenProjection::near_plane();
+    for (size_t i = 0; i < cam.size(); ++i) {
+        const auto &a = cam[i], &b = cam[(i + 1) % cam.size()];
+        const bool ia = a[2] <= limit, ib = b[2] <= limit;
+        std::array<float, 3> s;
+        if (ia) {
+            project.to_screen(a[0], a[1], a[2], s[0], s[1], s[2]);
+            out.push_back(s);
+        }
+        if (ia != ib) {
+            const float t = (limit - a[2]) / (b[2] - a[2]);
+            project.to_screen(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, limit, s[0], s[1], s[2]);
+            out.push_back(s);
+        }
+    }
+    if (out.size() < 3) out.clear();
+    return out;
+}
+
 void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
-                               const Colors& colors, float range, float mx, float my) const {
+                               const Colors& colors, float range, float mx, float my, const FaceRef& lit_face, float lit) const {
     const ScreenProjection project(cam, fb);
     const int w = fb.width(), h = fb.height();
+    // the face under the mouse lighter, where it is in sight
+    if (const int level = int(std::lround(lit * float(colors.lighter.size()))); level > 0 && lit_face.placement >= 0 &&
+                                                                                 size_t(lit_face.placement) < track_.placements.size()) {
+        const auto& table = colors.lighter[size_t(level - 1)];
+        const auto poly = face_on_screen(project, lit_face);
+        for (size_t k = 1; k + 1 < poly.size(); ++k) {
+            const auto &A = poly[0], &B = poly[k], &C = poly[k + 1];
+            const float ax = A[0], ay = A[1], bx = B[0], by = B[1], cx = C[0], cy = C[1];
+            const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            if (std::fabs(area) < 1e-3f) continue;
+            const int x0 = std::max(0, int(std::floor(std::min({ax, bx, cx})))), x1 = std::min(w - 1, int(std::ceil(std::max({ax, bx, cx}))));
+            const int y0 = std::max(0, int(std::floor(std::min({ay, by, cy})))), y1 = std::min(h - 1, int(std::ceil(std::max({ay, by, cy}))));
+            for (int y = y0; y <= y1; ++y)
+                for (int x = x0; x <= x1; ++x) {
+                    const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+                    const float wa = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area;
+                    const float wb = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
+                    const float wc = 1.0f - wa - wb;
+                    if (wa < 0 || wb < 0 || wc < 0) continue;
+                    const float iz = wa * A[2] + wb * B[2] + wc * C[2];
+                    if (depth && depth->depth_at(x, y) > iz * 1.01f) continue;  // (something nearer drawn there)
+                    fb.at(x, y) = table[fb.at(x, y)];
+                }
+        }
+    }
     const int unit = std::max(1, h / 360);  // mark size, in pixels
     auto plot = [&](int x, int y, uint8_t c) {
         if (x >= 0 && y >= 0 && x < w && y < h) fb.at(x, y) = c;
@@ -2453,20 +2516,11 @@ void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Rendere
     };
     // a face shaded (every fourth pixel on a slant) and outlined
     auto shade = [&](int placement, int part_index, int face, uint8_t c) {
-        const Model& m = drawn_model(track_, size_t(placement));
-        if (size_t(part_index) >= m.parts.size()) return;
-        const Part& part = m.parts[size_t(part_index)];
-        if (size_t(face) >= part.faces.size()) return;
-        const Face& f = part.faces[size_t(face)];
-        float xs[6], ys[6];
-        for (size_t i = 0; i < f.count; ++i) {
-            const auto it = index_.find({placement, spot_of(part, part.vertices[f.vtx[i]])});
-            if (it == index_.end()) return;
-            const auto p = position(it->second);
-            float iz;
-            if (!project(p[0], p[1], p[2], xs[i], ys[i], iz)) return;
-        }
-        const int n = f.count;
+        const auto poly = face_on_screen(project, {placement, part_index, face});
+        if (poly.size() < 3 || poly.size() > 64) return;
+        float xs[64], ys[64];
+        for (size_t i = 0; i < poly.size(); ++i) xs[i] = poly[i][0], ys[i] = poly[i][1];
+        const int n = int(poly.size());
         float top = ys[0], bottom = ys[0];
         for (int i = 1; i < n; ++i) top = std::min(top, ys[i]), bottom = std::max(bottom, ys[i]);
         for (int y = std::max(0, int(std::ceil(top))); y <= std::min(h - 1, int(std::floor(bottom))); ++y) {
@@ -2643,7 +2697,7 @@ void draw_wireframe(const Track& t, const Camera& cam, Framebuffer& fb, const Re
     }
 }
 
-TrackEditor::Colors overlay_colors(const Palette& palette) {
+TrackEditor::Colors overlay_colors(const Palette& palette, bool lighter) {
     auto nearest = [&](int r, int g, int b) {
         int best = 0, bd = 1 << 30;
         for (int i = 0; i < 256; ++i) {
@@ -2663,6 +2717,22 @@ TrackEditor::Colors overlay_colors(const Palette& palette) {
     c.gap = nearest(255, 0, 0);
     c.shadow = nearest(0, 0, 0);
     c.fan = {nearest(0, 255, 255), nearest(255, 0, 255), nearest(255, 140, 0), nearest(80, 140, 255), nearest(255, 120, 160), nearest(160, 255, 80)};
+    // (up to half way to white, and never darker: the nearest colour of the palette that is not)
+    c.lighter.resize(lighter ? 6 : 0);
+    for (size_t k = 0; k < c.lighter.size(); ++k)
+        for (int i = 0; i < 256; ++i) {
+            const auto& q = palette[size_t(i)];
+            const float t = 0.5f * float(k + 1) / float(c.lighter.size());
+            const int r = q.r + int(float(255 - q.r) * t), g = q.g + int(float(255 - q.g) * t), b = q.b + int(float(255 - q.b) * t);
+            int best = i, bd = 1 << 30;
+            for (int j = 0; j < 256; ++j) {
+                const auto& o = palette[size_t(j)];
+                if (o.r + o.g + o.b < q.r + q.g + q.b) continue;
+                const int dr = o.r - r, dg = o.g - g, db = o.b - b, d = dr * dr + dg * dg + db * db;
+                if (d < bd) bd = d, best = j;
+            }
+            c.lighter[k][size_t(i)] = uint8_t(best);
+        }
     return c;
 }
 

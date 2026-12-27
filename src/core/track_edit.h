@@ -144,6 +144,8 @@ public:
     struct Colors {
         uint8_t corner = 15, hover = 14, selected = 10, gap = 12, shadow = 0;
         std::array<uint8_t, 6> fan{11, 13, 6, 9, 12, 2};  // the corners fanned out (each its own)
+        // each colour made lighter, a step more in each table (the face under the mouse pulsing)
+        std::vector<std::array<uint8_t, 256>> lighter;
     };
     // A corner's mark on the screen: where the corner is, or (fanned) moved out of a crowd of
     // marks on one spot, round their middle.
@@ -192,7 +194,8 @@ public:
         faces_.clear();
     }
     // The drawn face under mx, my nearest to the eye (placement -1: none).
-    FaceRef pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my) const;
+    // (drawn: as the drawn model numbers it, not the edits)
+    FaceRef pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my, bool drawn = false) const;
     // Picks a face: its corners are one item, and the mesh operations work on it.
     void select_face(const FaceRef& f, bool add);
     const std::vector<FaceRef>& selected_faces() const { return faces_; }
@@ -277,9 +280,11 @@ public:
     // Marks drawn over the picture: corners near the camera, the hovered and selected ones,
     // selected edges and the open gaps.
     // The corners' marks fanned out as marks() says (mx, my: the mouse), and the faces of the
-    // hovered corner (and of picked single corners) shaded.
+    // hovered corner (and of picked single corners) shaded. lit_face (the face under the mouse) is
+    // drawn lighter where it is in sight, by lit (0..1: Colors::lighter's tables).
     void draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
-                      const Colors& colors, float range = 3000.0f, float mx = -1e9f, float my = -1e9f) const;
+                      const Colors& colors, float range = 3000.0f, float mx = -1e9f, float my = -1e9f,
+                      const FaceRef& lit_face = {}, float lit = 0.0f) const;
 
     // What is picked as text, to look at or work on outside the game: every corner of the pieces
     // something is picked of, and of those with a corner within `near` units of a picked corner
@@ -307,6 +312,7 @@ private:
     void rebuild();  // the corners and edges of the models as they are now; the picked ones kept
     void move_born(const FaceRef& f, const Born& born);
     FaceRef source_face(const FaceRef& drawn) const;
+    std::vector<std::array<float, 3>> face_on_screen(const ScreenProjection& project, const FaceRef& drawn) const;
     std::vector<std::pair<int, int>> slid_vertices(const MeshOp& op) const;
     bool add_slide(MeshOp op, int du, int dv, std::set<std::array<int, 3>>& covered);
     bool mesh_op(const MeshOp& op, std::vector<FaceRef>* made);
@@ -346,6 +352,7 @@ void draw_wireframe(const Track& t, const Camera& cam, Framebuffer& fb, const Re
 void draw_overlay_text(Framebuffer& fb, int x, int y, const std::string& text, uint8_t color, uint8_t shadow, int scale);
 
 // Palette indices nearest to the overlay's colours (white, yellow, green, red) in a palette.
-TrackEditor::Colors overlay_colors(const Palette& palette);
+// (lighter: with Colors::lighter, for the edit mode)
+TrackEditor::Colors overlay_colors(const Palette& palette, bool lighter = false);
 
 } // namespace scr

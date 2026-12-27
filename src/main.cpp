@@ -2108,7 +2108,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             } else {
                 editor = std::make_unique<scr::TrackEditor>(*track, weld_base, track_edits);
             }
-            edit_colors = scr::overlay_colors(track->palette);
+            edit_colors = scr::overlay_colors(track->palette, true);
             editor->set_road_locked(edit_road_lock);
         }
         editing = on && editor;
@@ -2972,6 +2972,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             edit_ball_at = mid;
                         }
                         if (opt.hold.find("editmeet") != std::string::npos && editor->meet()) edit_changed("MET HALF WAY");
+                    }
+                    if (opt.hold.find("editcam") != std::string::npos && !opt.camera.empty()) {
+                        // --hold editcam --camera X,Y,Z,YAW,PITCH: the camera there instead
+                        std::sscanf(opt.camera.c_str(), "%f,%f,%f,%f,%f", &fc_x, &fc_y, &fc_z, &fc_yaw, &fc_pitch);
+                        if (fc_pitch > 1024) fc_pitch -= 2048;
                     }
                     if (editor && opt.hold.find("editlock") != std::string::npos) {
                         // (and the road locked: what of it was picked let go)
@@ -3862,7 +3867,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
                                 editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
                                                   k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
-                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f, mouse_x, mouse_y);
+                    // the face under the mouse pulsing lighter (about once a second)
+                    scr::FaceRef lit_face;
+                    float lit = 0;
+                    if (mouse_x > -1e8f && !editor->dragging()) {
+                        lit_face = editor->pick_face(cam, fb, mouse_x, mouse_y, true);
+                        lit = opt.headless ? 1.0f : 0.5f - 0.5f * std::cos(float(SDL_GetTicks() % 1000) * 0.0062831853f);  // (headless: at its lightest)
+                    }
+                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f, mouse_x, mouse_y,
+                                         lit_face, lit);
                     if (edit_ball) {
                         if (!opt.headless && window && !edit_look) {
                             float wx, wy, mx, my;
