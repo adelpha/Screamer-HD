@@ -1163,8 +1163,8 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
                     cv.u = float(g.env_uv[vi][0]) * float(mat->width) / 256.0f;
                     cv.v = float(g.env_uv[vi][1]) * float(mat->height) / 256.0f;
                 } else if (mat && vi < part.uvs.size()) {
-                    cv.u = float(part.uvs[vi][0]) * float(mat->width) / 256.0f;  // (u * width) >> 5 with 3 fraction bits
-                    cv.v = float(part.uvs[vi][1]) * float(mat->height) / 256.0f;
+                    cv.u = uv_at(part, vi, 0) * float(mat->width) / 256.0f;  // (u * width) >> 5 with 3 fraction bits
+                    cv.v = uv_at(part, vi, 1) * float(mat->height) / 256.0f;
                 }
                 depth = std::max(depth, -cv.z);
                 poly[n++] = cv;

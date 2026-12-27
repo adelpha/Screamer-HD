@@ -65,7 +65,7 @@ struct MeshOp {
     std::array<int, 3> at{};
     // Flat: the material (its number in the track's table), the texture's repeats across and
     // along, its quarter turns, the corners (world axes)
-    // Slide: the texture at a spot (at, object axes) moved by points[0][0], [1] (256: once across
+    // Slide: the texture at a spot (at, object axes) moved by points[0][0], [1] (4096: once across
     // the texture), for the vertices there of one face (part, face; -1: of every face)
     int material = 0;
     std::array<int, 2> tiles{1, 1};
@@ -222,6 +222,10 @@ public:
     // (pure edits) The texture slid at the picked faces' corners (none picked: at the picked
     // corners, on every face there) by du, dv (256: once across the texture).
     bool slide_texture(int du, int dv);
+    // (pure edits) The picked faces made one flat wall: their corners moved straight onto the plane
+    // through their middle, and each material's texture laid evenly over them (fitted to how it lies
+    // now, each corner kept on its repeat). why: what was wrong.
+    bool even_wall(std::string* why);
     bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
     bool hide_faces();
     // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.
@@ -303,6 +307,8 @@ private:
     void rebuild();  // the corners and edges of the models as they are now; the picked ones kept
     void move_born(const FaceRef& f, const Born& born);
     FaceRef source_face(const FaceRef& drawn) const;
+    std::vector<std::pair<int, int>> slid_vertices(const MeshOp& op) const;
+    bool add_slide(MeshOp op, int du, int dv, std::set<std::array<int, 3>>& covered);
     bool mesh_op(const MeshOp& op, std::vector<FaceRef>* made);
     std::vector<int> flat_ops() const;  // per placement: its Flat operation (-1: none)
     bool change_flats(const std::function<bool(MeshOp&)>& change);

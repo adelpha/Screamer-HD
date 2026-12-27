@@ -75,6 +75,8 @@ struct Part {
     std::array<int32_t, 3> offset{};  // ... then translation
     std::vector<Vec3i16> vertices;
     std::vector<std::array<int16_t, 2>> uvs;  // per vertex, 0..255 across the texture (texel = uv * size / 256)
+    // (ours) The same in finer steps, when the track editor slid a texture (uv_at reads either)
+    std::vector<std::array<float, 2>> fine_uvs;
     std::vector<Face> faces;
     int32_t flags = 0;  // +0x18; 0x2000: environment-mapped (object_transform_float)
     // +0x20 (object-relative) for 0x2000 parts: int32 count, float x, y, z per vertex - the
@@ -103,6 +105,9 @@ struct Part {
     std::array<std::vector<uint16_t>, 16> draw_order;
     int16_t bound_y = 0;  // +0x06 (with bound_x, bound_z: the centre the original measures distance to)
 };
+// A vertex's texture coordinate k (0: across, 1: along; 256: once across the texture).
+inline float uv_at(const Part& p, size_t v, int k) { return v < p.fine_uvs.size() ? p.fine_uvs[v][size_t(k)] : float(p.uvs[v][size_t(k)]); }
+
 
 // Which of a part's draw orders is used with the eye at (x, y, z) in the part's own space
 // (clip_outcode: below or above, then eight sectors round the y axis).

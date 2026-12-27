@@ -1,11 +1,13 @@
 #include "testing.h"
 
+#include "core/gamedata.h"
 #include "core/model3d.h"
 #include "core/render3d.h"
 #include "core/track.h"
 #include "core/track_edit.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 
 // The edit mode's corner moves (core/track_edit.h) on a made-up track: two square road
@@ -568,7 +570,7 @@ TEST_CASE("track edits: the texture slid at picked corners or faces, kept in the
     const int c = corner(e, 0, 1000, 0);
     REQUIRE(c >= 0);
     e.select({c}, false);
-    REQUIRE(e.slide_texture(8, -3));
+    REQUIRE(e.slide_texture(8, -3));  // (whole steps; the file has sixteenths)
     REQUIRE(e.slide_texture(1, 0));
     REQUIRE(e.edits().ops.size() == 1);  // (slid again: added to)
     {
@@ -592,4 +594,47 @@ TEST_CASE("track edits: the texture slid at picked corners or faces, kept in the
     for (size_t v = 0; v < 4; ++v) CHECK(part.uvs[v][1] == 5);
     REQUIRE(e.undo());
     CHECK(e.edits().ops.empty());
+}
+
+TEST_CASE("track edits: a wall of MAP3 made flat, its texture even") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto map = scr::resolve_game_file(*dir, "GFX/MAP3H.DAT");
+    REQUIRE(map.has_value());
+    auto track = scr::load_track(*map, "MAP3");
+    REQUIRE(track.has_value());
+    scr::Track& t = *track;
+    const auto base = t.welds;
+    scr::TrackEdits named;
+    named.track = "MAP3H";
+    named.placements = t.placements.size();
+    scr::TrackEditor e(t, base, named, true);
+    // the brick building's front (placement 918: its faces facing along the object's x)
+    const int pl = 918;
+    const scr::Model& m = scr::drawn_model(t, pl);
+    REQUIRE(!m.parts.empty());
+    std::vector<int> faces;
+    for (size_t fi = 0; fi < m.parts[0].faces.size(); ++fi) {
+        const scr::Face& f = m.parts[0].faces[fi];
+        if (f.count >= 3 && std::abs(f.normal[0]) > 16000) faces.push_back(int(fi));
+    }
+    REQUIRE(faces.size() >= 10);
+    for (size_t i = 0; i < faces.size(); ++i) e.select_face({pl, 0, faces[i]}, i > 0);
+    std::string why;
+    REQUIRE(e.even_wall(&why));
+    // every corner of those faces now on one even mapping: across, a straight line of the position
+    const scr::Model& after = scr::drawn_model(t, pl);
+    const scr::Part& part = after.parts[0];
+    double worst = 0;
+    for (const int fi : faces) {
+        const scr::Face& f = part.faces[size_t(fi)];
+        for (size_t i = 0; i < f.count; ++i) {
+            const size_t v = f.vtx[i];
+            // (u against z: 126 steps over 8272 units from 127 at -4136, as the object has it)
+            const double want = 127.0 + (double(part.vertices[v].z) + 4136.0) * 126.0 / 8272.0;
+            if (part.vertices[v].x == -3102) worst = std::max(worst, std::fabs(scr::uv_at(part, v, 0) - want));
+        }
+    }
+    CHECK(worst < 0.6);
+    if (const char* out = std::getenv("SCR_WALL_OUT")) e.edits().save(out);
 }

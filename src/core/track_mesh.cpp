@@ -143,8 +143,8 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                 bool clamp = has_texture && o.clamp_edges;
                 for (size_t i = 0; i < n; ++i) {
                     if (mat && f.vtx[i] < part.uvs.size()) {
-                        u[i] = float(part.uvs[f.vtx[i]][0]) * float(mat->width) / 256.0f;
-                        v[i] = float(part.uvs[f.vtx[i]][1]) * float(mat->height) / 256.0f;
+                        u[i] = uv_at(part, f.vtx[i], 0) * float(mat->width) / 256.0f;
+                        v[i] = uv_at(part, f.vtx[i], 1) * float(mat->height) / 256.0f;
                     }
                     if (mat && !(u[i] >= 0 && u[i] <= float(mat->width) && v[i] >= 0 && v[i] <= float(mat->height))) clamp = false;
                 }
@@ -248,8 +248,8 @@ void build_object_mesh(const Model& m, const MaterialLibrary* lib, const std::ve
                 bool clamp = has_texture && o.clamp_edges;
                 for (size_t i = 0; i < n; ++i) {
                     if (mat && !env && f.vtx[i] < part.uvs.size()) {
-                        u[i] = float(part.uvs[f.vtx[i]][0]) * float(mat->width) / 256.0f;
-                        v[i] = float(part.uvs[f.vtx[i]][1]) * float(mat->height) / 256.0f;
+                        u[i] = uv_at(part, f.vtx[i], 0) * float(mat->width) / 256.0f;
+                        v[i] = uv_at(part, f.vtx[i], 1) * float(mat->height) / 256.0f;
                     }
                     if (mat && !(u[i] >= 0 && u[i] <= float(mat->width) && v[i] >= 0 && v[i] <= float(mat->height))) clamp = false;
                 }
