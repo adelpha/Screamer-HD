@@ -3293,7 +3293,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             sheltered = draw_player.surface_render_flag != 0;
                         }
                         const float rain = rain_here();
-                        hw_sink->set_rain(rain, in_car, sheltered, wet_cars);
+                        hw_sink->set_rain(rain, in_car, in_car && player->camera.hud_view == 1 && !rear_view, sheltered, wet_cars);
                         rain_sound->sheltered = sheltered;
                         rain_sound->level = std::min(rain, 1.0f);
                     }

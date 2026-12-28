@@ -5433,7 +5433,7 @@ struct GlScene::Impl {
 
     // (ours) The rain (set_rain; the shaders: rain_shaders.h), over the finished picture: a copy of it
     // with smaller versions, and its depths, to look things up in.
-    bool rain_lens = false, rain_sheltered = false, rain_ok = false, rain_tried = false;
+    bool rain_lens = false, rain_wipers = false, rain_sheltered = false, rain_ok = false, rain_tried = false;
     std::vector<std::array<float, 3>> rain_cars;  // where the cars are (world, on the ground)
     GLuint rain_copy = 0, rain_copy_fbo = 0, rain_depth = 0, rain_depth_fbo = 0, rain_sampler = 0;
     struct RainProg {
@@ -5457,7 +5457,10 @@ struct GlScene::Impl {
         float back = 0, sit = 1;      // how much they are, how many sit (0..1)
     };
     std::vector<CarWet> rain_cars_wet;
-    float glass_wet = 1.0f, glass_slide = 0.0f, glass_way = 1.0f;  // the drops on the glass: how many, how far the running ones have gone, which way
+    // the drops on the glass: how many, how far the running ones have gone (down, to the right), which way, how fast
+    float glass_wet = 1.0f, glass_slide = 0.0f, glass_side = 0.0f, glass_way = 1.0f, glass_fast = 0.0f;
+    float glass_ahead[2]{}, glass_turn = 0.0f, glass_lean = 0.0f;  // where it looked, how fast it turns (radians a second, to the right), how they lean for it
+    float wipe_at = 0.0f, wipe_sweep = 1.1f, wipe_wait = 0.6f, wipe_before = 1e4f;  // the wipers' round so far, there and back, lying still; the round before
     void free_rain() {
         for (GLuint* b : {&rain_copy_fbo, &rain_depth_fbo})
             if (*b) gl::DeleteFramebuffers(1, b), *b = 0;
@@ -5618,10 +5621,30 @@ struct GlScene::Impl {
         if (go) {
             const float speed = std::sqrt(rain_going[0] * rain_going[0] + rain_going[1] * rain_going[1] + rain_going[2] * rain_going[2]);
             const float run = 0.25f - std::min(speed, 18000.0f) * 0.00012f;  // (the wind pushes them up from about 35 km/h)
-            glass_slide += run * float(dt);
+            glass_fast = std::fabs(run) * 1.45f;
+            glass_slide += run * 1.45f * float(dt);
             glass_way = std::clamp(run * 6.0f, -1.0f, 1.0f);
+            // in a bend they are left behind, to the outside of it
+            const Mat3 view = view_matrix(*f.cam);
+            const float ahead[2] = {-view.m[2][0], -view.m[2][2]};
+            const float across = glass_ahead[0] * ahead[1] - glass_ahead[1] * ahead[0], along = glass_ahead[0] * ahead[0] + glass_ahead[1] * ahead[1];
+            const float turn = along > 0.9f ? std::atan2(across, along) / float(dt) : 0.0f;  // (not across a cut)
+            glass_turn += (std::clamp(turn, -3.0f, 3.0f) - glass_turn) * float(1.0 - std::exp(-dt * 6.0));
+            glass_lean = -0.9f * std::tanh(glass_turn * 1.8f) * std::clamp((speed - 1200.0f) / 3000.0f, 0.0f, 1.0f);
+            glass_side += glass_lean * glass_fast * float(dt);
+            std::memcpy(glass_ahead, ahead, sizeof ahead);
             const float to = rain_sheltered ? 0.3f : 1.0f;
             glass_wet += std::clamp(to - glass_wet, -0.2f * float(dt), 0.35f * float(dt));
+            if (rain_wipers) {
+                // the harder it rains the faster they go, and the less they wait
+                if (wipe_at == 0.0f || wipe_at + float(dt) >= wipe_sweep + wipe_wait) {
+                    if (wipe_at > 0.0f) wipe_before = wipe_sweep + wipe_wait, wipe_at = std::max(0.0f, wipe_at - wipe_before);
+                    const float hard = glass_wet * std::min(rain, 2.0f);
+                    wipe_sweep = std::clamp(1.45f - 0.35f * hard, 0.85f, 1.4f);
+                    wipe_wait = std::clamp(1.7f - 1.1f * hard, 0.0f, 2.0f);
+                }
+                wipe_at += float(dt);
+            }
         }
         std::memcpy(rain_prev, now, sizeof now);
         rain_cars_prev = rain_cars;
@@ -5708,9 +5731,10 @@ struct GlScene::Impl {
         const gl::GpuZone z("drops on the glass");
         copy_for_rain(f);
         rain_program(lens_prog, f);
-        gl::Uniform1f(lens_prog["u_time"], wrapped(blur_time, 512.0 / 0.14));
-        gl::Uniform1f(lens_prog["u_slide"], glass_slide);
-        gl::Uniform1f(lens_prog["u_slide_way"], glass_way);
+        gl::Uniform1f(lens_prog["u_time"], wrapped(blur_time, 512.0 / 0.125));
+        gl::Uniform4f(lens_prog["u_slide"], glass_slide, glass_side, glass_way, glass_fast);
+        gl::Uniform1f(lens_prog["u_lean"], glass_lean);
+        gl::Uniform3f(lens_prog["u_wipe"], wipe_at, rain_wipers ? wipe_sweep : 0.0f, wipe_before);
         gl::Uniform1f(lens_prog["u_amount"], glass_wet * std::min(rain, 1.5f));
         glDrawArrays(GL_TRIANGLES, 0, 3);
         rain_done();
@@ -7341,10 +7365,12 @@ void GlScene::set_live_screen(int material, bool into) {
 
 void GlScene::set_road_sheen(float strength) { d_->sheen = std::max(0.0f, strength); }
 
-void GlScene::set_rain(float strength, bool lens, bool sheltered, const std::vector<std::array<float, 3>>& cars) {
+void GlScene::set_rain(float strength, bool lens, bool wipers, bool sheltered, const std::vector<std::array<float, 3>>& cars) {
     Impl& d = *d_;
     d.rain = std::clamp(strength, 0.0f, 2.0f);
     d.rain_lens = lens;
+    if (wipers && !d.rain_wipers) d.wipe_at = 0.0f, d.wipe_before = 1e4f;  // (from where they lie)
+    d.rain_wipers = wipers;
     d.rain_sheltered = sheltered;
     d.rain_cars = cars;
     if (d.rain <= 0 && d.rain_ok) d.free_rain();

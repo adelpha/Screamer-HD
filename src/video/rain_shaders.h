@@ -463,11 +463,38 @@ void main() {
 )";
 
 // Drops on the glass in front of the camera: small ones that sit and dry, larger ones that run
-// (down when slow, up and away with the wind at speed), the picture bent in each.
+// (down when slow, up and away with the wind at speed, outwards in a bend), the picture bent in
+// each; and in the cockpit the wipers, which take them away.
 constexpr const char* kLensFs = R"(
 uniform sampler2D u_color;
-uniform float u_time, u_slide, u_slide_way, u_amount;  // seconds; how far the running drops have gone and which way (1 down, -1 up, less when slow); how many show
+uniform float u_time, u_amount;  // seconds; how many show
+uniform vec4 u_slide;   // how far the running drops have gone down (less: up) and to the right; which way (1 down, -1 up, less when slow); how fast
+uniform float u_lean;   // how far to the right they go for each step up or down
+uniform vec3 u_wipe;    // the wipers: seconds into this round, how long there and back takes, how long the round before was (0: no wipers)
 out vec4 o_color;
+// The wipers (heights of the picture, from its top left): where they turn, behind the dashboard, how
+// long they are and how far they go from lying to the right.
+const float kFar = 1.95;
+float arm_long() { return min(0.63, 0.40 * u_size.x / u_size.y); }
+vec2 pivot(int i) { return vec2(u_size.x / u_size.y * (i == 0 ? 0.17 : 0.60), 0.69); }
+// How long ago a wiper went over a place (seconds).
+float wiped(vec2 p) {
+    float since = 1e4;
+    if (u_wipe.y <= 0.0) return since;
+    for (int i = 0; i < 2; ++i) {
+        vec2 q = p - pivot(i);
+        float r = length(q) / arm_long(), a = atan(-q.y, q.x) / kFar;
+        if (r < 0.28 || r > 1.0 || a < 0.0 || a > 1.0) continue;
+        float there = u_wipe.y * acos(1.0 - 2.0 * a) / 6.2831853, back = u_wipe.y - there;
+        since = min(since, u_wipe.x >= back ? u_wipe.x - back : u_wipe.x >= there ? u_wipe.x - there : u_wipe.x + u_wipe.z - back);
+    }
+    return since;
+}
+float segment(vec2 p, vec2 a, vec2 b, float wa, float wb) {
+    vec2 d = b - a;
+    float t = clamp(dot(p - a, d) / dot(d, d), 0.0, 1.0);
+    return length(p - a - d * t) - mix(wa, wb, t);
+}
 // Each: where in the drop (its rim at length 1), how much of it there is, and its size on the picture.
 struct Drop { vec2 at; float much, size; };
 void over(inout Drop a, Drop b) { if (b.much > a.much) a = b; }
@@ -476,46 +503,69 @@ Drop drop_at(vec2 q, float r, float much, float size) {
     float d = length(n);
     return Drop(n, much * (1.0 - smoothstep(0.86, 1.0, d)), r / size);
 }
-Drop still(vec2 p, float size, int layer) {
-    p *= size;
+const Drop kNone = Drop(vec2(0.0), 0.0, 0.0);
+const float kStill = 0.5, kRun = 0.625;  // (how many lives a second; u_time wraps at 512 of an eighth)
+Drop still(vec2 at, vec2 from, float size, int layer, float many) {
+    vec2 p = (at + from) * size;
     ivec2 i = ivec2(floor(p));
     vec3 h = hash3(ivec3(i, layer));
-    float t = u_time * 0.14 + h.z;
+    float t = u_time * kStill + h.z;
     vec3 g = hash3(ivec3(i, layer + 100 + int(mod(floor(t), 512.0))));
-    if (g.z > u_amount * 0.36) return Drop(vec2(0.0), 0.0, 0.0);
+    if (g.z > u_amount * many) return kNone;
     vec2 q = fract(p) - (0.3 + 0.4 * g.xy);
     float r = 0.07 + 0.16 * h.x * h.y, age = fract(t);
+    if (dot(q, q) > 0.09) return kNone;
+    if (age > wiped(at - q / size) * kStill) return kNone;  // (it was there when the wiper came by)
     q.y *= 0.86;
     r *= 1.0 + 0.08 * sin(2.0 * atan(q.y, q.x) + h.z * 40.0) + 0.05 * sin(3.0 * atan(q.y, q.x) + h.x * 40.0);  // (not quite round)
     // (a drop dries by getting smaller)
-    r *= smoothstep(0.0, 0.015, age) * (1.0 - 0.6 * smoothstep(0.4, 1.0, age));
+    r *= smoothstep(0.0, 0.03, age) * (1.0 - 0.6 * smoothstep(0.4, 1.0, age));
     return drop_at(q, max(r, 1e-4), 1.0 - smoothstep(0.85, 1.0, age), size);
 }
-Drop running(vec2 p, float size, int layer) {
-    p.x *= size;
-    int col = int(floor(p.x));
-    vec3 h = hash3(ivec3(col, 3, layer));
-    float y = p.y * size * 0.28 - u_slide * (0.6 + 0.8 * h.x) + h.y * 9.0;
-    int row = int(floor(y));
-    vec3 g = hash3(ivec3(col, row, layer + 50));
-    if (g.x > u_amount * 0.42) return Drop(vec2(0.0), 0.0, 0.0);
-    float wander = 0.5 + (g.y - 0.5) * 0.4 + 0.07 * sin(p.y * 23.0 + h.z * 40.0);
-    vec2 q = vec2(fract(p.x) - wander, (fract(y) - 0.5) / 0.28);
-    float r = 0.09 + 0.08 * g.z, back = -u_slide_way * q.y;
-    Drop d = drop_at(vec2(q.x, q.y * 0.8), r, 1.0, size);
-    // (beads left on the way it came, smaller the longer ago)
-    vec2 b = vec2(q.x, (fract(p.y * size * 1.7 + h.x) - 0.5) / 1.7);
-    float left = smoothstep(r, r + 0.1, back) * (1.0 - smoothstep(0.4, 1.4, back)) * abs(u_slide_way);
-    if (left > 0.05) over(d, drop_at(b, 0.06 * left, 1.0, size));
+const float kLong = 0.28;  // (a lane's width over the length each of its drops has to itself)
+Drop running(vec2 at, vec2 from, float size, int layer) {
+    vec2 p = at + from;
+    // (all the lanes go sideways together, so that a drop keeps its way when the bend changes; the
+    // trails reach over into the next ones)
+    float x = p.x * size - u_slide.y / kLong;
+    int mid = int(floor(x));
+    Drop d = kNone;
+    for (int col = mid - 2; col <= mid + 2; ++col) {
+        vec3 h = hash3(ivec3(col, 3, layer));
+        float fast = 0.75 + 0.5 * h.x, y = p.y * size * kLong - u_slide.x * fast + h.y * 9.0;
+        int row = int(floor(y));
+        float t = u_time * kRun + h.z + float(row) * 0.381966, age = fract(t);
+        vec3 g = hash3(ivec3(col, row, layer + 50 + 64 * int(mod(floor(t), 512.0))));
+        if (g.x > u_amount * 0.5) continue;
+        float wander = 0.5 + (g.y - 0.5) * 0.4 + 0.07 * sin(p.y * 32.0 + h.z * 40.0);
+        vec2 q = vec2(x - float(col) - wander, (fract(y) - 0.5) / kLong);
+        float r = (0.09 + 0.08 * g.z) * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.8, 1.0, age)), back = -u_slide.z * q.y;
+        float since = wiped(at - q / size);
+        if (age <= since * kRun) over(d, drop_at(vec2(q.x, q.y * 0.8), max(r, 1e-4), 1.0, size));
+        // (beads left on the way it came, smaller the longer ago)
+        float left = smoothstep(r, r + 0.1, back) * (1.0 - smoothstep(0.4, 1.4, back)) * abs(u_slide.z) * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.8, 1.0, age));
+        if (left > 0.05) {
+            vec2 b = vec2(q.x + u_lean / fast * abs(q.y), (fract(p.y * size * 1.7 + h.x) - 0.5) / 1.7);
+            if (abs(b.x) < 0.07 && abs(q.y) * kLong < wiped(at) * u_slide.w * fast) over(d, drop_at(b, 0.06 * left, 1.0, size));
+        }
+    }
     return d;
 }
 void main() {
     vec2 p = gl_FragCoord.xy / u_size.y;
     vec4 c = texelFetch(u_color, ivec2(gl_FragCoord.xy), 0);
-    Drop d = still(p, 24.0, 1);
-    over(d, still(p + 3.7, 11.0, 2));
-    over(d, running(p, 9.0, 3));
-    over(d, running(p + 0.37, 13.0, 4));
+    float since = wiped(p);
+    if (since < 1.0) {
+        // (the film a blade leaves behind, in streaks along its way, gone in a moment)
+        float r = min(length(p - pivot(0)), length(p - pivot(1)));
+        float streak = 0.55 + 0.25 * sin(r * 210.0) + 0.2 * sin(r * 487.0 + 1.0);
+        vec3 soft = textureLod(u_color, gl_FragCoord.xy / u_size, 3.0).rgb;
+        c.rgb = mix(c.rgb, soft * 1.05 + 0.015, 0.55 * streak * exp(-since * 9.0));
+    }
+    Drop d = still(p, vec2(0.0), 24.0, 1, 0.36);
+    over(d, still(p, vec2(3.7), 15.7, 2, 0.42));
+    over(d, running(p, vec2(0.0), 12.9, 3));
+    over(d, running(p, vec2(0.37), 18.0, 4));
     if (d.much > 0.0) {
         // a wide view of what is ahead, small and the wrong way up, bent the most at the rim
         float r2 = min(dot(d.at, d.at), 1.0);
@@ -525,6 +575,23 @@ void main() {
         vec2 s = d.at - vec2(-0.35, -0.4);
         bent += vec3(0.8, 0.86, 0.92) * 0.22 * exp(-dot(s, s) * 14.0);        // (the sky's light in it)
         c.rgb = mix(c.rgb, bent, d.much * 0.92);
+    }
+    if (u_wipe.y > 0.0) {
+        float a = u_wipe.x < u_wipe.y ? kFar * (0.5 - 0.5 * cos(6.2831853 * u_wipe.x / u_wipe.y)) : 0.0, px = 1.0 / u_size.y, len = arm_long();
+        vec2 along = vec2(cos(a), -sin(a)), side = vec2(-along.y, along.x);
+        for (int i = 0; i < 2; ++i) {
+            vec2 q = p - pivot(i);
+            // the rubber with its steel back, the arm that holds it in the middle, the joint
+            float blade = segment(q, along * len * 0.28, along * len, 0.0045, 0.0035), back = segment(q + side * 0.006, along * len * 0.34, along * len * 0.95, 0.003, 0.002);
+            float arm = segment(q, side * -0.012, along * len * 0.64 - side * 0.008, 0.0085, 0.0045), joint = segment(q, along * len * 0.60 - side * 0.006, along * len * 0.68 - side * 0.006, 0.008, 0.007);
+            float all = min(min(blade, back), min(arm, joint));
+            if (all > 0.02) continue;
+            c.rgb *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.012, all));  // (its shade on the wet glass)
+            vec3 dark = mix(vec3(0.035, 0.037, 0.042), vec3(0.11, 0.115, 0.125), smoothstep(px, -px, min(arm, joint)));
+            float ridge = abs(dot(q, side) + 0.0085);                   // (light along the arm's back)
+            dark += vec3(0.16, 0.17, 0.19) * (1.0 - smoothstep(0.0, 0.0022, ridge)) * smoothstep(px, -px, arm);
+            c.rgb = mix(c.rgb, dark, smoothstep(px * 0.75, -px * 0.75, all));
+        }
     }
     o_color = c;
 }
