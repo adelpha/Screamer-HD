@@ -7,7 +7,115 @@
 
 namespace scr::video {
 
-// How far things are, and what is above them (after the #version line).
+constexpr const char* kRainHash = R"(
+// Three numbers of 0..1 out of three whole ones (pcg3d).
+vec3 hash3(ivec3 q) {
+    uvec3 v = uvec3(q) * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return vec3(v >> 8u) / 16777216.0;
+}
+)";
+
+// The rain on the cars (the objects' program, before kSceneFs): beads that sit and grow, drops that
+// run with their trails (down the sides, back along the top at speed) and the flash of drops landing.
+// Laid out on each part's own faces, so that it goes with the car.
+constexpr const char* kCarRainFunc = R"(
+#define CAR_RAIN
+in vec3 v_obj;            // where on the part, and its way out there (times 1 / z where v_plain is 0)
+in vec3 v_obj_n;
+flat in int v_plain;
+flat in mat3 v_to_cam;    // the part's axes -> the camera's
+uniform float u_wet;      // how wet the cars are (0: dry)
+uniform float u_wet_time; // seconds (wrapped)
+uniform float u_wet_back; // how far the drops on top have been blown back (units)
+uniform float u_wet_fast; // how fast it goes: 0 standing .. 1
+vec2 g_lean = vec2(0.0);  // how the water's surface leans, along the two axes of the face
+float g_bead = 0.0;       // how much of the pixel is a drop
+float g_hit = 0.0;        // and the splash of one landing
+void sitting(vec2 p, float cell, int layer, float many) {
+    p /= cell;
+    ivec2 i = ivec2(floor(p));
+    vec3 h = hash3(ivec3(i, layer));
+    float t = u_wet_time * 0.09 + h.z;
+    vec3 g = hash3(ivec3(i, layer + 20 + int(mod(floor(t), 256.0))));
+    if (g.z > many) return;
+    float age = fract(t), R = (0.13 + 0.24 * g.x * g.x) * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.85, 1.0, age));
+    vec2 q = (fract(p) - (0.38 + 0.24 * h.xy)) / max(R, 1e-3);
+    float r2 = dot(q, q);
+    if (r2 >= 1.0) return;
+    g_lean = q;
+    g_bead = max(g_bead, 1.0 - r2 * r2 * r2);
+}
+// (p.y: the way it runs)
+void running_down(vec2 p, float cell, int layer, float gone, float many) {
+    p.x /= cell;
+    int col = int(floor(p.x));
+    vec3 h = hash3(ivec3(col, 9, layer));
+    float along = (p.y - gone * (0.5 + h.x)) / (cell * 7.0) + h.y * 13.0;
+    vec3 g = hash3(ivec3(col, int(floor(along)), layer + 1));
+    if (g.z > many) return;
+    float mid = 0.5 + 0.22 * (g.x - 0.5) + 0.1 * sin(p.y * 0.11 + h.z * 30.0) + 0.05 * sin(p.y * 0.31 + h.y * 30.0);
+    float x = fract(p.x) - mid, y = (fract(along) - 0.85) * 7.0, R = 0.12 + 0.07 * g.y;
+    vec2 q = vec2(x, y > 0.0 ? y : y * 0.7) / R;
+    float r2 = dot(q, q);
+    if (r2 < 1.0) {
+        g_lean = q;
+        g_bead = max(g_bead, 1.0 - r2 * r2 * r2);
+    } else if (y < 0.0) {
+        // its trail, thinner the further back
+        float w = R * 0.55 * (1.0 + y / 6.0), a = x / max(w, 1e-3);
+        if (w > 0.0 && abs(a) < 1.0) {
+            g_lean = vec2(a * 0.6, 0.0);
+            g_bead = max(g_bead, 0.55 * (1.0 - a * a));
+        }
+    }
+}
+void landing(vec2 p, float cell, float many) {
+    p /= cell;
+    ivec2 i = ivec2(floor(p));
+    float t = u_wet_time * 5.0 + hash3(ivec3(i, 71)).x;
+    vec3 g = hash3(ivec3(i, 72 + int(mod(floor(t), 1024.0))));
+    if (g.z > many) return;
+    float age = fract(t), r = length(fract(p) - (0.35 + 0.3 * g.xy)), e = (r - 0.05 - 0.25 * age) / 0.05;
+    g_hit = max(g_hit, exp(-e * e) * (1.0 - age));
+}
+// The water where this pixel is: g_bead, g_hit, and n (camera space) leant by its surface.
+// unit: a pixel's size there; what is too fine for it is left out.
+void car_water(inout vec3 n, float iz, float unit) {
+    vec3 at = v_plain != 0 ? v_obj : v_obj / iz, on = abs(v_obj_n);
+    float fine = 1.0 - smoothstep(1.6, 3.5, unit), coarse = 1.0 - smoothstep(4.0, 8.0, unit);
+    if (coarse <= 0.0) return;
+    vec3 across, along;
+    float many = min(u_wet, 1.5);
+    vec2 p;
+    if (on.y > on.x && on.y > on.z) {  // the top: blown back (the front is towards -z)
+        across = vec3(1.0, 0.0, 0.0), along = vec3(0.0, 0.0, 1.0);
+        p = at.xz;
+        running_down(p, 26.0, 1, u_wet_back, 0.35 * many);
+        if (v_obj_n.y > 0.0) landing(p, 34.0, 0.3 * many);
+    } else if (on.x > on.z) {  // the sides: down, and back the faster it goes
+        across = vec3(0.0, 0.0, 1.0), along = vec3(0.0, -1.0, 0.0);
+        p = vec2(at.z + at.y * 1.3 * u_wet_fast, -at.y);
+        running_down(p, 22.0, 2, u_wet_time * 22.0, 0.45 * many);
+    } else {
+        across = vec3(1.0, 0.0, 0.0), along = vec3(0.0, -1.0, 0.0);
+        p = vec2(at.x, -at.y);
+        running_down(p, 22.0, 3, u_wet_time * 22.0, 0.45 * many);
+    }
+    if (g_bead <= 0.0) sitting(p, 15.0, 4, 0.55 * many);
+    if (g_bead <= 0.0 && fine > 0.0) {
+        sitting(p + 5.0, 8.0, 5, 0.6 * many);
+        g_bead *= fine;
+    }
+    g_bead *= coarse;
+    g_hit *= coarse;
+    n = normalize(n + v_to_cam * (across * g_lean.x + along * g_lean.y) * 0.75 * g_bead);
+}
+)";
+
+// How far things are, and what is above them (after the #version line and kRainHash).
 constexpr const char* kRainFunc = R"(
 uniform vec4 u_proj;              // cx, cy, fx, fy
 uniform vec2 u_size;
@@ -28,14 +136,6 @@ float roof(vec2 xz) {
     float z = textureLod(u_above, vec3(t, 4.0), 0.0).r;
     if (z >= 1.0) return -1e9;
     return (c.z - (z * 2.0 - 1.0)) * 20000.0 - u_eye.y;
-}
-// Three numbers of 0..1 out of three whole ones (pcg3d).
-vec3 hash3(ivec3 q) {
-    uvec3 v = uvec3(q) * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v ^= v >> 16u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return vec3(v >> 8u) / 16777216.0;
 }
 )";
 
