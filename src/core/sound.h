@@ -67,6 +67,20 @@ public:
     virtual void mix(float* out, int frames, int rate, float gain) = 0;
 };
 
+// (ours) The rain's sound, made here: a soft hiss, duller under a roof, and the patter of single drops.
+class RainSound final : public AudioSource {
+public:
+    std::atomic<float> level{0.0f};      // 0 .. 1: how loud it should be (it gets there in a moment)
+    std::atomic<bool> sheltered{false};  // in a tunnel: quieter and duller
+    void mix(float* out, int frames, int rate, float gain) override;
+
+private:
+    float white();
+    uint32_t seed_ = 0x2545f491u;
+    float now_ = 0, dull_ = 0;
+    float low_[2]{}, soft_[2]{}, tick_[2]{}, ring_[2]{};
+};
+
 // The volume groups of the options menu (ours): every voice belongs to one, the music to the last.
 enum class SoundGroup : uint8_t {
     Announcer,  // the SPFX lines
@@ -106,6 +120,8 @@ public:
     void set_group_volume(SoundGroup g, float v) { group_volume[size_t(g)] = std::clamp(v, 0.0f, 1.0f); }
     std::atomic<bool> smooth{true};
     void set_music(std::shared_ptr<AudioSource> music);
+    // (ours) A sound that goes on by itself with the effects (the rain); null: none.
+    void set_ambience(std::shared_ptr<AudioSource> sound);
     // Called on every play (sample index), for logging.
     std::function<void(int)> on_play;
 
@@ -132,7 +148,7 @@ private:
     const SoundBank* bank_ = nullptr;
     std::array<Voice, kVoices> voices_{};
     uint32_t generation_ = 0;
-    std::shared_ptr<AudioSource> music_;
+    std::shared_ptr<AudioSource> music_, ambience_;
 };
 
 } // namespace scr

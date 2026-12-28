@@ -1,0 +1,346 @@
+#pragma once
+// (ours) The rain's shaders (GlScene::Impl::draw_rain, gl_scene.cpp): the wet road with the haze,
+// the falling drops, their splashes, the cars' spray and the drops on the camera's glass. All of
+// them are drawn over the finished picture, against its depths (resolved into a texture).
+// Positions are world units from the eye, world axes, unless they say otherwise.
+
+namespace scr::video {
+
+// How far things are, and what is above them (after the #version line).
+constexpr const char* kRainFunc = R"(
+uniform vec4 u_proj;              // cx, cy, fx, fy
+uniform vec2 u_size;
+uniform mat3 u_c2w;               // camera -> world
+uniform vec3 u_eye;               // the eye from the camera's position (world axes)
+uniform float u_rain;             // how hard it rains (0..1 and a little more)
+uniform sampler2D u_depth;        // the picture's depths (depth_value of kSceneFs)
+uniform sampler2DArray u_above;   // the track from straight above (the sun's shadow maps' last layer but the headlights')
+uniform mat4 u_above_at;          // from the camera's position -> there
+uniform int u_above_on;
+float dist_of(float z) { return z <= 0.0 ? 1e9 : exp2((60000.0 - z * 131072.0) / 1386.64); }
+// The highest thing of the track at a place (its height from the eye; very low: nothing known there).
+float roof(vec2 xz) {
+    if (u_above_on == 0) return -1e9;
+    vec4 c = u_above_at * vec4(xz.x + u_eye.x, 0.0, xz.y + u_eye.z, 1.0);
+    vec2 t = c.xy * 0.5 + 0.5;
+    if (any(lessThan(t, vec2(0.0))) || any(greaterThan(t, vec2(1.0)))) return -1e9;
+    float z = textureLod(u_above, vec3(t, 4.0), 0.0).r;
+    if (z >= 1.0) return -1e9;
+    return (c.z - (z * 2.0 - 1.0)) * 20000.0 - u_eye.y;
+}
+// Three numbers of 0..1 out of three whole ones (pcg3d).
+vec3 hash3(ivec3 q) {
+    uvec3 v = uvec3(q) * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return vec3(v >> 8u) / 16777216.0;
+}
+)";
+
+// The wet road: darker, with what is round it reflected (found along the reflected ray in the
+// picture itself; the sky where nothing is), smeared downwards as a rough wet surface does, clearer
+// in the puddles; rings where drops fall near by. Dry under roofs and in tunnels. And everything
+// a little hazier the further it is. (After kSkyFunc, whose sky it uses, and kRainFunc.)
+constexpr const char* kWetFs = R"(
+uniform sampler2D u_color;   // the picture, with smaller versions
+uniform sampler2D u_mask;    // the road (the motion blur's mask): its 1 / z times how much of the pixel it is, and that
+uniform vec2 u_ground;       // the eye's place on the ground, in the noise's period
+uniform float u_time;        // seconds (wrapped)
+out vec4 o_color;
+const float kPeriod = 8192.0;
+float noise(vec2 x, float cell) {
+    x /= cell;
+    int n = int(kPeriod / cell);
+    vec2 f = fract(x);
+    ivec2 i = ivec2(floor(x));
+    f = f * f * (3.0 - 2.0 * f);
+    ivec2 a = (i % n + n) % n, b = (a + 1) % n;
+    int k = int(cell);
+    return mix(mix(hash3(ivec3(a, k)).x, hash3(ivec3(b.x, a.y, k)).x, f.x), mix(hash3(ivec3(a.x, b.y, k)).x, hash3(ivec3(b, k)).x, f.x), f.y);
+}
+// rings running out from where drops fell: how the surface leans
+vec2 rings(vec2 x, float cell, float shift) {
+    int n = int(kPeriod / cell);
+    vec2 g = x / cell + shift;
+    ivec2 i = ivec2(floor(g));
+    vec3 h = hash3(ivec3((i % n + n) % n, int(shift * 64.0) + 5));
+    float t = u_time * 1.6 + h.z;
+    vec3 at = hash3(ivec3((i % n + n) % n, 64 + int(mod(floor(t), 1024.0))));
+    vec2 q = fract(g) - (0.3 + 0.4 * at.xy);
+    float age = fract(t), r = length(q), w = (r - age * 0.3) * 40.0;
+    return at.z < 0.6 ? q / max(r, 1e-3) * sin(w) * exp(-w * w * 0.12) * (1.0 - age) : vec2(0.0);
+}
+bool road_at(ivec2 q, out vec3 p) {
+    vec2 m = texelFetch(u_mask, clamp(q, ivec2(0), ivec2(u_size) - 1), 0).rg;
+    float d = m.g / max(m.r, 1e-12);
+    p = vec3((u_proj.x - float(q.x) - 0.5) / u_proj.z, (u_proj.y - float(q.y) - 0.5) / u_proj.w, -1.0) * d;
+    return m.g > 0.95;
+}
+vec3 slope(ivec2 px, ivec2 way, vec3 p) {
+    vec3 a, b;
+    bool ga = road_at(px + way, a), gb = road_at(px - way, b);
+    return ga && gb ? a - b : ga ? a - p : gb ? p - b : vec3(0.0);
+}
+vec3 sky_towards(vec3 d) { return u_has_pano != 0 ? overcast(sky_of(d)) : vec3(0.5, 0.53, 0.57); }
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec4 c = texelFetch(u_color, px, 0);
+    vec3 ray = vec3((u_proj.x - gl_FragCoord.x) / u_proj.z, (u_proj.y - gl_FragCoord.y) / u_proj.w, -1.0);
+    float d = dist_of(texelFetch(u_depth, px, 0).r);
+    vec2 m = texelFetch(u_mask, px, 0).rg;
+    if (m.g > 0.01) {
+        float rd = m.g / max(m.r, 1e-12);
+        vec3 p = ray * rd, w = u_c2w * p;
+        vec3 n = u_c2w * cross(slope(px, ivec2(3, 0), p), slope(px, ivec2(0, 3), p));
+        n = dot(n, n) > 1e-9 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+        if (n.y < 0.0) n = -n;
+        if (n.y < 0.7) n = vec3(0.0, 1.0, 0.0);
+        // open to the sky?
+        float open = 0.0;
+        const vec2 kAround[5] = vec2[5](vec2(0.0), vec2(110.0, 40.0), vec2(-40.0, 110.0), vec2(-110.0, -40.0), vec2(40.0, -110.0));
+        for (int i = 0; i < 5; ++i) open += roof(w.xz + kAround[i]) > w.y + 150.0 ? 0.0 : 0.2;
+        float wet = min(u_rain, 1.0) * open;
+        vec2 x = w.xz + u_ground;
+        float pools = noise(x, 512.0) * 0.55 + noise(x, 256.0) * 0.3 + noise(x, 64.0) * 0.15;
+        float puddle = smoothstep(0.55, 0.7, pools) * smoothstep(0.985, 0.998, n.y);
+        float near = 1.0 - smoothstep(1200.0, 4500.0, rd);
+        vec2 lean = (vec2(noise(x, 16.0), noise(x + 777.0, 16.0)) - 0.5) * mix(0.05, 0.012, puddle) * near;
+        lean += (rings(x, 64.0, 0.0) + rings(x, 32.0, 0.5)) * mix(0.02, 0.07, puddle) * (1.0 - smoothstep(500.0, 2200.0, rd));
+        vec3 v = normalize(w), nl = normalize(n + vec3(lean.x, 0.0, lean.y));
+        vec3 rw = reflect(v, nl);
+        vec3 r = rw * u_c2w;  // (world -> camera)
+        // along the reflected ray, in steps that grow, until it is behind something
+        float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        float t0 = 0.0, step = 14.0 + rd * 0.012, t1 = step * (0.6 + 0.6 * jitter), found = 0.0;
+        vec2 at = vec2(0.0);
+        for (int i = 0; i < 26; ++i) {
+            vec3 q = p + r * t1;
+            if (q.z > -30.0) break;
+            at = u_proj.xy - q.xy * u_proj.zw / -q.z;
+            if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, u_size))) break;
+            float sd = dist_of(texelFetch(u_depth, ivec2(at), 0).r);
+            if (-q.z > sd + 2.0 + rd * 0.001) {
+                if (-q.z - sd > (t1 - t0) * 1.5 + 120.0) { t0 = t1; step *= 1.3; t1 += step; continue; }  // (well behind it: past it)
+                for (int k = 0; k < 5; ++k) {
+                    float tm = 0.5 * (t0 + t1);
+                    vec3 qm = p + r * tm;
+                    vec2 am = u_proj.xy - qm.xy * u_proj.zw / -qm.z;
+                    if (-qm.z > dist_of(texelFetch(u_depth, ivec2(am), 0).r)) t1 = tm, at = am;
+                    else t0 = tm;
+                }
+                found = 1.0;
+                break;
+            }
+            t0 = t1;
+            step *= 1.3;
+            t1 += step;
+        }
+        vec3 env = sky_towards(rw);
+        if (found > 0.0) {
+            // smeared up and down, the more the further off what it shows is
+            float smear = u_proj.w * mix(0.16, 0.035, puddle) * t1 / (rd + t1);
+            smear = min(smear, u_size.y * 0.12);
+            float lod = clamp(log2(max(smear * 0.3, 1.0)), 0.0, 5.0);
+            vec3 sum = vec3(0.0);
+            float all = 0.0;
+            for (int i = -3; i <= 3; ++i) {
+                float f = float(i) / 3.0, g = exp(-f * f * 2.0);
+                sum += textureLod(u_color, (at + vec2(0.0, f * smear)) / u_size, lod).rgb * g;
+                all += g;
+            }
+            vec2 e = min(at, u_size - at) / u_size;
+            env = mix(env, sum / all, smoothstep(0.0, 0.06, min(e.x, e.y)));
+        }
+        float facing = clamp(dot(-v, n), 0.0, 1.0);
+        float mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * mix(0.5, 0.9, puddle) * wet;
+        vec3 road = c.rgb * mix(1.0, mix(0.74, 0.56, puddle), wet);
+        c.rgb = mix(c.rgb, mix(road, env, mirror), clamp(m.g, 0.0, 1.0));
+    }
+    if (d < 1e8) {
+        vec3 way = u_c2w * ray;
+        way.y = 0.05 * length(way.xz);
+        c.rgb = mix(c.rgb, sky_towards(way), (1.0 - exp(-d / 60000.0)) * 0.75 * min(u_rain, 1.0));
+    }
+    o_color = c;
+}
+)";
+
+// The falling drops: streaks as long as they move past the camera while its shutter is open. They
+// fill two boxes about the eye (a near one and a larger, thinner one) that they leave on one side to
+// come in again on the other.
+constexpr const char* kDropsVs = R"(
+uniform vec3 u_box[2], u_move[2], u_mid[2];  // their sizes, how far the drops have moved in them, their middles
+uniform int u_near;                          // how many of the drops are in the first
+uniform vec3 u_streak;                       // how far a drop moves past the eye in a picture
+out vec3 v_drop;  // across, how strong, how far
+void main() {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_drop = vec3(0.0);
+    int i = gl_VertexID / 6, k = gl_VertexID % 6, b = i < u_near ? 0 : 1;
+    vec3 box = u_box[b];
+    vec3 p = mod(hash3(ivec3(i, 7, b)) * box + u_move[b] - u_mid[b], box) - box * 0.5;
+    vec3 off = abs(p) / box;
+    float fade = 1.0 - smoothstep(0.38, 0.5, max(off.x, max(off.y, off.z)));
+    p += u_mid[b];
+    if (roof(p.xz) > p.y) return;
+    vec3 q0 = p * u_c2w, q1 = (p - u_streak) * u_c2w;
+    float d0 = -q0.z, d1 = -q1.z;
+    if (min(d0, d1) < 40.0) return;
+    vec2 s0 = u_proj.xy - q0.xy * u_proj.zw / d0, s1 = u_proj.xy - q1.xy * u_proj.zw / d1;
+    vec2 along = s1 - s0;
+    float len = length(along);
+    along = len > 1e-3 ? along / len : vec2(0.0, -1.0);
+    bool end = k == 1 || k == 3 || k == 5, side = k == 2 || k == 3 || k == 4;
+    float d = end ? d1 : d0;
+    float real = u_proj.w * (b == 0 ? 0.9 : 1.6) / d, least = u_size.y / 1500.0, wide = max(real, least);
+    vec2 s = (end ? s1 : s0) + vec2(-along.y, along.x) * (side ? wide : -wide);
+    gl_Position = vec4(s / u_size * 2.0 - 1.0, 0.0, 1.0);
+    v_drop = vec3(side ? 1.0 : -1.0, fade * min(real / wide, 1.0) * smoothstep(60.0, 260.0, d0) * clamp(70.0 / length(u_streak), 0.45, 1.0), d);
+}
+)";
+constexpr const char* kDropsFs = R"(
+uniform vec3 u_light;
+in vec3 v_drop;
+out vec4 o_color;
+void main() {
+    if (v_drop.z > dist_of(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r)) discard;
+    float a = v_drop.y * (1.0 - v_drop.x * v_drop.x) * 0.5;
+    o_color = vec4(u_light * a, a);
+}
+)";
+
+// Splashes where drops hit the track near the camera (its height from the picture from above).
+constexpr const char* kSplashVs = R"(
+uniform vec2 u_box, u_move, u_mid;
+uniform float u_time;  // in splashes' lives (wrapped at 4096)
+out vec4 v_splash;     // across, up, age, how far
+void main() {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_splash = vec4(0.0);
+    int i = gl_VertexID / 6, k = gl_VertexID % 6;
+    float t = u_time + hash3(ivec3(i, 1, 9)).x;
+    vec3 h = hash3(ivec3(i, int(mod(floor(t), 4096.0)), 11));
+    float age = fract(t);
+    vec2 xz = mod(h.xy * u_box + u_move - u_mid, u_box) - u_box * 0.5 + u_mid;
+    float y = roof(xz);
+    if (y < -5000.0) return;
+    vec3 q = vec3(xz.x, y, xz.y) * u_c2w;
+    float d = -q.z;
+    if (d < 120.0) return;
+    vec2 corner = vec2(k == 1 || k == 3 || k == 5 ? 1.0 : -1.0, k == 2 || k == 3 || k == 4 ? 1.0 : 0.0);
+    float big = mix(6.0, 15.0, h.z) * (0.45 + 0.55 * age);
+    vec2 s = u_proj.xy - q.xy * u_proj.zw / d + vec2(corner.x, -corner.y) * big * u_proj.zw / d;
+    gl_Position = vec4(s / u_size * 2.0 - 1.0, 0.0, 1.0);
+    v_splash = vec4(corner, age, d);
+}
+)";
+constexpr const char* kSplashFs = R"(
+uniform vec3 u_light;
+in vec4 v_splash;
+out vec4 o_color;
+void main() {
+    if (v_splash.w > dist_of(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r) * 1.01 + 25.0) discard;
+    float r = length(v_splash.xy), edge = (r - 0.75) / 0.2;
+    float crown = exp(-edge * edge) * (0.5 + 0.5 * sin(atan(v_splash.y, v_splash.x) * 11.0));
+    float middle = exp(-v_splash.x * v_splash.x * 40.0) * (1.0 - smoothstep(0.2, 0.8, v_splash.y));
+    float a = (crown * 0.7 + middle * 0.6) * (1.0 - v_splash.z) * 0.6 * (1.0 - smoothstep(1500.0, 3200.0, v_splash.w));
+    o_color = vec4(u_light * a, a);
+}
+)";
+
+// The spray behind the cars: soft puffs left where each car was, spreading as they fall behind.
+constexpr const char* kSprayVs = R"(
+uniform vec4 u_car[16];    // where, how much
+uniform vec3 u_going[16];  // how fast, units a second
+uniform float u_time;      // in puffs' lives (wrapped)
+out vec4 v_puff;           // across, up, how strong, how far
+void main() {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_puff = vec4(0.0);
+    int i = gl_VertexID / 6, k = gl_VertexID % 6, car = i / 48;
+    vec4 at = u_car[car];
+    float t = u_time + hash3(ivec3(i, 3, 5)).x, age = fract(t);
+    vec3 h = hash3(ivec3(i, int(mod(floor(t), 4096.0)), 21)) - 0.5, v = u_going[car];
+    if (at.w <= 0.0 || roof(at.xz) > at.y + 250.0) return;
+    vec3 way = normalize(v);
+    vec3 p = at.xyz - way * 150.0 - v * age * 0.55;
+    p += vec3(way.z, 0.0, -way.x) * h.x * (150.0 + 220.0 * age) + vec3(0.0, 15.0 + 110.0 * age * (0.6 + h.y), 0.0);
+    vec3 q = p * u_c2w;
+    float d = -q.z;
+    if (d < 60.0) return;
+    vec2 corner = vec2(k == 1 || k == 3 || k == 5 ? 1.0 : -1.0, k == 2 || k == 3 || k == 4 ? 1.0 : -1.0);
+    float big = mix(30.0, 170.0, sqrt(age)) * (1.0 + h.z);
+    vec2 s = u_proj.xy - q.xy * u_proj.zw / d + corner * big * u_proj.zw / d;
+    gl_Position = vec4(s / u_size * 2.0 - 1.0, 0.0, 1.0);
+    v_puff = vec4(corner, at.w * (1.0 - age) * (1.0 - age) * smoothstep(0.0, 0.06, age) * smoothstep(60.0, 500.0, d), d);
+}
+)";
+constexpr const char* kSprayFs = R"(
+uniform vec3 u_light;
+in vec4 v_puff;
+out vec4 o_color;
+void main() {
+    float behind = dist_of(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r) - v_puff.w;
+    float r2 = dot(v_puff.xy, v_puff.xy);
+    if (r2 >= 1.0) discard;
+    float a = (1.0 - r2) * (1.0 - r2) * v_puff.z * 0.16 * clamp(behind / 90.0 + 0.5, 0.0, 1.0);
+    o_color = vec4(u_light * a, a);
+}
+)";
+
+// Drops on the glass in front of the camera: small ones that sit and dry, larger ones that run
+// (down when slow, up and away with the wind at speed), the picture bent in each.
+constexpr const char* kLensFs = R"(
+uniform sampler2D u_color;
+uniform float u_time, u_slide, u_slide_way, u_amount;  // seconds; how far the running drops have gone and which way (1 down); how many show
+out vec4 o_color;
+float still(vec2 p, float size, int layer) {
+    p *= size;
+    ivec2 i = ivec2(floor(p));
+    vec3 h = hash3(ivec3(i, layer));
+    float t = u_time * 0.14 + h.z;
+    vec3 g = hash3(ivec3(i, layer + 100 + int(mod(floor(t), 512.0))));
+    if (g.z > u_amount * 0.6) return 0.0;
+    vec2 q = fract(p) - (0.3 + 0.4 * g.xy);
+    float r = 0.1 + 0.18 * h.x * h.y, age = fract(t);
+    q.y *= 0.85;
+    return clamp(1.0 - dot(q, q) / (r * r), 0.0, 1.0) * smoothstep(0.0, 0.03, age) * (1.0 - smoothstep(0.5, 1.0, age));
+}
+float running(vec2 p, float size, int layer) {
+    p.x *= size;
+    int col = int(floor(p.x));
+    vec3 h = hash3(ivec3(col, 3, layer));
+    float y = p.y * size * 0.28 - u_slide * (0.6 + 0.8 * h.x) + h.y * 9.0;
+    int row = int(floor(y));
+    vec3 g = hash3(ivec3(col, row, layer + 50));
+    if (g.x > u_amount * 0.45) return 0.0;
+    float wander = 0.5 + (g.y - 0.5) * 0.4 + 0.07 * sin(p.y * 23.0 + h.z * 40.0);
+    vec2 q = vec2(fract(p.x) - wander, (fract(y) - 0.5) / 0.28);
+    float r = 0.12 + 0.08 * g.z;
+    float drop = clamp(1.0 - dot(q, q) / (r * r), 0.0, 1.0);
+    // (beads left on the way it came)
+    float bead = fract(p.y * size * 1.7 + h.x);
+    vec2 b = vec2(q.x, (bead - 0.5) / 1.7);
+    float back = -u_slide_way * q.y;
+    float trail = clamp(1.0 - dot(b, b) / 0.0036, 0.0, 1.0) * smoothstep(0.05, 0.15, back) * (1.0 - smoothstep(0.4, 1.4, back)) * 0.8;
+    return max(drop, trail);
+}
+float water(vec2 p) { return still(p, 22.0, 1) * 0.7 + still(p + 3.7, 11.0, 2) + running(p, 7.0, 3) + running(p + 0.37, 11.0, 4) * 0.8; }
+void main() {
+    vec2 p = gl_FragCoord.xy / u_size.y;
+    vec4 c = texelFetch(u_color, ivec2(gl_FragCoord.xy), 0);
+    float h = water(p);
+    if (h > 0.0) {
+        const float e = 0.0012;
+        vec2 n = vec2(water(p + vec2(e, 0.0)) - h, water(p + vec2(0.0, e)) - h) / e;
+        n = clamp(n * 0.0022, -0.09, 0.09);
+        vec3 bent = textureLod(u_color, clamp(gl_FragCoord.xy / u_size + n * vec2(u_size.y / u_size.x, 1.0), 0.001, 0.999), 1.0).rgb;
+        bent = bent * (0.93 + 1.6 * n.y) + 0.03;  // (lit from above: y runs down the picture)
+        c.rgb = mix(c.rgb, bent, smoothstep(0.02, 0.3, h));
+    }
+    o_color = c;
+}
+)";
+
+} // namespace scr::video

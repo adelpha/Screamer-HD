@@ -345,6 +345,10 @@ public:
     virtual void set_road_sheen(float /* strength */) {}
     // (ours) The sun drawn in the sky where set_sun puts it: a disc and a soft halo; 0 off.
     virtual void set_sun_disc(float /* strength */) {}
+    // (ours) Rain: 0 none, 1 the usual. Falling drops, a grey sky with the sun behind it, a wet road that
+    // reflects, haze, splashes, and spray behind the cars (where they are: world, on the ground).
+    // lens: drops on the glass in front of the camera; sheltered: the player is in a tunnel (fewer of those).
+    virtual void set_rain(float /* strength */, bool /* lens */, bool /* sheltered */, const std::vector<std::array<float, 3>>& /* cars */) {}
     // (ours) The sun is a moon (the night track): drawn as a picture (moon.png) with a faint white
     // glow, and no lens flare.
     virtual void set_moon(bool /* on */) {}

@@ -411,6 +411,15 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 The model is drawn wherever the track places the object, by both renderers (the software one in the
 track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
 
+#### Rain
+
+It rains on MAP3 with the hardware renderer: falling drops, a grey sky with the sun behind it, a wet
+road with rough reflections and puddles, splashes, haze, spray behind the cars, drops on the glass in
+the driver's view, and its sound (with the effects' volume). It is only seen and heard: the cars drive
+as in the dry. OPTIONS > VIDEO > ADVANCED > RAIN turns it off. A track's line in `SUNS.TXT` beside
+`CHOICE.DAT` can say `rain` and how hard (0 none, 1 the usual, up to 2); on the command line,
+`--rain on|off|S` for any track.
+
 #### Ambient occlusion (SSAO)
 
 The hardware renderer can darken the track where what is round it hides it: the ground under

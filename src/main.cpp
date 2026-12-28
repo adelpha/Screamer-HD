@@ -87,6 +87,8 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    bool rain_on = true;            // OPTIONS > VIDEO > ADVANCED > RAIN: on the tracks that have it (hardware renderer)
+    float rain = -1.0f;             // --rain on|off|S: how hard, on any track (-1: as the track has it, SUNS.TXT)
     float headlight_flares = 1.0f;  // --headlight-flares <strength>|on|off: lens flares about headlights facing the camera (hardware renderer)
     bool bake_all = false;          // --bake-all: bake every track's light (both details, mirrored too) and quit
     std::string bake_dir;           // --bake-dir DIR: where the baked light is kept (headless runs too; default: the user's LIGHTMAPS)
@@ -286,6 +288,8 @@ void print_usage() {
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
         "  --flood-car-shadows off|N  the cars' shadows from the floodlights (LIGHTS.TXT), from at most N of the\n"
         "                       rows of lights on each car, one shadow a row (hardware renderer, default 3)\n"
+        "  --rain on|off|S      rain on any track, S times as hard up to 2 (hardware renderer; default: on MAP3 alone, or as\n"
+        "                       SUNS.TXT has it)\n"
         "  --headlight-flares on|off|S  lens flares about the headlights that face you, S times as strong (default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
@@ -533,6 +537,10 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--bloom") {
             const std::string v = next("--bloom");
             o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--rain") {
+            const std::string v = next("--rain");
+            o.rain = v == "off" ? 0.0f : v == "on" ? 1.0f : std::clamp(float(std::atof(v.c_str())), 0.0f, 2.0f);
+            o.rain_on = o.rain > 0.0f;
         } else if (a == "--headlight-flares") {
             const std::string v = next("--headlight-flares");
             o.headlight_flares = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -785,6 +793,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.shadows = o.quality.shadows;
     v.lighting = o.lighting <= 0.0f ? 0 : o.lamps_only ? 2 : 1;
     v.bloom = o.bloom > 0.0f;
+    v.rain = o.rain_on;
     v.headlight_shadows = o.headlight_shadows;
     v.headlight_quality = o.headlight_quality;
     v.pure_depth = o.pure_depth;
@@ -826,6 +835,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
         o.lamps_only = v.lighting == 2;
     }
     if (take("--depth")) o.pure_depth = v.pure_depth;
+    if (take("--rain")) o.rain_on = v.rain;
     if (take("--bloom")) o.bloom = v.bloom ? 1.0f : 0.0f;
     if (take("--headlight-shadows")) o.headlight_shadows = v.headlight_shadows;
     if (take("--headlight-shadow-quality")) o.headlight_quality = v.headlight_quality;
@@ -1607,19 +1617,22 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // mode's N puts it where the camera looks, kept in SUNS.TXT beside CHOICE.DAT. A line of it:
     // the track, towards the sun (x y z), how strong, then its colour (red green blue, 0-255) if wanted,
     // then "moon" or "sun" if wanted (what the sky shows there; the night track's is a moon), then
-    // "ambient" and a colour (red green blue, 1 1 1 as it is) for the light from all round if wanted.
+    // "ambient" and a colour (red green blue, 1 1 1 as it is) for the light from all round if wanted,
+    // then "rain" and how hard it rains there (0 none, 1 the usual, up to 2) if not as here below.
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
         float rgb[3] = {255.0f, 245.0f, 224.0f};  // (the usual warm white)
         bool moon = false;
         float ambient[3] = {1.0f, 1.0f, 1.0f};  // (the hardware renderer's lighting: sky and ground light times this)
+        float rain = 0.0f;
     };
     std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
                                     {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
-                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f}},
+                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f, {255.0f, 245.0f, 224.0f}, false, {1.0f, 1.0f, 1.0f}, 1.0f}},
                                     {"MAP4", {-0.836097f, 0.52213f, -0.168293f, 0.25f, {255.0f, 245.0f, 224.0f}, true, {0.5f, 0.55f, 0.7f}}},  // (the night track: a moon, about 31 degrees up, where StOo put it)
                                     {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f}},
                                     {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f}}};
+    const std::map<std::string, Sun> usual_suns = suns;
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
@@ -1630,6 +1643,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (!(words >> name >> s.x >> s.y >> s.z >> s.strength)) continue;
             if (const auto known = suns.find(name); known != suns.end()) {
                 s.moon = known->second.moon;
+                s.rain = known->second.rain;
                 std::copy(std::begin(known->second.ambient), std::end(known->second.ambient), s.ambient);
             }
             float rgb[3];
@@ -1637,6 +1651,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 for (int i = 0; i < 3; ++i) s.rgb[i] = std::clamp(rgb[i], 0.0f, 1000.0f);
             for (std::string kind; words >> kind;) {
                 if (kind == "moon" || kind == "sun") s.moon = kind == "moon";
+                if (float r; kind == "rain" && words >> r) s.rain = std::clamp(r, 0.0f, 2.0f);
                 float a[3];
                 if (kind == "ambient" && words >> a[0] >> a[1] >> a[2])
                     for (int i = 0; i < 3; ++i) s.ambient[i] = std::clamp(a[i], 0.0f, 4.0f);
@@ -1644,12 +1659,18 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             suns[name] = s;
         }
     }
+    // (ours) how hard it rains on this track, and its sound (in the mix with the effects)
+    const auto rain_here = [&]() { return !opt.hardware || !opt.rain_on ? 0.0f : opt.rain >= 0.0f ? opt.rain : suns[opt.track].rain; };
+    const auto rain_sound = std::make_shared<scr::RainSound>();
+    mixer.set_ambience(rain_sound);
     const auto save_suns = [&]() {
         if (suns_path.empty()) return;
         std::ofstream out(suns_path);
         for (const auto& [name, s] : suns) {
             out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << ' ' << s.rgb[0] << ' ' << s.rgb[1] << ' ' << s.rgb[2] << (s.moon ? " moon" : "");
             if (s.ambient[0] != 1.0f || s.ambient[1] != 1.0f || s.ambient[2] != 1.0f) out << " ambient " << s.ambient[0] << ' ' << s.ambient[1] << ' ' << s.ambient[2];
+            const auto usual = usual_suns.find(name);
+            if (s.rain != (usual != usual_suns.end() ? usual->second.rain : 0.0f)) out << " rain " << s.rain;
             out << '\n';
         }
     };
@@ -3247,6 +3268,21 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
                     hw_sink->set_moon(s.moon);
+                    {
+                        // the rain: on the driver's own glass where the car is not in the picture
+                        std::vector<std::array<float, 3>> cars;
+                        bool in_car = false, sheltered = false;
+                        if (player) {
+                            cars.push_back({float(draw_player.pos_x), float(draw_player.ground_y), float(draw_player.pos_z)});
+                            for (const scr::Opponent& o : draw_opps) cars.push_back({float(o.pos_x), float(o.ground_y), float(o.pos_z)});
+                            in_car = !player->camera.car_visible && !freecam && !opt.attract;
+                            sheltered = draw_player.surface_render_flag != 0;
+                        }
+                        const float rain = rain_here();
+                        hw_sink->set_rain(rain, in_car, sheltered, cars);
+                        rain_sound->sheltered = sheltered;
+                        rain_sound->level = std::min(rain, 1.0f);
+                    }
                     hw_sink->set_ambient(s.ambient);
                     hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_headlight_flares(opt.headlight_flares);
@@ -4121,6 +4157,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.shadows = mv.shadows;
                         now.lighting = mv.lighting;
                         now.bloom = mv.bloom;
+                        now.rain = mv.rain;
                         now.headlight_shadows = mv.headlight_shadows;
                         now.headlight_quality = mv.headlight_quality;
                         now.pure_depth = mv.pure_depth;
@@ -4436,6 +4473,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     if (audio_stream) SDL_DestroyAudioStream(audio_stream);
     race_audio.stop();
     mixer.set_music(nullptr);
+    mixer.set_ambience(nullptr);
     presenter().set_backdrop(nullptr, 0, 0);
     return exit_code;
 }

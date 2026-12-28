@@ -87,6 +87,39 @@ void Mixer::set_music(std::shared_ptr<AudioSource> music) {
     music_ = std::move(music);
 }
 
+void Mixer::set_ambience(std::shared_ptr<AudioSource> sound) {
+    std::lock_guard lock(mutex_);
+    ambience_ = std::move(sound);
+}
+
+float RainSound::white() {
+    seed_ ^= seed_ << 13;
+    seed_ ^= seed_ >> 17;
+    seed_ ^= seed_ << 5;
+    return float(int32_t(seed_)) / 2147483648.0f;
+}
+
+void RainSound::mix(float* out, int frames, int rate, float gain) {
+    const float to = std::clamp(level.load(), 0.0f, 1.0f) * (sheltered.load() ? 0.3f : 1.0f), to_dull = sheltered.load() ? 1.0f : 0.0f;
+    if (to <= 0.0f && now_ < 1e-4f) return;
+    const auto pole = [&](float hz) { return 1.0f - std::exp(-6.2831853f * hz / float(rate)); };
+    const float ease = pole(0.6f), low = pole(350.0f), tick_off = std::exp(-1.0f / (0.004f * float(rate))), chance = 90.0f / float(rate);
+    for (int i = 0; i < frames; ++i) {
+        now_ += (to - now_) * ease;
+        dull_ += (to_dull - dull_) * ease;
+        const float soft = 0.55f - 0.42f * dull_;
+        for (int c = 0; c < 2; ++c) {
+            const float n = white();
+            low_[c] += (n - low_[c]) * low;
+            soft_[c] += (n - low_[c] - soft_[c]) * soft;
+            if ((white() + 1.0f) * 0.5f < chance) tick_[c] = 0.3f + 0.3f * white();
+            tick_[c] *= tick_off;
+            ring_[c] += (tick_[c] * white() - ring_[c]) * 0.35f;
+            out[i * 2 + c] += (soft_[c] * 0.16f + low_[c] * 0.25f + ring_[c] * 0.35f * (1.0f - dull_)) * now_ * gain;
+        }
+    }
+}
+
 Mixer::Voice* Mixer::voice(int handle) {
     if (handle < 0) return nullptr;
     Voice& v = voices_[size_t(handle & (kVoices - 1))];
@@ -246,6 +279,10 @@ void Mixer::mix(float* out, int frames, int rate) {
     if (music_) {
         const float mg = music_volume.load() * group_volume[size_t(SoundGroup::Music)].load();
         if (mg > 0.0f) music_->mix(out, frames, rate, mg);
+    }
+    if (ambience_) {
+        const float g = sfx_gain * group_volume[size_t(SoundGroup::Effects)].load();
+        if (g > 0.0f) ambience_->mix(out, frames, rate, g);
     }
     // A soft knee instead of hard clipping when many voices and the music add up.
     for (int i = 0; i < frames * 2; ++i) {
