@@ -88,6 +88,8 @@ private:
     uint32_t seed_ = 0x2545f491u;
     float now_ = 0, dull_ = 0;
     float low_[2]{}, soft_[2]{}, tick_[2]{}, ring_[2]{};
+    // (outside, left and right) the rain all round, the drops landing near by: the big ones, the small ones
+    float fall_[2][4]{}, big_[2]{}, small_[2]{}, thud_[2]{}, crisp_[2]{}, wall_[2]{};
 };
 
 // The volume groups of the options menu (ours): every voice belongs to one, the music to the last.

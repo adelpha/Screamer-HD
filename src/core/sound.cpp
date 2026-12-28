@@ -99,17 +99,47 @@ float RainSound::white() {
     return float(int32_t(seed_)) / 2147483648.0f;
 }
 
+// Outside, after a recording of rain: a soft bed with as much in each octave (not white noise, which is
+// all hiss), and single drops landing near by, most of them small and crisp, a few big and close.
 void RainSound::mix(float* out, int frames, int rate, float gain) {
     const float to = std::clamp(level.load(), 0.0f, 1.0f) * (sheltered.load() ? 0.3f : 1.0f), to_dull = sheltered.load() ? 1.0f : 0.0f;
     if (to <= 0.0f && now_ < 1e-4f) return;
     const float to_in = inside.load() ? 1.0f : 0.0f, far_off = 1.0f - std::exp(-6.2831853f * 700.0f / float(rate)), turn = 1.0f - std::exp(-1.0f / (0.06f * float(rate)));
     const auto pole = [&](float hz) { return 1.0f - std::exp(-6.2831853f * hz / float(rate)); };
     const float ease = pole(0.6f), low = pole(350.0f), tick_off = std::exp(-1.0f / (0.004f * float(rate))), chance = 90.0f / float(rate);
+    const float f0 = pole(90.0f), f1 = pole(420.0f), f2 = pole(2100.0f), f3 = pole(9500.0f), thud = pole(1500.0f), crisp = pole(2600.0f), air = pole(8000.0f);
+    const float big_off = std::exp(-1.0f / (0.0018f * float(rate))), small_off = std::exp(-1.0f / (0.0006f * float(rate)));
+    const float bigs = 45.0f / float(rate), smalls = 170.0f / float(rate);
+    const auto dice = [&] { return (white() + 1.0f) * 0.5f; };
     for (int i = 0; i < frames; ++i) {
         now_ += (to - now_) * ease;
         dull_ += (to_dull - dull_) * ease;
         const float soft = 0.55f - 0.42f * dull_;
+        if (const float d = dice(); d < bigs + smalls) {
+            const float x = dice(), side = 0.15f + 0.7f * dice(), loud = 0.10f + 2.4f * std::pow(x, 9.0f);
+            float* const drop = d < bigs ? big_ : small_;
+            drop[0] += loud * (1.0f - side);
+            drop[1] += loud * side;
+        }
+        const float all = white(), open_air = air + (0.13f - air) * dull_;
         for (int c = 0; c < 2; ++c) {
+            // the rain outside
+            const float w = 0.53f * all + 0.85f * white();
+            float* const f = fall_[c];
+            f[0] += (w - f[0]) * f0;
+            f[1] += (w - f[1]) * f1;
+            f[2] += (w - f[2]) * f2;
+            f[3] += (w - f[3]) * f3;
+            const float bed = (f[1] - f[0]) * 0.27f + f[2] * 0.085f + f[3] * 0.031f;
+            const float v = white();
+            thud_[c] += (v * big_[c] - thud_[c]) * thud;
+            const float tick = v * small_[c];
+            crisp_[c] += (tick - crisp_[c]) * crisp;
+            big_[c] *= big_off;
+            small_[c] *= small_off;
+            const float near_by = (thud_[c] * 0.75f + (tick - crisp_[c]) * 0.58f) * (1.0f - dull_);
+            wall_[c] += (bed + near_by - wall_[c]) * open_air;  // (a tunnel's mouth takes the top off)
+            // what is heard of it in the car
             const float n = white();
             low_[c] += (n - low_[c]) * low;
             soft_[c] += (n - low_[c] - soft_[c]) * soft;
@@ -117,12 +147,12 @@ void RainSound::mix(float* out, int frames, int rate, float gain) {
             tick_[c] *= tick_off;
             ring_[c] += (tick_[c] * white() - ring_[c]) * 0.35f;
             const float open = soft_[c] * 0.16f + low_[c] * 0.25f + ring_[c] * 0.35f * (1.0f - dull_);
-            float heard = open;
+            float heard = wall_[c];
             if (to_in > 0.0f || in_ > 1e-4f) {
                 // (through the car's body: two poles)
                 far_[c] += (open - far_[c]) * far_off;
                 far_[c + 2] += (far_[c] - far_[c + 2]) * far_off;
-                heard = open + (far_[c + 2] * 0.7f - open) * in_;
+                heard += (far_[c + 2] * 0.7f - heard) * in_;
             }
             out[i * 2 + c] += heard * now_ * gain;
         }
