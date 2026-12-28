@@ -696,3 +696,43 @@ TEST_CASE("track edits: a wall of MAP3 made one face, its texture even") {
     REQUIRE(e.even_wall(&why, true));
     for (const scr::Face& f : scr::drawn_model(t, before).parts[0].faces) CHECK(f.count == 0);
 }
+
+TEST_CASE("track edits: MAP3's kerbs closed behind (backs)") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto map = scr::resolve_game_file(*dir, "GFX/MAP3H.DAT");
+    REQUIRE(map.has_value());
+    auto track = scr::load_track(*map, "MAP3");
+    REQUIRE(track.has_value());
+    scr::Track& t = *track;
+    scr::TrackEdits named;
+    named.track = "MAP3H";
+    named.placements = t.placements.size();
+    scr::TrackEditor e(t, t.welds, named, true);
+    const int pl = 1146;  // (a kerb: its top, and its side along the road of texture 23)
+    const auto count = [&](uint16_t material) {
+        int n = 0;
+        for (const scr::Face& f : scr::drawn_model(t, pl).parts[0].faces) n += f.count >= 3 && f.material == material;
+        return n;
+    };
+    const int sides = count(23 * 16);
+    REQUIRE(sides == 4);
+    int face = 0;
+    for (const scr::Face& f : scr::drawn_model(t, pl).parts[0].faces) {
+        if (f.material == 23 * 16) break;
+        ++face;
+    }
+    e.select_face({pl, 0, face}, false);
+    std::string why;
+    bool on = false;
+    REQUIRE(e.toggle_backs(&why, &on));
+    CHECK(on);
+    CHECK(count(23 * 16) == 2 * sides);  // (a back for each)
+    scr::TrackEdits back;
+    REQUIRE(back.parse(e.edits().serialize()));
+    CHECK(back.ops == e.edits().ops);
+    e.select_face({pl, 0, face}, false);
+    REQUIRE(e.toggle_backs(&why, &on));
+    CHECK(!on);
+    CHECK(count(23 * 16) == sides);
+}

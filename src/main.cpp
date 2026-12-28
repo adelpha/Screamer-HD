@@ -2445,6 +2445,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         set_pure(!opt.pure_depth);
                     } else if (k == SDLK_X && !ev.key.repeat) {
                         wire = (wire + 1) % 4;
+                    } else if (k == SDLK_B && ctrl && !ev.key.repeat) {
+                        std::string why;
+                        bool on = false;
+                        if (editor->toggle_backs(&why, &on)) edit_changed(on ? "EVERY FACE OF THAT TEXTURE CLOSED BEHIND" : "BACKS OF THAT TEXTURE TAKEN AWAY");
+                        else edit_note = why;
                     } else if (k == SDLK_B && !ev.key.repeat) {
                         if (editor->selected_faces().empty()) edit_note = "PICK A FACE FIRST (F)";
                         else if (editor->split_faces()) edit_changed("CUT UP");
@@ -3890,7 +3895,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                        : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
                         "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE WHOLE PIECE",
                         "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
-                        "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
+                        "B CUT FACES UP (CTRL: CLOSE THAT TEXTURE BEHIND)   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   CTRL+L LINE UP BETWEEN THE FIRST AND LAST PICKED   DEL PUT BACK",

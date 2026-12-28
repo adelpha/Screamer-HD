@@ -59,12 +59,15 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat, Slide };
+    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat, Slide, Backs };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
     // Flat: the material (its number in the track's table), the texture's repeats across and
     // along, its quarter turns, the corners (world axes)
+    // Backs: every face of the material (its number in the track's table) on the track that stands
+    // on the edge of another face with nothing on that face's far edge (a kerb's side along the
+    // road, its top behind it) gets a copy there, facing the other way: the kerb closed behind
     // Slide: the texture at a spot (at, object axes) moved by points[0][0], [1] (4096: once across
     // the texture), for the vertices there of one face (part, face; -1: of every face)
     int material = 0;
@@ -233,6 +236,9 @@ public:
     // one: the faces (one texture, filling one convex shape) put away for a single flat over
     // them instead, the texture laid on it the same way: no seams between them.
     bool even_wall(std::string* why, bool one = false);
+    // The picked face's texture: a back for every face of it on the track (MeshOp::Backs), or
+    // the backs taken away again. False (why) when no face is picked.
+    bool toggle_backs(std::string* why, bool* now_on = nullptr);
     bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
     bool hide_faces();
     // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.

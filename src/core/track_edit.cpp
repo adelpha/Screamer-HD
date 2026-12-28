@@ -129,6 +129,12 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
             op.quarters &= 3;
             ops.push_back(op);
             ++copies;
+        } else if (word == "backs") {
+            MeshOp op;
+            op.kind = MeshOp::Backs;
+            op.placement = -1;
+            if (!(ls >> op.material)) return fail("expected: backs <material>");
+            ops.push_back(op);
         } else if (word == "slide" || word == "uv") {
             MeshOp op;
             op.kind = MeshOp::Slide;
@@ -179,6 +185,10 @@ std::string TrackEdits::serialize() const {
                 }
             }
             s += '\n';
+            continue;
+        }
+        if (op.kind == MeshOp::Backs) {
+            s += "backs " + std::to_string(op.material) + "\n";
             continue;
         }
         if (op.kind == MeshOp::Slide) {
@@ -543,6 +553,97 @@ void tile_moved(Part& part, const std::vector<std::array<float, 3>>& moves, bool
     }
 }
 
+// MeshOp::Backs on one part: for each face of the material, each face next to it across an edge
+// (most nearly square to it) whose far edge no other face has gets the face again on that far
+// edge, the same shape, facing the other way. New corners, so the texture is the face's.
+int add_backs(Part& part, uint16_t material) {
+    if (!still_part(part)) return 0;
+    const size_t faces = part.faces.size();
+    const auto has_edge = [&](size_t not_this, uint16_t a, uint16_t b) {
+        for (size_t fi = 0; fi < part.faces.size(); ++fi) {
+            const Face& g = part.faces[fi];
+            if (fi == not_this || g.count < 3) continue;
+            bool ha = false, hb = false;
+            for (size_t i = 0; i < g.count; ++i) ha |= g.vtx[i] == a, hb |= g.vtx[i] == b;
+            if (ha && hb) return true;
+        }
+        return false;
+    };
+    const auto same_spot = [&](uint16_t a, uint16_t b) {
+        const Vec3i16 &p = part.vertices[a], &q = part.vertices[b];
+        return p.x == q.x && p.y == q.y && p.z == q.z;
+    };
+    int made = 0;
+    for (size_t fi = 0; fi < faces; ++fi) {
+        const Face f = part.faces[fi];
+        if (f.material != material || f.count != 4 || f.card) continue;
+        // the face on one of its edges, the most nearly square to it, four corners
+        int best = -1, edge = -1;
+        double best_dot = 0.5;
+        for (size_t gi = 0; gi < faces; ++gi) {
+            const Face& g = part.faces[gi];
+            if (gi == fi || g.count != 4) continue;
+            for (int e = 0; e < 4; ++e) {
+                const uint16_t a = f.vtx[size_t(e)], b = f.vtx[size_t((e + 1) % 4)];
+                int ia = -1, ib = -1;
+                for (int i = 0; i < 4; ++i) {
+                    if (same_spot(g.vtx[size_t(i)], a)) ia = i;
+                    if (same_spot(g.vtx[size_t(i)], b)) ib = i;
+                }
+                if (ia < 0 || ib < 0 || ((ia + 1) % 4 != ib && (ib + 1) % 4 != ia)) continue;
+                const double d = std::fabs(double(f.normal[0]) * g.normal[0] + double(f.normal[1]) * g.normal[1] + double(f.normal[2]) * g.normal[2]) / (16384.0 * 16384.0);
+                if (d < best_dot) best_dot = d, best = int(gi), edge = e;
+            }
+        }
+        if (best < 0) continue;
+        const Face g = part.faces[size_t(best)];
+        // f's corners p, q on the edge, p2 and q2 after and before them; g's c, d across from p, q
+        const uint16_t p = f.vtx[size_t(edge)], q = f.vtx[size_t((edge + 1) % 4)], q2 = f.vtx[size_t((edge + 2) % 4)], p2 = f.vtx[size_t((edge + 3) % 4)];
+        int ip = -1, iq = -1;
+        for (int i = 0; i < 4; ++i) {
+            if (same_spot(g.vtx[size_t(i)], p)) ip = i;
+            if (same_spot(g.vtx[size_t(i)], q)) iq = i;
+        }
+        const int step = (ip + 1) % 4 == iq ? -1 : 1;  // (from p away from q round g)
+        const uint16_t c = g.vtx[size_t((ip + step + 4) % 4)], d = g.vtx[size_t((iq - step + 4) % 4)];
+        if (has_edge(size_t(best), c, d)) continue;  // (something there already)
+        const auto at = [&](uint16_t base, uint16_t from, uint16_t to) {
+            const Vec3i16 &b = part.vertices[base], &x = part.vertices[from], &y = part.vertices[to];
+            // (a quarter further down than the face: into the ground behind, no hairline left there)
+            return Vec3i16{to_short(b.x + (y.x - x.x) * 1.25), to_short(b.y + (y.y - x.y) * 1.25), to_short(b.z + (y.z - x.z) * 1.25)};
+        };
+        if (part.vertices.size() + 4 > 60000) break;
+        const uint16_t first = uint16_t(part.vertices.size());
+        const Vec3i16 nv[4] = {part.vertices[c], part.vertices[d], at(d, q, q2), at(c, p, p2)};
+        const uint16_t from[4] = {p, q, q2, p2};
+        part.uvs.resize(part.vertices.size());
+        if (!part.fine_uvs.empty()) part.fine_uvs.resize(part.vertices.size());
+        for (int k = 0; k < 4; ++k) {
+            part.vertices.push_back(nv[k]);
+            part.uvs.push_back(from[k] < part.uvs.size() ? part.uvs[from[k]] : std::array<int16_t, 2>{});
+            if (!part.fine_uvs.empty()) part.fine_uvs.push_back(from[k] < part.fine_uvs.size() ? part.fine_uvs[from[k]] : std::array<float, 2>{});
+        }
+        Face b = f;
+        // (f's order p q q2 p2 at edge, edge+1, ...; the back the other way round)
+        const uint16_t in_order[4] = {uint16_t(first + 0), uint16_t(first + 1), uint16_t(first + 2), uint16_t(first + 3)};
+        std::array<uint16_t, 4> fwd{};
+        for (int k = 0; k < 4; ++k) fwd[size_t((edge + k) % 4)] = in_order[k];
+        for (int k = 0; k < 4; ++k) b.vtx[size_t(k)] = fwd[size_t(3 - k)];
+        for (int k = 0; k < 3; ++k) b.normal[size_t(k)] = -f.normal[size_t(k)];
+        const Vec3i16& a0 = part.vertices[b.vtx[0]];
+        b.plane = int32_t(std::lround((double(b.normal[0]) * a0.x + double(b.normal[1]) * a0.y + double(b.normal[2]) * a0.z) / 16384.0));
+        b.open_edges = 0x3f;
+        b.strip = false;
+        b.folded = false;
+        const uint16_t index = uint16_t(part.faces.size());
+        part.faces.push_back(b);
+        for (auto& list : part.draw_order)
+            if (std::find(list.begin(), list.end(), uint16_t(fi)) != list.end()) list.push_back(index);
+        ++made;
+    }
+    return made;
+}
+
 // The models drawn for the placements the pure edits touch.
 void make_depth_objects(Track& t, const TrackEdits& edits) {
     t.depth_objects.clear();
@@ -558,6 +659,18 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
     for (const auto& kv : ops) moved[kv.first];
     for (size_t pl = 0; pl < t.placements.size(); ++pl)
         if (t.placements[pl].made >= 0) moved[int(pl)];
+    std::vector<uint16_t> backs;
+    for (const MeshOp& op : edits.ops)
+        if (op.kind == MeshOp::Backs) backs.push_back(uint16_t(op.material * 16));
+    if (!backs.empty())
+        for (size_t pl = 0; pl < t.placements.size(); ++pl) {
+            const Placement& p = t.placements[pl];
+            if (p.made < 0 && (p.object < 0 || size_t(p.object) >= t.objects.size())) continue;
+            bool has = false;
+            for (const Part& part : base_model(t, pl).parts)
+                for (const Face& f : part.faces) has |= f.count == 4 && std::find(backs.begin(), backs.end(), f.material) != backs.end();
+            if (has) moved[int(pl)];
+        }
     if (moved.empty()) return;
     t.depth_object.assign(t.placements.size(), -1);
     for (const auto& [pl, far] : moved) {
@@ -573,6 +686,8 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
             }
         std::vector<std::vector<int>> origin(m.parts.size());
         for (size_t i = 0; i < m.parts.size(); ++i) conform(m.parts[i], own[i], origin[i]);
+        for (const uint16_t material : backs)
+            for (Part& part : m.parts) add_backs(part, material);
         m.lods = {};
         compute_bounds(m);
         if (far > 0 && tiled(m, edits.ops, pl)) {
@@ -706,7 +821,7 @@ RoadEdits find_road_edits(const Track& t, const TrackEdits& edits) {
     for (size_t i = 0; i < edits.ops.size(); ++i) {
         const MeshOp& op = edits.ops[i];
         if (op.kind >= MeshOp::Copy) {
-            out.ops[i] = op.kind != MeshOp::Flat && any_road(op.placement);
+            out.ops[i] = op.kind != MeshOp::Flat && op.kind != MeshOp::Backs && any_road(op.placement);
             continue;
         }
         const Model* cm = model(op.placement);
@@ -758,7 +873,7 @@ TrackEdits without_road_edits(const Track& t, const TrackEdits& edits, const Roa
     const auto renumber = [&](int pl) { return pl >= 0 && size_t(pl) < number.size() ? number[size_t(pl)] : -1; };
     for (size_t i = 0; i < edits.ops.size(); ++i) {
         MeshOp op = edits.ops[i];
-        if (op.kind == MeshOp::Flat) {
+        if (op.kind == MeshOp::Flat || op.kind == MeshOp::Backs) {
             out.ops.push_back(op);
             continue;
         }
@@ -1553,6 +1668,35 @@ bool TrackEditor::slide_texture(int du, int dv) {
     const State before = state();
     std::set<std::array<int, 3>> covered;
     for (const MeshOp& op : want) add_slide(op, du * kSlideSteps, dv * kSlideSteps, covered);
+    remember(before);
+    commit();
+    return true;
+}
+
+bool TrackEditor::toggle_backs(std::string* why, bool* now_on) {
+    const auto fail = [&](const char* w) {
+        if (why) *why = w;
+        return false;
+    };
+    if (!pure_) return fail("ONLY IN DEPTH PURE (P)");
+    if (faces_.empty()) return fail("PICK A FACE OF THE TEXTURE FIRST (F)");
+    const FaceRef& f = faces_.front();
+    const Model& m = drawn_model(track_, size_t(f.placement));
+    if (size_t(f.part) >= m.parts.size() || size_t(f.face) >= m.parts[size_t(f.part)].faces.size()) return fail("PICK A FACE OF THE TEXTURE FIRST (F)");
+    const int material = m.parts[size_t(f.part)].faces[size_t(f.face)].material / 16;
+    const State before = state();
+    const auto it = std::find_if(edits_.ops.begin(), edits_.ops.end(), [&](const MeshOp& op) { return op.kind == MeshOp::Backs && op.material == material; });
+    const bool on = it == edits_.ops.end();
+    if (on) {
+        MeshOp op;
+        op.kind = MeshOp::Backs;
+        op.placement = -1;
+        op.material = material;
+        edits_.ops.push_back(op);
+    } else {
+        edits_.ops.erase(it);
+    }
+    if (now_on) *now_on = on;
     remember(before);
     commit();
     return true;
