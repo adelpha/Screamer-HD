@@ -398,6 +398,9 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 2. Save the model as a Wavefront `.obj` whose name ends in `_<key>.obj` (as the textures' hash:
    `MAP4_streetlamp_7830290e356b.obj`). Game units, y up, as the exported object is; faces turning
    anticlockwise seen from their front (Blender's export does that with Y up, forward -Z).
+   A `.glb` (glTF) model becomes one with `py -3.14 tools/glb2obj.py model.glb DIR NAME_<key> --height H
+   --bottom B` (H and B from the exported object), its materials' pictures beside it; Draco-compressed
+   ones need `pip install DracoPy`.
 3. Each `usemtl` names a picture beside it in the `models` folder, `usemtl lamp_pole` being
    `lamp_pole.png`, with its maps as `lamp_pole_emit.png`, `_fullbright`, `_bloom`, `_light` and
    `_gloss`; or one of the track's own materials by the name the export gives it
