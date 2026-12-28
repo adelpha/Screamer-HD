@@ -123,6 +123,7 @@ void car_water(float iz, float unit, out vec3 across, out vec3 along) {
     float many = min(u_wet, 1.5), back = v_wet_car.y;
     vec2 p;
     bool top = on.y > on.x * 1.2 && on.y > on.z * 0.9;
+    if (v_obj_n.y < 0.0 && v_obj_n.z > on.x && v_obj_n.z > on.y * 0.2) top = false;  // (a bumper leaning under the car is still its tail)
     if (top) {  // blown back (the front is towards -z)
         across = vec3(1.0, 0.0, 0.0), along = vec3(0.0, 0.0, 1.0);
         p = at.xz;
