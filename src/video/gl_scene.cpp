@@ -414,6 +414,10 @@ flat out int v_plain;
 out vec2 v_uv;
 out vec3 v_obj, v_obj_n;    // (ours, kCarRainFunc) where on the part, its way out there
 flat out mat3 v_to_cam;
+flat out vec3 v_wet_car;           // (kCarRainFunc) from the car it is of
+uniform int u_wet_n;
+uniform vec4 u_wet_at[16];         // the cars, from the camera; how far their drops have been blown back
+uniform vec2 u_wet_car[16];        // how much they are blown back, how many sit
 
 const float kNear = 16.0;
 void hide() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
@@ -465,6 +469,8 @@ void main() {
     v_box_of = int(p5.w);
     v_plain = 0;
     v_obj = v_obj_n = vec3(0.0);
+    int rc_of = bits2 & 3;
+    v_wet_car = vec3(0.0, 0.0, 1.0);
     v_to_cam = mat3(1.0);
     v_emit = -1.0;
     v_bloom = -1.0;
@@ -475,6 +481,15 @@ void main() {
     mat3 to_cam = u_view * rot;
     vec3 o = u_view * origin;
     v_to_cam = to_cam;
+    v_wet_car = vec3(0.0, 0.0, 1.0);
+    if (u_wet_n > 0 && rc_of > 0) {
+        float nearest = 1000.0 * 1000.0;
+        for (int i = 0; i < u_wet_n; ++i) {
+            vec3 off = u_wet_at[i].xyz - origin;
+            float far = dot(off, off);
+            if (far < nearest) nearest = far, v_wet_car = vec3(u_wet_at[i].w, u_wet_car[i]);
+        }
+    }
     v_obj = k == 0 ? t0.xyz : k == 1 ? t1.xyz : t2.xyz;
     v_obj_n = texelFetch(u_tris, t + 6 + k).xyz;
     vec3 a = to_cam * t0.xyz + o, b = to_cam * t1.xyz + o, c = to_cam * t2.xyz + o;
@@ -1642,7 +1657,7 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
             vec3 out_to = across * g_lean.x + along * g_lean.y;
             vec2 up = vec2(across.y, along.y), right = vec2(across.x, along.x);
             lean = vec2(dot(right, g_lean) / max(length(right), 1e-3), dot(up, g_lean) / max(length(up), 1e-3));
-            n = normalize(n + out_to * 0.7 * max(g_bead, 0.6 * g_trail));
+            n = normalize(n + out_to * 0.45 * max(g_bead, 0.6 * g_trail));
             if (dot(n, v) > -0.02) n = normalize(n - v * (dot(n, v) + 0.02));
             film = wet * (0.45 + 0.55 * g_film);
         } else {
@@ -1694,15 +1709,15 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
         fresnel = max(fresnel, film * (0.08 + 0.21 * up + 0.6 * pow(1.0 - clamp(dot(-v, dry_n), 0.0, 1.0), 3.0)));
     }
     if (g_trail > 0.0) {
-        col *= 1.0 - 0.22 * g_trail * smoothstep(-0.3, 0.6, g_lean.x);
-        col += sky_light * 0.26 * g_trail * smoothstep(0.0, 0.6, -g_lean.x);
+        col = mix(col, sky_light * 0.8, 0.5 * g_trail);  // (seen on dark paint and light alike)
+        col *= 1.0 - 0.25 * g_trail * smoothstep(-0.1, 0.6, g_lean.x);
         fresnel = max(fresnel, 0.2 * g_trail);
     }
     if (g_bead > 0.0) {
         // (a drop: a small lens, the picture in it upside down: dark at its upper side, the sky's
         // light at its lower one; a dark rim)
         float r2 = dot(g_lean, g_lean);
-        col *= 1.0 - g_bead * (0.55 * smoothstep(-0.1, 0.8, lean.y) + 0.3 * smoothstep(0.5, 1.0, r2));
+        col *= 1.0 - g_bead * (0.5 * smoothstep(-0.1, 0.9, lean.y) + 0.22 * smoothstep(0.5, 1.0, r2));
         col += sky_light * 0.42 * g_bead * smoothstep(0.05, 0.75, -lean.y) * (1.0 - 0.6 * smoothstep(0.75, 1.0, r2));
         fresnel = max(fresnel, 0.12 * g_bead);
     }
@@ -1719,7 +1734,7 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
 #ifdef CAR_RAIN
     if (g_bead > 0.0) {  // (the sky's own small highlight on it)
         vec2 h = lean - vec2(-0.2, 0.38);
-        outc += sky_light * 1.1 * g_bead * exp(-dot(h, h) * 22.0);
+        outc += sky_light * 1.15 * g_bead * exp(-dot(h, h) * 22.0);
         if (rc == 2) outc += sky_light * 0.3 * g_bead * smoothstep(0.0, 0.7, -lean.y);  // (its drops lean away from the sky: dark without)
     }
     outc += max(sky_light * 1.2 - outc, 0.0) * g_hit * 0.7;
@@ -2429,7 +2444,7 @@ struct GlScene::Impl {
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
         GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
-        GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_wet = -1, u_wet_time = -1, u_wet_run = -1, u_wet_fast = -1, u_sheen = -1, u_sun_shift = -1;
+        GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_wet = -1, u_wet_time = -1, u_wet_down = -1, u_wet_n = -1, u_wet_at = -1, u_wet_car = -1, u_sheen = -1, u_sun_shift = -1;
         GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1, u_ft = -1, u_ft_of = -1, u_ft_n = -1;
         GLint u_hl_n = -1, u_hl = -1, u_hl_shadows = -1, u_hl_side = -1, u_hl_map = -1, u_hl_wide = -1, u_box = -1;
         GLint u_csm_mat = -1, u_csm_end = -1, u_csm_shift = -1, u_csm_texel = -1, u_csm_on = -1, u_above_mat = -1, u_above_texel = -1;
@@ -2522,8 +2537,10 @@ struct GlScene::Impl {
             u_spec = gl::GetUniformLocation(p, "u_spec");
             u_wet = gl::GetUniformLocation(p, "u_wet");
             u_wet_time = gl::GetUniformLocation(p, "u_wet_time");
-            u_wet_run = gl::GetUniformLocation(p, "u_wet_run");
-            u_wet_fast = gl::GetUniformLocation(p, "u_wet_fast");
+            u_wet_down = gl::GetUniformLocation(p, "u_wet_down");
+            u_wet_n = gl::GetUniformLocation(p, "u_wet_n");
+            u_wet_at = gl::GetUniformLocation(p, "u_wet_at");
+            u_wet_car = gl::GetUniformLocation(p, "u_wet_car");
             u_sheen = gl::GetUniformLocation(p, "u_sheen");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_cube"), kCubeUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_pano"), 3);
@@ -5433,9 +5450,12 @@ struct GlScene::Impl {
     double rain_prev_time = 0;
     float rain_prev[3]{}, rain_going[3]{};
     std::vector<std::array<float, 3>> rain_cars_prev, rain_cars_going;
-    static constexpr double kWetWrap = 8.0 * 64.0 * 168.0;  // (kCarRainFunc: 64 of the running drops' lengths, eighths of the way)
-    double wet_back = 0;
-    float wet_fast = 0.0f;  // the drops on the cars: how far those on top were blown back, how fast it goes (0..1)
+    static constexpr double kWetDown = 8.0 * 64.0 * 168.0, kWetBack = 8.0 * 64.0 * 336.0;  // (kCarRainFunc: 64 of the running drops' lengths, eighths of the way)
+    struct CarWet {
+        double gone = 0;              // how far the drops on it have been blown back
+        float back = 0, sit = 1;      // how much they are, how many sit (0..1)
+    };
+    std::vector<CarWet> rain_cars_wet;
     float glass_wet = 1.0f, glass_slide = 0.0f, glass_way = 1.0f;  // the drops on the glass: how many, how far the running ones have gone, which way
     void free_rain() {
         for (GLuint* b : {&rain_copy_fbo, &rain_depth_fbo})
@@ -5578,12 +5598,26 @@ struct GlScene::Impl {
             for (size_t k = 0; k < 3; ++k)
                 rain_cars_going[i][k] = jump ? 0.0f : rain_cars_going[i][k] + (float((rain_cars[i][k] - rain_cars_prev[i][k]) / dt) - rain_cars_going[i][k]) * ease;
         }
+        // the drops on each: the faster it goes the faster they are blown back, and the fewer sit
+        rain_cars_wet.resize(rain_cars.size());
+        for (size_t i = 0; i < rain_cars.size() && go; ++i) {
+            CarWet& wet = rain_cars_wet[i];
+            const auto& v = rain_cars_going[i];
+            const float speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            const auto smooth = [](float a, float b, float x) {
+                x = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+                return x * x * (3.0f - 2.0f * x);
+            };
+            // (km/h: units a second * 0.017)
+            wet.gone += 2300.0 * std::pow(double(std::min(speed, 20000.0f)) / 18000.0, 1.3) * dt;
+            wet.back += (smooth(1800.0f, 6500.0f, speed) - wet.back) * float(1.0 - std::exp(-dt * 2.0));
+            const float sit = std::max(0.04f, 1.0f - smooth(0.0f, 6300.0f, speed));
+            wet.sit += std::clamp(sit - wet.sit, -0.8f * float(dt), 0.12f * float(dt));  // (blown off in a second or so, back in some eight)
+        }
         if (go) {
             const float speed = std::sqrt(rain_going[0] * rain_going[0] + rain_going[1] * rain_going[1] + rain_going[2] * rain_going[2]);
             const float run = 0.25f - std::min(speed, 18000.0f) * 0.00012f;  // (the wind pushes them up from about 35 km/h)
             glass_slide += run * float(dt);
-            wet_fast = std::clamp(speed / 12000.0f, 0.0f, 1.0f);
-            wet_back += double(wet_fast) * 420.0 * dt;
             glass_way = std::clamp(run * 6.0f, -1.0f, 1.0f);
             const float to = rain_sheltered ? 0.3f : 1.0f;
             glass_wet += std::clamp(to - glass_wet, -0.2f * float(dt), 0.35f * float(dt));
@@ -7911,8 +7945,28 @@ void GlScene::draw_picture(const SceneFrame& f) {
                 // (ours) the cars in the rain (none in a menu's scene)
                 gl::Uniform1f(l.u_wet, !cube && f.mesh && !f.backdrop ? d.rain : 0.0f);
                 gl::Uniform1f(l.u_wet_time, Impl::wrapped(d.blur_time, 1024.0));
-                gl::Uniform2f(l.u_wet_run, Impl::wrapped(d.blur_time * 34.0, Impl::kWetWrap), Impl::wrapped(d.wet_back, Impl::kWetWrap));
-                gl::Uniform1f(l.u_wet_fast, d.wet_fast);
+                gl::Uniform1f(l.u_wet_down, Impl::wrapped(d.blur_time * 34.0, Impl::kWetDown));
+                // (the nearest cars, from the camera)
+                std::vector<std::pair<float, size_t>> near_ones;
+                for (size_t i = 0; i < d.rain_cars.size() && i < d.rain_cars_wet.size() && !cube && d.rain > 0; ++i) {
+                    const float x = d.rain_cars[i][0] - f.cam->x, y = d.rain_cars[i][1] - f.cam->y, z = d.rain_cars[i][2] - f.cam->z;
+                    near_ones.push_back({x * x + y * y + z * z, i});
+                }
+                std::sort(near_ones.begin(), near_ones.end());
+                if (near_ones.size() > 16) near_ones.resize(16);
+                float at[16 * 4]{}, how[16 * 2]{};
+                for (size_t k = 0; k < near_ones.size(); ++k) {
+                    const size_t i = near_ones[k].second;
+                    const float cam[3] = {f.cam->x, f.cam->y, f.cam->z};
+                    for (size_t c = 0; c < 3; ++c) at[k * 4 + c] = d.rain_cars[i][c] - cam[c];
+                    at[k * 4 + 3] = Impl::wrapped(d.rain_cars_wet[i].gone, Impl::kWetBack);
+                    how[k * 2] = d.rain_cars_wet[i].back, how[k * 2 + 1] = d.rain_cars_wet[i].sit;
+                }
+                gl::Uniform1i(l.u_wet_n, int(near_ones.size()));
+                if (!near_ones.empty()) {
+                    gl::Uniform4fv(l.u_wet_at, GLsizei(near_ones.size()), at);
+                    gl::Uniform2fv(l.u_wet_car, GLsizei(near_ones.size()), how);
+                }
             }
             gl::Uniform1f(l.u_spec, refl && d.quality.specular ? 1.6f * d.sun_strength * (1.0f - 0.85f * std::min(d.rain, 1.0f)) : 0.0f);
             gl::Uniform3f(l.u_sun_shift, d.sun_rgb[0] - 1.0f, d.sun_rgb[1] - 1.0f, d.sun_rgb[2] - 1.0f);
