@@ -1665,8 +1665,8 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
         }
         sky_light = vec3(0.60, 0.64, 0.68) * clamp(dot(g_light, vec3(0.34)), 0.12, 1.0);
         // (wet: the colour a little deeper, and even the matt parts shine)
-        if (rc != 2) col *= 1.0 - 0.2 * film;
-        if (gloss >= 0.0) gloss = max(gloss, 0.4 * film);
+        if (rc != 2) col *= 1.0 - 0.22 * film;
+        if (gloss >= 0.0) gloss = max(gloss, 0.2 * film);
     }
     if (!mirrors && rc == 2) return col + (sky_light - col) * 0.35 * g_bead * smoothstep(-0.1, 0.8, -lean.y) + sky_light * 0.4 * g_hit;
 #endif
@@ -1706,20 +1706,21 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
     if (wet > 0.0 && rc != 2) {
         // (the film of water: the sky in it, the more the more it faces up, and at a glancing angle)
         float up = max((u_cam_to_world * dry_n).y, 0.0);
-        fresnel = max(fresnel, film * (0.08 + 0.21 * up + 0.6 * pow(1.0 - clamp(dot(-v, dry_n), 0.0, 1.0), 3.0)));
+        fresnel = max(fresnel, film * (0.02 + 0.05 * up + 0.25 * pow(1.0 - clamp(dot(-v, dry_n), 0.0, 1.0), 3.0)));
     }
     if (g_trail > 0.0) {
-        col = mix(col, sky_light * 0.8, 0.5 * g_trail);  // (seen on dark paint and light alike)
-        col *= 1.0 - 0.25 * g_trail * smoothstep(-0.1, 0.6, g_lean.x);
-        fresnel = max(fresnel, 0.2 * g_trail);
+        // (clear water: the paint under it a little darker, and a faint line of light along one edge)
+        col *= 1.0 - g_trail * (0.08 + 0.14 * smoothstep(-0.1, 0.6, g_lean.x));
+        col += sky_light * 0.13 * g_trail * smoothstep(0.1, 0.6, -g_lean.x);
+        fresnel = max(fresnel, 0.05 * g_trail);
     }
     if (g_bead > 0.0) {
         // (a drop: a small lens, the picture in it upside down: dark at its upper side, the sky's
         // light at its lower one; a dark rim)
         float r2 = dot(g_lean, g_lean);
         col *= 1.0 - g_bead * (0.5 * smoothstep(-0.1, 0.9, lean.y) + 0.22 * smoothstep(0.5, 1.0, r2));
-        col += sky_light * 0.42 * g_bead * smoothstep(0.05, 0.75, -lean.y) * (1.0 - 0.6 * smoothstep(0.75, 1.0, r2));
-        fresnel = max(fresnel, 0.12 * g_bead);
+        col += sky_light * 0.27 * g_bead * smoothstep(0.05, 0.75, -lean.y) * (1.0 - 0.6 * smoothstep(0.75, 1.0, r2));
+        fresnel = max(fresnel, 0.08 * g_bead);
     }
 #endif
     fresnel = clamp(fresnel, 0.0, 1.0);
@@ -1734,10 +1735,10 @@ vec3 car_surface(vec3 col, int rc, float iz, float gloss) {
 #ifdef CAR_RAIN
     if (g_bead > 0.0) {  // (the sky's own small highlight on it)
         vec2 h = lean - vec2(-0.2, 0.38);
-        outc += sky_light * 1.15 * g_bead * exp(-dot(h, h) * 22.0);
+        outc += sky_light * 0.85 * g_bead * exp(-dot(h, h) * 22.0);
         if (rc == 2) outc += sky_light * 0.3 * g_bead * smoothstep(0.0, 0.7, -lean.y);  // (its drops lean away from the sky: dark without)
     }
-    outc += max(sky_light * 1.2 - outc, 0.0) * g_hit * 0.7;
+    outc += max(sky_light * 1.2 - outc, 0.0) * g_hit * 0.5;
 #endif
     return outc;
 }
@@ -7982,7 +7983,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
                     std::memcpy(faces + i * 9, &fv.m[0][0], sizeof(float) * 9);
                 }
                 gl::UniformMatrix3fv(l.u_face, 6, GL_TRUE, faces);
-                gl::Uniform3f(l.u_refl_amount, 0.09f * (1.0f + 0.6f * std::min(d.rain, 1.0f)), 0.4f, 0.03f);  // (wet paint shines more)
+                gl::Uniform3f(l.u_refl_amount, 0.09f * (1.0f + 0.1f * std::min(d.rain, 1.0f)), 0.4f, 0.03f);  // (wet paint shines a little more)
                 gl::Uniform2f(l.u_fresnel, d.fresnel[0], d.fresnel[1]);
                 gl::Uniform3f(l.u_sun, d.sun[0], d.sun[1], d.sun[2]);
             }

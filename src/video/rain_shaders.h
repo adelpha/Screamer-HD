@@ -69,8 +69,8 @@ void sitting(vec2 p, float cell, int layer, float many, float strong) {
 void running(vec2 p, int layer, float gone, float far, float big, float many, float strong) {
     p.x /= kRunCell;
     // (blown: straighter, longer, with a shorter trail behind each, so that they are seen to stream)
-    bool blown = layer == 1 || layer >= 6;
-    float bends = blown ? 0.3 : 1.0, tail = far * (blown ? 0.5 : 0.85);
+    bool blown = layer == 1 || (layer >= 6 && layer < 10);
+    float bends = blown ? 0.3 : 1.0, tail = far * (layer >= 10 ? 0.4 : blown ? 0.5 : 0.85);
     int col = int(floor(p.x));
     vec3 h = hash3(ivec3(col, 9, layer));
     float along = (p.y - gone * (4.0 + floor(h.x * 6.0)) / 8.0) / far + h.y * 13.0;
@@ -87,6 +87,12 @@ void running(vec2 p, int layer, float gone, float far, float big, float many, fl
     }
     vec2 q = vec2(x, y > 0.0 ? y : y * (blown ? 0.35 : 0.6)) / R;
     if (dot(q, q) < 1.0) drop(q, R, strong);
+}
+// droplets (their lanes and themselves so much smaller)
+void droplets(vec2 p, float smaller, int layer, float many, float strong) {
+    g_unit *= smaller;
+    running(p * smaller, layer, u_wet_down * 2.0, kDownLong * 0.5, 2.0, many, strong);
+    g_unit /= smaller;
 }
 // a drop landing: a white fleck that bursts and is gone
 void landing(vec2 p, float cell, float many) {
@@ -147,8 +153,11 @@ void car_water(float iz, float unit, out vec3 across, out vec3 along) {
             float had = g_bead + g_trail;
             running(-p, 7, v_wet_car.x, kBackLong, 1.0, 0.7 * back * many, coarse);
             if (g_bead + g_trail > had) across = -across, along = -along;
-        } else {  // the tail, out of the wind: fewer and smaller at speed
-            running(p, 3, u_wet_down, kDownLong, 1.0 - 0.3 * back, (0.5 - 0.3 * back) * many, coarse);
+        } else {  // the tail, out of the wind: many small ones run down it, the more the fewer sit
+            running(p, 3, u_wet_down, kDownLong, 0.85 - 0.2 * back, (0.35 - 0.15 * back) * many, coarse);
+            droplets(p + vec2(7.0, 0.0), 1.55, 10, (0.4 + 0.3 * back) * many, coarse);
+            droplets(p + vec2(3.0, 40.0), 2.1, 12, (0.35 + 0.4 * back) * many, coarse);
+            droplets(p + vec2(16.0, 90.0), 2.3, 14, 0.75 * back * many, coarse);
         }
         if (g_bead <= 0.0 && g_trail < 0.3) sitting(p, 19.0, 4, 0.8 * many, coarse);
         if (g_bead <= 0.0 && g_trail < 0.3 && fine > 0.0) sitting(p + 5.0, 10.0, 5, 0.85 * many, fine);
