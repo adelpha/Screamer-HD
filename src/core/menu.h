@@ -282,7 +282,7 @@ public:
     // pad_names, the first "ANY") and DEFAULTS. Main takes the requests and clears them.
     static constexpr int kControlsPage = 10, kKeyboardPage = 11, kControllerPage = 12;
     enum ControlsLine : int { kKeyboardLine, kControllerLine, kRumbleLine, kPadLine, kDefaultsLine };
-    std::array<std::string, 7> key_text, pad_text;
+    std::array<std::string, 8> key_text, pad_text;
     std::vector<std::string> pad_names{"ANY"};
     struct BindRequest {
         bool pad = false;

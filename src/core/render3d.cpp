@@ -289,7 +289,8 @@ void Renderer::draw_placements() {
 }
 
 void Renderer::draw_model(const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
-    if (skip_ || (pose.shadow_only && !(sink_ && sink_->takes_objects() && static_mesh_ && !lod_ && !trace_))) return;
+    if (skip_ || (pose.lights_only && !headlights_on_)) return;
+    if ((pose.shadow_only || pose.lights_only) && !(sink_ && sink_->takes_objects() && static_mesh_ && !lod_ && !trace_)) return;
     model_jobs_.push_back({&model, pose, part_mask});
 }
 
@@ -298,6 +299,7 @@ void Renderer::copy_draws(Renderer& to) const {
         if (placements_pending_ && k == placements_at_) to.draw_placements();
         if (k == model_jobs_.size()) break;
         const ModelJob& m = model_jobs_[k];
+        if (m.pose.lights_only) continue;
         Pose pose = m.pose;
         pose.env = nullptr;
         pose.shadow_only = false;
@@ -639,6 +641,10 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
     const Model& model = *job.model;
     const Pose& pose = job.pose;
     if (!static_mesh_ || lod_ || trace_ || job.part_mask || pose.billboard || pose.bias_test_only || pose.seal_edges || pose.shifts) return false;
+    if (pose.lights_only) {
+        add_headlights(model, pose, pose_rotation(pose), size_t(1) << 20);  // (on no object that is drawn)
+        return true;
+    }
     // (a car in the original's order is drawn on the CPU's triangles: here only for its shadow and its reflection)
     const bool drawn = !(model.car && !car_depth_) && !pose.shadow_only;
     std::shared_ptr<ObjectMesh>& mesh = (animated_only ? animated_meshes_ : object_meshes_)[&model];
@@ -703,31 +709,33 @@ bool Renderer::add_object(ModelJob& job, bool animated_only) {
                                   float(pose.reflection), float((pose.paint ? 1 : 0) | (pose.fade ? pose.fade->flags() : 0)), ground[0], ground[1], ground[2], float(job.env[0]), float(job.env[1]),
                                   model.car ? -car_lining_bias_ : 0.0f, 0.0f, 0.0f});
         }
-        if (model.car && headlights_on_ && !pose.shadow_only) {
-            // (ours) its headlights, where its beams were
-            const HeadlightModel& hm = headlight_model(model);
-            if (hm.part >= 0 && size_t(hm.part) < model.parts.size()) {
-                Mat3 m{};
-                float ox, oy, oz;
-                part_frame(model, pose, rot, size_t(hm.part), m, ox, oy, oz);
-                for (size_t li = 0; li < hm.lights.size(); ++li) {
-                    const auto& l = hm.lights[li];
-                    const auto& lamp = hm.lamps[li];
-                    float px, py, pz, dx, dy, dz, qx, qy, qz;
-                    apply(m, lamp[0], lamp[1], lamp[2], qx, qy, qz);
-                    apply(m, l[0], l[1], l[2], px, py, pz);
-                    apply(m, l[3], l[4], l[5], dx, dy, dz);
-                    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    if (len < 1e-6f) continue;
-                    headlights_.insert(headlights_.end(), {px + ox, py + oy, pz + oz, dx / len, dy / len, dz / len, pose.paint ? 1.0f : 0.0f, float(objects_.size()),
-                                                           qx + ox, qy + oy, qz + oz});
-                }
-            }
-        }
+        add_headlights(model, pose, rot, objects_.size());
         objects_.push_back(ob);
         ++geo_.stats.objects;
     }
     return pose.shadow_only || (drawn && !mesh->left);
+}
+
+// (ours) A car's headlights, as lights where its beams were or its lamps are.
+void Renderer::add_headlights(const Model& model, const Pose& pose, const Mat3& rot, size_t object) {
+    if (!model.car || !headlights_on_ || pose.headlights == Pose::Headlights::Off) return;
+    const HeadlightModel& hm = headlight_model(model);
+    if (hm.part < 0 || size_t(hm.part) >= model.parts.size() || (!hm.beams && pose.headlights != Pose::Headlights::On)) return;
+    Mat3 m{};
+    float ox, oy, oz;
+    part_frame(model, pose, rot, size_t(hm.part), m, ox, oy, oz);
+    for (size_t li = 0; li < hm.lights.size(); ++li) {
+        const auto& l = hm.lights[li];
+        const auto& lamp = hm.lamps[li];
+        float px, py, pz, dx, dy, dz, qx, qy, qz;
+        apply(m, lamp[0], lamp[1], lamp[2], qx, qy, qz);
+        apply(m, l[0], l[1], l[2], px, py, pz);
+        apply(m, l[3], l[4], l[5], dx, dy, dz);
+        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-6f) continue;
+        headlights_.insert(headlights_.end(), {px + ox, py + oy, pz + oz, dx / len, dy / len, dz / len, pose.paint ? 1.0f : 0.0f, float(object),
+                                               qx + ox, qy + oy, qz + oz});
+    }
 }
 
 // Where the headlights are in the cars' textures, marked by hand: the texture (ObjectTexture::key)
@@ -852,6 +860,8 @@ bool Renderer::painted_lamp(const Part& part, std::array<float, 3>& at) const {
     return false;
 }
 
+static constexpr float kHeadlightDip = 0.05f;  // (how far down a headlight without a beam shines, to 1 ahead)
+
 // The headlights of a car with beams (MAP4's cars: a part's faces of material type 14, two
 // beams): one each side, at the front of the beams' near end there (the car's own nose behind it),
 // shining straight ahead and down as the beams do, from their near end's middle to their far end's
@@ -922,8 +932,40 @@ const Renderer::HeadlightModel& Renderer::headlight_model(const Model& model) {
             }
             hm.lamps.push_back({l[0], l[1], front});
         }
+        hm.beams = true;
     }
+    if (hm.part < 0 && model.car && lib) find_headlights(model, hm);
     return headlight_models_.emplace(&model, std::move(hm)).first->second;
+}
+
+// The headlights of a car without beams (every track's but the night one's), for when they are
+// switched on: on its bodywork, the part with the most of it, where a lamp is painted near its
+// front, or else where lamps usually are; shining ahead and a little down, as the beams do.
+void Renderer::find_headlights(const Model& model, HeadlightModel& hm) const {
+    float most = 0;
+    for (size_t pi = 0; pi < model.parts.size(); ++pi) {
+        const Part& part = model.parts[pi];
+        if (part.wheel || part.vertices.empty() || part.faces.empty()) continue;
+        Vec3i16 lo = part.vertices[0], hi = lo;
+        for (const Vec3i16& v : part.vertices) {
+            lo.x = std::min(lo.x, v.x), lo.y = std::min(lo.y, v.y), lo.z = std::min(lo.z, v.z);
+            hi.x = std::max(hi.x, v.x), hi.y = std::max(hi.y, v.y), hi.z = std::max(hi.z, v.z);
+        }
+        const float wide = float(hi.x - lo.x), high = float(hi.y - lo.y), length = float(hi.z - lo.z);
+        if (wide * length <= most) continue;
+        most = wide * length;
+        // (its front is towards -z)
+        std::array<float, 3> lamp{};
+        if (!painted_lamp(part, lamp) || lamp[2] > float(lo.z) + 0.3f * length || lamp[0] < 0.15f * wide)
+            lamp = {0.36f * wide, float(lo.y) + 0.45f * high, float(lo.z)};
+        hm.part = int(pi);
+        hm.lights.clear();
+        hm.lamps.clear();
+        for (const float side : {-1.0f, 1.0f}) {
+            hm.lights.push_back({side * lamp[0], lamp[1], lamp[2], 0.0f, -kHeadlightDip, -1.0f});
+            hm.lamps.push_back({side * lamp[0], lamp[1], lamp[2]});
+        }
+    }
 }
 
 void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, const std::vector<bool>* part_mask) {
@@ -1101,7 +1143,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
             if (g.meshed && mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
-            if (headlights_on_ && model.car && lib && lib->find(f.material) && lib->find(f.material)->type == 14) continue;  // (their headlights instead)
+            if ((headlights_on_ || pose.headlights == Pose::Headlights::Off) && model.car && lib && lib->find(f.material) && lib->find(f.material)->type == 14) continue;  // (their headlights instead)
             if (g.meshed && !light_cones_ && light_cone_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.animated && !part.frames.empty() && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.object && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;

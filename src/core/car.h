@@ -238,10 +238,10 @@ struct ChaseCamera {
 //   2 F3 chase: camera_mode_car 1 (1300 behind, 300 up), compact gauges - the default
 //   3 F4 far chase: camera_mode_car 0 (1700 behind)
 // Switching blends from the old camera to the new one (camera_interpolate); the view size and
-// the HUD change once the blend has settled.
+// the HUD change once the blend has settled. Into the cockpit it cuts (ours).
 class ViewCamera {
 public:
-    void select(int view);  // starts a blend
+    void select(int view);  // starts a blend (the cockpit: with the next update, at once)
     void set(int view);     // no blend (the start of a race)
     void update(const Car& car, int camera_hi, float frame_time, int pow_row);
 
@@ -256,7 +256,7 @@ private:
     void base(const Car& car, int camera_hi, float frame_time, int pow_row, float& p, float& yw, float& r,
               int& cx, int& cy, int& cz);
     ChaseCamera chase_;
-    bool blending_ = false, start_blend_ = false;
+    bool blending_ = false, start_blend_ = false, cut_ = false;
     int old_view_ = 2;
     float off_angle_[3]{};
     int off_pos_[3]{};

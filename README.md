@@ -172,6 +172,7 @@ To uninstall, delete the folder and `%APPDATA%\ScreamerHD`.
 | Steer | Left / Right | Left stick or D-pad |
 | Gear up / down (manual gearbox) | Page Up / Page Down | Y / X |
 | Look back (hold) | B | Right shoulder (RB) |
+| Headlights on / off | H | (none; can be bound) |
 | Car stereo panel (pause) | P | Start |
 | End the race | Esc | Back / View |
 
@@ -495,6 +496,8 @@ headlights has its flares where the game finds its lamps.
 With the lighting on,
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
+(H switches yours off and on, on any track: they start on only on MAP4; on the other tracks they
+need the lighting on, and daylight outshines much of them)
 (`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000
 track units). Your own headlights cast shadows; OPTIONS > VIDEO > ADVANCED has HEADLIGHT SHADOWS
 (off, own car, also the nearest 2 or 4 cars, or all) and HEADLIGHT QUALITY (low, medium, high;
@@ -617,8 +620,8 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 
 - **Keyboard, gamepads and joysticks** (wheels, pedals, sticks) all work at once and can be
   plugged in and out at any time. Any controller drives, or OPTIONS > CONTROLS > PAD picks one.
-- **Rebinding**: OPTIONS > CONTROLS > KEYBOARD and CONTROLLER list the seven driving actions
-  (accelerate, brake, steer left, steer right, gear up, gear down, look back). Each takes two
+- **Rebinding**: OPTIONS > CONTROLS > KEYBOARD and CONTROLLER list the eight driving actions
+  (accelerate, brake, steer left, steer right, gear up, gear down, look back, headlights). Each takes two
   keys and two controller inputs: a button, a hat direction or an axis direction. Enter on a
   line waits for the new key or input (Esc or the pad's Back cancels); the new one becomes the
   first and the old first moves to second. The race's own keys (P, M, F1-F12) cannot be taken.

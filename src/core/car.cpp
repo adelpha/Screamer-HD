@@ -879,7 +879,11 @@ void ViewCamera::select(int v) {
     // camera_handle_view_keys: the full-height view and the gauges during the blend.
     viewport = 200;
     if (hud_view == 1) hud_view = 2;
-    start_blend_ = true;
+    // (ours) Into the cockpit without the blend: the dashboard comes only at the blend's end, which
+    // the last of the way draws out to over two seconds, the car already gone from the picture.
+    cut_ = v == 1;
+    if (cut_) blending_ = false;
+    start_blend_ = !cut_;
 }
 
 void ViewCamera::set(int v) {
@@ -887,7 +891,7 @@ void ViewCamera::set(int v) {
     view = v;
     viewport = pending_viewport_ = kViews[v].viewport;
     hud_view = pending_hud_ = kViews[v].hud;
-    blending_ = start_blend_ = false;
+    blending_ = start_blend_ = cut_ = false;
 }
 
 void ViewCamera::base(const Car& car, int camera_hi, float frame_time, int pow_row, float& p, float& yw, float& r,
@@ -930,6 +934,13 @@ void ViewCamera::update(const Car& car, int camera_hi, float frame_time, int pow
         blending_ = true;
     } else {
         base(car, camera_hi, frame_time, pow_row, p, yw, r, cx, cy, cz);
+    }
+    if (cut_) {
+        cut_ = false;
+        viewport = pending_viewport_;
+        hud_view = pending_hud_;
+        for (float& a : off_angle_) a = 0;
+        for (int& o : off_pos_) o = 0;
     }
     if (blending_) {
         for (float& a : off_angle_) {

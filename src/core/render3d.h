@@ -170,6 +170,11 @@ struct Pose {
     const std::vector<VertexShift>* shifts = nullptr;
     // (the hardware renderer's soft shadows) not drawn, only its shadow is.
     bool shadow_only = false;
+    // (ours) A car's headlights: as its model has them (the night track's cars have beams: on), or
+    // switched on or off. On without beams only where the headlights are lights (set_headlights).
+    enum class Headlights : uint8_t { Model, On, Off };
+    Headlights headlights = Headlights::Model;
+    bool lights_only = false;  // nothing of the car but what its headlights light (from its own seat)
 };
 
 // The flat ground pieces of the scenery are tested and written as if this much further away,
@@ -710,11 +715,14 @@ private:
     // way it shines (the part's own axes)
     struct HeadlightModel {
         int part = -1;
+        bool beams = false;  // it has beams (else: where its lamps would be)
         std::vector<std::array<float, 6>> lights;
         std::vector<std::array<float, 3>> lamps;  // each light's lamp, as painted on that part
     };
     std::unordered_map<const Model*, HeadlightModel> headlight_models_;
     const HeadlightModel& headlight_model(const Model& model);
+    void find_headlights(const Model& model, HeadlightModel& hm) const;
+    void add_headlights(const Model& model, const Pose& pose, const Mat3& rot, size_t object);
     bool painted_lamp(const Part& part, std::array<float, 3>& at) const;
     bool use_mesh_ = false;  // this frame: the placements from mesh_
     std::shared_ptr<TrackMesh> mesh_;
