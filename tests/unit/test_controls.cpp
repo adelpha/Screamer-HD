@@ -359,6 +359,7 @@ TEST_CASE("input: bindings - defaults, rebinding, CONTROLS.CFG keys, save and lo
     CHECK(b.keys[kBrake][1].code == SDL_SCANCODE_DOWN);
     CHECK(b.keys[kGearUp][0].code == SDL_SCANCODE_PAGEUP);
     CHECK(b.pad[kLookBack][0].code == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    CHECK(b.keys[kHeadlights][0].code == SDL_SCANCODE_H);
     // a key: first place, the old first second; again: alone; taken from other actions
     Bind q;
     q.kind = Bind::kKey;

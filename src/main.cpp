@@ -2095,6 +2095,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // camera flies about (WASD, Q/E or Space/C up and down, mouse or arrow keys to look,
     // Shift faster, Ctrl slower). F8 or Esc puts everything back.
     bool freecam = false;
+    // (ours) the player's headlights: on to begin with on the night track, then as the HEADLIGHTS key has
+    // them, on any track (the picture only). --hold headlights: the other way round from the start
+    bool head_on = (opt.track == "MAP4") != (opt.hold.find("headlights") != std::string::npos), head_key = false;
     bool rear_view = false;  // B (or the pad's right shoulder) held in a race: looking back (ours)
     float fc_x = 0, fc_y = 0, fc_z = 0, fc_yaw = 0, fc_pitch = 0;  // angles in 2048 units
     float fc_saved_sfx = 0, fc_saved_music = 0;
@@ -3237,6 +3240,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // pad's right shoulder, or their bindings) is held the camera faces the other way. In the chase
                 // views it also goes to the other side of the car, so the car is seen from the
                 // front with what follows it behind.
+                {
+                    const bool held = input.headlights();
+                    if (held && !head_key && player && !freecam && !paused && !menu && prompt < 0 && !opt.attract) head_on = !head_on;
+                    head_key = held;
+                }
                 rear_view = false;
                 if (player && !freecam && !opt.attract && !(replaying && tv_camera.has_trackside())) {
                     rear_view = input.look_back() || opt.hold.find("rear") != std::string::npos;
@@ -3419,6 +3427,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     pose.az = angle_units((c.roll + c.body_roll_ofs));
                     pose.animation = int32_t(c.render_animation());
                     pose.reflection = c.surface_render_flag;
+                    pose.headlights = head_on ? scr::Pose::Headlights::On : scr::Pose::Headlights::Off;
                     pose.paint = true;  // (the player's car: its tinted paint, where there is one)
                     // car_apply_surface sets the (global) scroll rate from the player's surface.
                     const float env_rate = c.marker_flags == 0 ? 0.002f : 0.03f;
@@ -3470,6 +3479,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     } else if (soft_shadows && !opt.attract) {
                         // (from the driver's seat: the car's shadow only)
                         pose.shadow_only = true;
+                        renderer3d.draw_model(player->model, pose);
+                    } else if (head_on && !opt.attract) {
+                        pose.lights_only = true;
                         renderer3d.draw_model(player->model, pose);
                     }
                     // ghost_sync_render_object: where the ghost was at this lap time

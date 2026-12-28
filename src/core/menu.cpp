@@ -140,9 +140,9 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxPad, kActionChoice, 0, 0},
          {kOwnText + kTxDefaults, kActionDefaults, 0, 0}},
         {{0, kActionBind, 0, 0}, {0, kActionBind, 1, 0}, {0, kActionBind, 2, 0}, {0, kActionBind, 3, 0},
-         {0, kActionBind, 4, 0}, {0, kActionBind, 5, 0}, {0, kActionBind, 6, 0}},
+         {0, kActionBind, 4, 0}, {0, kActionBind, 5, 0}, {0, kActionBind, 6, 0}, {0, kActionBind, 7, 0}},
         {{0, kActionBind, 0, 0}, {0, kActionBind, 1, 0}, {0, kActionBind, 2, 0}, {0, kActionBind, 3, 0},
-         {0, kActionBind, 4, 0}, {0, kActionBind, 5, 0}, {0, kActionBind, 6, 0}},
+         {0, kActionBind, 4, 0}, {0, kActionBind, 5, 0}, {0, kActionBind, 6, 0}, {0, kActionBind, 7, 0}},
     };
 }
 

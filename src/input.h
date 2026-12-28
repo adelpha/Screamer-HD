@@ -27,7 +27,7 @@
 
 namespace scr::input {
 
-enum Action : int { kAccel, kBrake, kSteerLeft, kSteerRight, kGearUp, kGearDown, kLookBack, kActionCount };
+enum Action : int { kAccel, kBrake, kSteerLeft, kSteerRight, kGearUp, kGearDown, kLookBack, kHeadlights, kActionCount };
 const char* action_name(int a);   // "ACCELERATE" ..
 const char* action_short(int a);  // "ACCEL" .. (the menu's lines)
 
@@ -91,6 +91,7 @@ public:
     // One frame of the race's controls (hold: --hold's scripted ones, ORed in).
     CarInput drive(const std::string& hold);
     bool look_back() const;
+    bool headlights() const;  // the HEADLIGHTS key or button, held
     // The menus' keys: arrows / D-pad / left stick, Enter / A, Esc / B; start: Start.
     struct Nav {
         bool up = false, down = false, left = false, right = false, enter = false, esc = false, start = false;
@@ -127,6 +128,7 @@ private:
     bool allowed(const Device& d) const;  // the chosen controller (or any)
     int bind_value(const Bind& b) const;  // 0..1023 for this frame (keys and buttons 1023)
     bool bind_held(const Bind& b) const;
+    bool action_held(Action a) const;
     std::vector<Device> devices_;
     int steer_mode_ = 1;   // the mode last used (sticky)
     int capture_ = 0;      // 1 keyboard, 2 pad
