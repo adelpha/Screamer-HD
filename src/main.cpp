@@ -87,6 +87,7 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    bool cabin_sound = true;        // --cabin-sound on|off: in the driver's view the sounds outside are muffled (Mixer::inside)
     bool rain_on = true;            // OPTIONS > VIDEO > ADVANCED > RAIN: on the tracks that have it (hardware renderer)
     float rain = -1.0f;             // --rain on|off|S: how hard, on any track (-1: as the track has it, SUNS.TXT)
     float headlight_flares = 1.0f;  // --headlight-flares <strength>|on|off: lens flares about headlights facing the camera (hardware renderer)
@@ -288,6 +289,7 @@ void print_usage() {
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
         "  --flood-car-shadows off|N  the cars' shadows from the floodlights (LIGHTS.TXT), from at most N of the\n"
         "                       rows of lights on each car, one shadow a row (hardware renderer, default 3)\n"
+        "  --cabin-sound on|off  in the driver's view, the sounds outside the car muffled (default on)\n"
         "  --rain on|off|S      rain on any track, S times as hard up to 2 (hardware renderer; default: on MAP3 alone, or as\n"
         "                       SUNS.TXT has it)\n"
         "  --headlight-flares on|off|S  lens flares about the headlights that face you, S times as strong (default on)\n"
@@ -537,6 +539,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--bloom") {
             const std::string v = next("--bloom");
             o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--cabin-sound") {
+            o.cabin_sound = std::string(next("--cabin-sound")) != "off";
         } else if (a == "--rain") {
             const std::string v = next("--rain");
             o.rain = v == "off" ? 0.0f : v == "on" ? 1.0f : std::clamp(float(std::atof(v.c_str())), 0.0f, 2.0f);
@@ -3259,6 +3263,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality), hw_sink->set_flood_car_shadows(opt.flood_car_shadows);
                 renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{}, flood_frame ? flood_frame->color.width : 0, flood_frame ? flood_frame->color.height : 0);
                 if (hw_sink) hw_sink->set_flood_frame(floods_now.empty() ? nullptr : flood_frame);
+                // (ours) heard from where it is seen: in the car, or outside it
+                {
+                    const bool seat = opt.cabin_sound && player && !player->camera.car_visible && !freecam && !opt.attract && !(replaying && tv_camera.has_trackside());
+                    mixer.inside = seat;
+                    rain_sound->inside = seat;
+                    if (player) rain_sound->speed = std::clamp(std::fabs(float(draw_player.speed)) / 15000.0f, 0.0f, 1.0f);
+                }
                 // (soft shadows take the place of the original's)
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
                 if (hw_sink) {

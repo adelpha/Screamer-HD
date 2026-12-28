@@ -411,6 +411,12 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 The model is drawn wherever the track places the object, by both renderers (the software one in the
 track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
 
+#### Sound in the car
+
+In the driver's view the engine, the other cars and the rain are heard through the car's body: quieter
+and duller, with the rain's drops on the roof and the windscreen. The music and the announcer stay as
+they are. `--cabin-sound off` leaves it out.
+
 #### Rain
 
 It rains on MAP3 with the hardware renderer: falling drops, a grey sky with the sun behind it, a wet

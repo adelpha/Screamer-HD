@@ -68,14 +68,26 @@ public:
 };
 
 // (ours) The rain's sound, made here: a soft hiss, duller under a roof, and the patter of single drops.
+// In the car the hiss is far off, and the drops drum on the roof (dull thuds) and tap on the windscreen
+// (short and bright), more of them on the glass the faster it goes.
 class RainSound final : public AudioSource {
 public:
     std::atomic<float> level{0.0f};      // 0 .. 1: how loud it should be (it gets there in a moment)
     std::atomic<bool> sheltered{false};  // in a tunnel: quieter and duller
+    std::atomic<bool> inside{false};     // heard from the driver's seat
+    std::atomic<float> speed{0.0f};      // the car's, 0 standing .. 1
     void mix(float* out, int frames, int rate, float gain) override;
 
 private:
+    // a drop on the car: a tone that dies away at once
+    struct Tap {
+        float phase = 0, step = 0, loud = 0, off = 0, left = 0, right = 0;
+    };
     float white();
+    void taps(float* out, int frames, int rate, float gain);
+    std::array<Tap, 24> taps_{};
+    size_t next_tap_ = 0;
+    float in_ = 0, far_[4]{};
     uint32_t seed_ = 0x2545f491u;
     float now_ = 0, dull_ = 0;
     float low_[2]{}, soft_[2]{}, tick_[2]{}, ring_[2]{};
@@ -119,6 +131,10 @@ public:
     std::array<std::atomic<float>, kSoundGroups> group_volume{1.0f, 1.0f, 1.0f, 1.0f};
     void set_group_volume(SoundGroup g, float v) { group_volume[size_t(g)] = std::clamp(v, 0.0f, 1.0f); }
     std::atomic<bool> smooth{true};
+    // (ours) Heard from inside the car (the driver's view): the engine and the effects through its
+    // body, quieter and duller, the effects the most. The announcer and the music, which are in the
+    // car, stay as they are. Changes over in a moment; false: the mix exactly as without it.
+    std::atomic<bool> inside{false};
     void set_music(std::shared_ptr<AudioSource> music);
     // (ours) A sound that goes on by itself with the effects (the rain); null: none.
     void set_ambience(std::shared_ptr<AudioSource> sound);
@@ -149,6 +165,11 @@ private:
     std::array<Voice, kVoices> voices_{};
     uint32_t generation_ = 0;
     std::shared_ptr<AudioSource> music_, ambience_;
+    // (inside) the engine and the effects each on their own, and their filters
+    std::array<std::vector<float>, 2> outside_;
+    float inside_now_ = 0;
+    float muffle_[2][4]{};
+    void through_body(float* out, int frames, int rate);
 };
 
 } // namespace scr

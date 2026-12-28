@@ -152,6 +152,36 @@ TEST_CASE("sound: volume groups scale their voices and leave the others alone") 
     CHECK(m.group_volume[size_t(scr::SoundGroup::Music)].load() == 1.0f);
 }
 
+TEST_CASE("sound: from inside the car the engine and the effects are duller, the announcer is not") {
+    const scr::SoundBank bank = test_bank();
+    const auto loud = [&](scr::SoundGroup group, bool inside) {
+        scr::Mixer m;
+        m.set_bank(&bank);
+        m.inside = inside;
+        m.play(1, group);  // (a 1.1 kHz square wave)
+        std::vector<float> out(44100 * 2);
+        m.mix(out.data(), 44100, 44100);
+        double sum = 0;
+        for (size_t i = out.size() / 2; i < out.size(); ++i) sum += double(out[i]) * double(out[i]);
+        return std::sqrt(sum / double(out.size() / 2));
+    };
+    const double open = loud(scr::SoundGroup::Effects, false);
+    CHECK(open > 0.1);
+    CHECK(loud(scr::SoundGroup::Announcer, true) == loud(scr::SoundGroup::Announcer, false));
+    CHECK(loud(scr::SoundGroup::Engine, true) < open * 0.7);
+    CHECK(loud(scr::SoundGroup::Effects, true) < loud(scr::SoundGroup::Engine, true));
+    // and out of the car again it is the same mix as before
+    scr::Mixer a, b;
+    for (scr::Mixer* m : {&a, &b}) m->set_bank(&bank), m->play(1);
+    std::vector<float> x(44100 * 2), y(44100 * 2);
+    a.inside = true;
+    a.mix(x.data(), 44100, 44100), b.mix(y.data(), 44100, 44100);
+    CHECK(x != y);
+    a.inside = false;
+    for (int i = 0; i < 2; ++i) a.mix(x.data(), 44100, 44100), b.mix(y.data(), 44100, 44100);
+    CHECK(x == y);
+}
+
 TEST_CASE("sound: cue sheets of the CD image") {
     const auto dir = std::filesystem::temp_directory_path() / "scr_cd_test";
     std::filesystem::create_directories(dir);
