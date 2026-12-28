@@ -83,7 +83,7 @@ no manual steps.
 | `--lod` | Draw distant objects in the original's simpler versions (from 4000/7000 units, cars from 12000/16000). Off by default: full detail everywhere. |
 | `--reversed` | Drive the track the other way (the menu's tracks 7-12): racing lines and the rest from `DATA/MAPnI.DAT`. |
 | `--race-options N` | The cheats' `g_race_options`: 1 / 2 the other obstacles (MONTY / JOINT), 4 the clock stops (CLOCK), 0x10 mirror world (MIRRO), 0x20 upside down (UPDOW). In the menus the cheats are typed as words. |
-| `--replay FILE` | Play a `.RPL` replay back: the race runs again from the recorded frame times and inputs, seen from the trackside cameras of `MAPnRPL.SPL` (F1-F4 switch to the usual views). The file's header gives car, laps, level, mode and options; `--track` gives the map (`REPLAY<t><n>.RPL` is map t+1). |
+| `--replay FILE` | Play a `.RPL` replay back: the race runs again from the recorded frame times and inputs, seen from the trackside cameras of `MAPnRPL.SPL` (F1-F4 switch to the usual views). The file's header gives car, laps, level, mode and options; `--track` gives the map (`REPLAY<t><n>.RPL` is map t+1). With `--view N` it is seen from that view instead, e.g. the cockpit at full speed in a headless run. |
 | `--record FILE` | `--scene drive`: save the race as a `.RPL` when the run ends (playing it back with `--replay` must end at the same spot). |
 | `--save-dir DIR` | Keep `CHOICE.DAT`, ghosts and `REPLAYS/` in DIR instead of the user's pref path (headless runs save nothing without it). |
 | `--flat` | Draw faces with each material's average colour instead of textures. |

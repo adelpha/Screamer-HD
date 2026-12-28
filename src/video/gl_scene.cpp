@@ -5391,12 +5391,12 @@ struct GlScene::Impl {
             for (const auto& [what, how] : {std::pair<GLenum, GLint>{GL_TEXTURE_MIN_FILTER, GL_NEAREST}, {GL_TEXTURE_MAG_FILTER, GL_NEAREST}, {GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE},
                                             {GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE}, {0x884C /* GL_TEXTURE_COMPARE_MODE */, 0 /* GL_NONE */}})
                 gl::SamplerParameteri(rain_sampler, what, how);
-            const std::string head = std::string("#version 330 core\n") + kRainFunc, screen = vertex_source(kSkyVs, false);
-            wet_prog.id = gl::make_program("wet road", screen.c_str(), (std::string("#version 330 core\n") + kSkyFunc + kRainFunc + kWetFs).c_str());
+            const std::string head = std::string("#version 330 core\n") + kRainFunc, whole = vertex_source(kSkyVs, false);
+            wet_prog.id = gl::make_program("wet road", whole.c_str(), (std::string("#version 330 core\n") + kSkyFunc + kRainFunc + kWetFs).c_str());
             drops_prog.id = gl::make_program("raindrops", (head + kDropsVs).c_str(), (head + kDropsFs).c_str());
             splash_prog.id = gl::make_program("splashes", (head + kSplashVs).c_str(), (head + kSplashFs).c_str());
             spray_prog.id = gl::make_program("spray", (head + kSprayVs).c_str(), (head + kSprayFs).c_str());
-            lens_prog.id = gl::make_program("drops on the glass", screen.c_str(), (head + kLensFs).c_str());
+            lens_prog.id = gl::make_program("drops on the glass", whole.c_str(), (head + kLensFs).c_str());
         }
         if (!ok || !wet_prog.id || !drops_prog.id || !splash_prog.id || !spray_prog.id || !lens_prog.id) {
             SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL: no rain");
@@ -5501,9 +5501,9 @@ struct GlScene::Impl {
         }
         if (go) {
             const float speed = std::sqrt(rain_going[0] * rain_going[0] + rain_going[1] * rain_going[1] + rain_going[2] * rain_going[2]);
-            const float run = 0.12f - std::min(speed, 8000.0f) * 0.00022f;  // (the wind pushes them up)
+            const float run = 0.25f - std::min(speed, 18000.0f) * 0.00012f;  // (the wind pushes them up from about 35 km/h)
             glass_slide += run * float(dt);
-            glass_way = run >= 0 ? 1.0f : -1.0f;
+            glass_way = std::clamp(run * 6.0f, -1.0f, 1.0f);
             const float to = rain_sheltered ? 0.3f : 1.0f;
             glass_wet += std::clamp(to - glass_wet, -0.2f * float(dt), 0.35f * float(dt));
         }
@@ -5557,23 +5557,26 @@ struct GlScene::Impl {
             gl::Uniform2f(splash_prog["u_box"], float(kBox), float(kBox));
             gl::Uniform2f(splash_prog["u_move"], wrapped(-eye[0], kBox), wrapped(-eye[2], kBox));
             gl::Uniform2f(splash_prog["u_mid"], ahead[0] * 1700.0f, ahead[1] * 1700.0f);
+            // (at speed each is a blur too quick to see)
+            const float past = std::sqrt(rain_going[0] * rain_going[0] + rain_going[2] * rain_going[2]);
+            gl::Uniform1f(splash_prog["u_strong"], 0.5f * std::clamp(1.1f - past / 14000.0f, 0.2f, 1.0f));
             gl::Uniform1f(splash_prog["u_time"], wrapped(blur_time / 0.22, 4096.0));
             blending();
             glDrawArrays(GL_TRIANGLES, 0, int(2400.0f * rain) * 6);
         }
         // the drops: a near box of them and a wide one
-        constexpr double kFall[3] = {120.0, -1100.0, 60.0};  // (units a second, a little wind)
-        constexpr double kBoxes[2][3] = {{1800.0, 1300.0, 1800.0}, {6000.0, 3600.0, 6000.0}};
-        const int near_n = int(2600.0f * rain), far_n = int(5200.0f * rain);
-        float box[6], move[6], mid[6];
+        constexpr double kFall[3] = {200.0, -1700.0, 110.0};  // (units a second: 8 m/s, a little wind)
+        constexpr double kBoxes[2][3] = {{3200.0, 2400.0, 3200.0}, {11000.0, 7000.0, 11000.0}};
+        const int near_n = int(1500.0f * rain), far_n = int(5600.0f * rain);
+        float sizes[6], move[6], mid[6];
         for (int b = 0; b < 2; ++b)
             for (int k = 0; k < 3; ++k) {
-                box[b * 3 + k] = float(kBoxes[b][k]);
+                sizes[b * 3 + k] = float(kBoxes[b][k]);
                 move[b * 3 + k] = wrapped(kFall[k] * blur_time - eye[size_t(k)], kBoxes[b][k]);
                 mid[b * 3 + k] = k == 1 ? 0.0f : ahead[k / 2] * float(kBoxes[b][k]) * 0.35f;
             }
         rain_program(drops_prog, f);
-        gl::Uniform3fv(drops_prog["u_box"], 2, box);
+        gl::Uniform3fv(drops_prog["u_box"], 2, sizes);
         gl::Uniform3fv(drops_prog["u_move"], 2, move);
         gl::Uniform3fv(drops_prog["u_mid"], 2, mid);
         gl::Uniform1i(drops_prog["u_near"], near_n);

@@ -1509,8 +1509,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             }
             player->race.start(*track, setup, cpu_setups);
             if (replaying) {
-                // replay_start_playback: the trackside cameras of MAPnRPL.SPL (view 3)
-                if (auto a = scr::Archive::open(*data))
+                // replay_start_playback: the trackside cameras of MAPnRPL.SPL (view 3); with --view (ours) that view instead
+                if (auto a = opt.was_given("--view") ? std::nullopt : scr::Archive::open(*data))
                     if (auto spl = a->read(opt.track + "RPL.SPL")) tv_camera.load_trackside(scr::parse_splines(*spl));
             }
             if (opt.attract) {
@@ -3270,16 +3270,16 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_moon(s.moon);
                     {
                         // the rain: on the driver's own glass where the car is not in the picture
-                        std::vector<std::array<float, 3>> cars;
+                        std::vector<std::array<float, 3>> wet_cars;
                         bool in_car = false, sheltered = false;
                         if (player) {
-                            cars.push_back({float(draw_player.pos_x), float(draw_player.ground_y), float(draw_player.pos_z)});
-                            for (const scr::Opponent& o : draw_opps) cars.push_back({float(o.pos_x), float(o.ground_y), float(o.pos_z)});
+                            wet_cars.push_back({float(draw_player.pos_x), float(draw_player.ground_y), float(draw_player.pos_z)});
+                            for (const scr::Opponent& o : draw_opps) wet_cars.push_back({float(o.pos_x), float(o.ground_y), float(o.pos_z)});
                             in_car = !player->camera.car_visible && !freecam && !opt.attract;
                             sheltered = draw_player.surface_render_flag != 0;
                         }
                         const float rain = rain_here();
-                        hw_sink->set_rain(rain, in_car, sheltered, cars);
+                        hw_sink->set_rain(rain, in_car, sheltered, wet_cars);
                         rain_sound->sheltered = sheltered;
                         rain_sound->level = std::min(rain, 1.0f);
                     }

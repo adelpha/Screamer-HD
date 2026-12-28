@@ -2,7 +2,8 @@
 // (ours) The rain's shaders (GlScene::Impl::draw_rain, gl_scene.cpp): the wet road with the haze,
 // the falling drops, their splashes, the cars' spray and the drops on the camera's glass. All of
 // them are drawn over the finished picture, against its depths (resolved into a texture).
-// Positions are world units from the eye, world axes, unless they say otherwise.
+// Positions are world units from the eye, world axes, unless they say otherwise; a metre is about
+// 212 units (impacts.h).
 
 namespace scr::video {
 
@@ -82,7 +83,14 @@ vec3 slope(ivec2 px, ivec2 way, vec3 p) {
     bool ga = road_at(px + way, a), gb = road_at(px - way, b);
     return ga && gb ? a - b : ga ? a - p : gb ? p - b : vec3(0.0);
 }
-vec3 sky_towards(vec3 d) { return u_has_pano != 0 ? overcast(sky_of(d)) : vec3(0.5, 0.53, 0.57); }
+// (never right at the horizon: the hills and houses painted there would stand in it as dark bands)
+vec3 sky_towards(vec3 d) {
+    d = normalize(d);
+    d.y = max(d.y, 0.2);
+    return u_has_pano != 0 ? overcast(sky_of(d)) : vec3(0.5, 0.53, 0.57);
+}
+// the haze: one grey, the sky's low down on all sides
+vec3 haze() { return 0.25 * (sky_towards(vec3(1.0, 0.2, 0.3)) + sky_towards(vec3(-0.3, 0.2, 1.0)) + sky_towards(vec3(-1.0, 0.2, -0.3)) + sky_towards(vec3(0.3, 0.2, -1.0))); }
 void main() {
     ivec2 px = ivec2(gl_FragCoord.xy);
     vec4 c = texelFetch(u_color, px, 0);
@@ -98,14 +106,17 @@ void main() {
         if (n.y < 0.7) n = vec3(0.0, 1.0, 0.0);
         // open to the sky?
         float open = 0.0;
-        const vec2 kAround[5] = vec2[5](vec2(0.0), vec2(110.0, 40.0), vec2(-40.0, 110.0), vec2(-110.0, -40.0), vec2(40.0, -110.0));
-        for (int i = 0; i < 5; ++i) open += roof(w.xz + kAround[i]) > w.y + 150.0 ? 0.0 : 0.2;
+        const vec2 kAround[5] = vec2[5](vec2(0.0), vec2(220.0, 80.0), vec2(-80.0, 220.0), vec2(-220.0, -80.0), vec2(80.0, -220.0));
+        for (int i = 0; i < 5; ++i) open += roof(w.xz + kAround[i]) > w.y + 300.0 ? 0.0 : 0.2;
+        // (the grass beside the road is part of its pieces: it takes the water in)
+        vec3 paint = 0.5 * (c.rgb + textureLod(u_color, gl_FragCoord.xy / u_size, 1.0).rgb);
+        float grass = smoothstep(1.06, 1.22, (paint.g + 0.004) / (max(paint.r, paint.b) + 0.004));
         float wet = min(u_rain, 1.0) * open;
         vec2 x = w.xz + u_ground;
-        float pools = noise(x, 512.0) * 0.55 + noise(x, 256.0) * 0.3 + noise(x, 64.0) * 0.15;
+        float pools = noise(x, 1024.0) * 0.55 + noise(x, 512.0) * 0.3 + noise(x, 128.0) * 0.15;
         float puddle = smoothstep(0.55, 0.7, pools) * smoothstep(0.985, 0.998, n.y);
-        float near = 1.0 - smoothstep(1200.0, 4500.0, rd);
-        vec2 lean = (vec2(noise(x, 16.0), noise(x + 777.0, 16.0)) - 0.5) * mix(0.05, 0.012, puddle) * near;
+        float near = 1.0 - smoothstep(900.0, 3600.0, rd);
+        vec2 lean = (vec2(noise(x, 16.0), noise(x + 777.0, 16.0)) - 0.5) * mix(0.036, 0.01, puddle) * near;
         lean += (rings(x, 64.0, 0.0) + rings(x, 32.0, 0.5)) * mix(0.02, 0.07, puddle) * (1.0 - smoothstep(500.0, 2200.0, rd));
         vec3 v = normalize(w), nl = normalize(n + vec3(lean.x, 0.0, lean.y));
         vec3 rw = reflect(v, nl);
@@ -113,7 +124,7 @@ void main() {
         // along the reflected ray, in steps that grow, until it is behind something
         float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         float t0 = 0.0, step = 14.0 + rd * 0.012, t1 = step * (0.6 + 0.6 * jitter), found = 0.0;
-        vec2 at = vec2(0.0);
+        vec2 at = vec2(0.0), passed = vec2(-1.0);
         for (int i = 0; i < 26; ++i) {
             vec3 q = p + r * t1;
             if (q.z > -30.0) break;
@@ -121,7 +132,11 @@ void main() {
             if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, u_size))) break;
             float sd = dist_of(texelFetch(u_depth, ivec2(at), 0).r);
             if (-q.z > sd + 2.0 + rd * 0.001) {
-                if (-q.z - sd > (t1 - t0) * 1.5 + 120.0) { t0 = t1; step *= 1.3; t1 += step; continue; }  // (well behind it: past it)
+                if (-q.z - sd > (t1 - t0) * 1.5 + 120.0) {  // (well behind it: past it)
+                    if (passed.x < 0.0) passed = at;
+                    t0 = t1; step *= 1.3; t1 += step;
+                    continue;
+                }
                 for (int k = 0; k < 5; ++k) {
                     float tm = 0.5 * (t0 + t1);
                     vec3 qm = p + r * tm;
@@ -136,12 +151,14 @@ void main() {
             step *= 1.3;
             t1 += step;
         }
+        // (nothing met after passing behind something: more likely that than the sky, which would sparkle there)
+        if (found == 0.0 && passed.x >= 0.0) at = passed, found = 0.75;
         vec3 env = sky_towards(rw);
         if (found > 0.0) {
             // smeared up and down, the more the further off what it shows is
             float smear = u_proj.w * mix(0.16, 0.035, puddle) * t1 / (rd + t1);
             smear = min(smear, u_size.y * 0.12);
-            float lod = clamp(log2(max(smear * 0.3, 1.0)), 0.0, 5.0);
+            float lod = clamp(log2(max(smear * 0.4, 2.0)), 1.0, 5.0);
             vec3 sum = vec3(0.0);
             float all = 0.0;
             for (int i = -3; i <= 3; ++i) {
@@ -150,17 +167,15 @@ void main() {
                 all += g;
             }
             vec2 e = min(at, u_size - at) / u_size;
-            env = mix(env, sum / all, smoothstep(0.0, 0.06, min(e.x, e.y)));
+            env = mix(env, sum / all, found * smoothstep(0.0, 0.06, min(e.x, e.y)));
         }
         float facing = clamp(dot(-v, n), 0.0, 1.0);
-        float mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * mix(0.5, 0.9, puddle) * wet;
-        vec3 road = c.rgb * mix(1.0, mix(0.74, 0.56, puddle), wet);
+        float mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * mix(0.5, 0.9, puddle) * wet * (1.0 - grass);
+        vec3 road = c.rgb * mix(1.0, mix(mix(0.8, 0.64, puddle), 0.85, grass), wet);
         c.rgb = mix(c.rgb, mix(road, env, mirror), clamp(m.g, 0.0, 1.0));
     }
     if (d < 1e8) {
-        vec3 way = u_c2w * ray;
-        way.y = 0.05 * length(way.xz);
-        c.rgb = mix(c.rgb, sky_towards(way), (1.0 - exp(-d / 60000.0)) * 0.75 * min(u_rain, 1.0));
+        c.rgb = mix(c.rgb, haze(), (1.0 - exp(-d / 60000.0)) * 0.75 * min(u_rain, 1.0));
     }
     o_color = c;
 }
@@ -186,17 +201,17 @@ void main() {
     if (roof(p.xz) > p.y) return;
     vec3 q0 = p * u_c2w, q1 = (p - u_streak) * u_c2w;
     float d0 = -q0.z, d1 = -q1.z;
-    if (min(d0, d1) < 40.0) return;
+    if (min(d0, d1) < 80.0) return;
     vec2 s0 = u_proj.xy - q0.xy * u_proj.zw / d0, s1 = u_proj.xy - q1.xy * u_proj.zw / d1;
     vec2 along = s1 - s0;
     float len = length(along);
     along = len > 1e-3 ? along / len : vec2(0.0, -1.0);
     bool end = k == 1 || k == 3 || k == 5, side = k == 2 || k == 3 || k == 4;
     float d = end ? d1 : d0;
-    float real = u_proj.w * (b == 0 ? 0.9 : 1.6) / d, least = u_size.y / 1500.0, wide = max(real, least);
+    float real = u_proj.w * (b == 0 ? 1.1 : 1.8) / d, least = u_size.y / 1500.0, wide = max(real, least);
     vec2 s = (end ? s1 : s0) + vec2(-along.y, along.x) * (side ? wide : -wide);
     gl_Position = vec4(s / u_size * 2.0 - 1.0, 0.0, 1.0);
-    v_drop = vec3(side ? 1.0 : -1.0, fade * min(real / wide, 1.0) * smoothstep(60.0, 260.0, d0) * clamp(70.0 / length(u_streak), 0.45, 1.0), d);
+    v_drop = vec3(side ? 1.0 : -1.0, fade * min(real / wide, 1.0) * smoothstep(150.0, 700.0, d0) * clamp(60.0 / length(u_streak), 0.4, 1.0) * (0.35 + 0.65 * hash3(ivec3(i, 13, b)).x), d);
 }
 )";
 constexpr const char* kDropsFs = R"(
@@ -205,7 +220,7 @@ in vec3 v_drop;
 out vec4 o_color;
 void main() {
     if (v_drop.z > dist_of(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r)) discard;
-    float a = v_drop.y * (1.0 - v_drop.x * v_drop.x) * 0.5;
+    float a = v_drop.y * (1.0 - v_drop.x * v_drop.x) * 0.6;
     o_color = vec4(u_light * a, a);
 }
 )";
@@ -228,8 +243,8 @@ void main() {
     vec3 q = vec3(xz.x, y, xz.y) * u_c2w;
     float d = -q.z;
     if (d < 120.0) return;
-    vec2 corner = vec2(k == 1 || k == 3 || k == 5 ? 1.0 : -1.0, k == 2 || k == 3 || k == 4 ? 1.0 : 0.0);
-    float big = mix(6.0, 15.0, h.z) * (0.45 + 0.55 * age);
+    vec2 corner = vec2(k == 1 || k == 3 || k == 5 ? 1.0 : -1.0, k == 2 || k == 3 || k == 4 ? 1.0 : -0.3);
+    float big = mix(9.0, 24.0, h.z * h.z) * (0.4 + 0.6 * sqrt(age));
     vec2 s = u_proj.xy - q.xy * u_proj.zw / d + vec2(corner.x, -corner.y) * big * u_proj.zw / d;
     gl_Position = vec4(s / u_size * 2.0 - 1.0, 0.0, 1.0);
     v_splash = vec4(corner, age, d);
@@ -237,14 +252,16 @@ void main() {
 )";
 constexpr const char* kSplashFs = R"(
 uniform vec3 u_light;
+uniform float u_strong;
 in vec4 v_splash;
 out vec4 o_color;
 void main() {
     if (v_splash.w > dist_of(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r) * 1.01 + 25.0) discard;
-    float r = length(v_splash.xy), edge = (r - 0.75) / 0.2;
-    float crown = exp(-edge * edge) * (0.5 + 0.5 * sin(atan(v_splash.y, v_splash.x) * 11.0));
-    float middle = exp(-v_splash.x * v_splash.x * 40.0) * (1.0 - smoothstep(0.2, 0.8, v_splash.y));
-    float a = (crown * 0.7 + middle * 0.6) * (1.0 - v_splash.z) * 0.6 * (1.0 - smoothstep(1500.0, 3200.0, v_splash.w));
+    // a little burst of water, wider at the top, on a flat ring of light
+    float x = v_splash.x, y = v_splash.y, w = 0.1 + 0.4 * max(y, 0.0);
+    float burst = exp(-x * x / (w * w)) * smoothstep(-0.1, 0.05, y) * (1.0 - smoothstep(0.15, 0.95, y));
+    float ring = (length(vec2(x, y * 3.6)) - 0.75) / 0.2;
+    float a = (burst * 0.8 + exp(-ring * ring) * 0.2) * (1.0 - v_splash.z) * u_strong * (1.0 - smoothstep(1500.0, 3200.0, v_splash.w));
     o_color = vec4(u_light * a, a);
 }
 )";
@@ -262,18 +279,20 @@ void main() {
     vec4 at = u_car[car];
     float t = u_time + hash3(ivec3(i, 3, 5)).x, age = fract(t);
     vec3 h = hash3(ivec3(i, int(mod(floor(t), 4096.0)), 21)) - 0.5, v = u_going[car];
+    v *= min(1.0, 7000.0 / max(length(v), 1.0));  // (dragged along behind a fast one)
     if (at.w <= 0.0 || roof(at.xz) > at.y + 250.0) return;
     vec3 way = normalize(v);
-    vec3 p = at.xyz - way * 150.0 - v * age * 0.55;
-    p += vec3(way.z, 0.0, -way.x) * h.x * (150.0 + 220.0 * age) + vec3(0.0, 15.0 + 110.0 * age * (0.6 + h.y), 0.0);
+    // (from the back wheels, about 1.5 m behind the middle and 0.8 m to each side)
+    vec3 p = at.xyz - way * 320.0 - v * age * 0.55;
+    p += vec3(way.z, 0.0, -way.x) * ((i % 2 == 0 ? 160.0 : -160.0) + h.x * (90.0 + 420.0 * age)) + vec3(0.0, 25.0 + 200.0 * age * (0.6 + h.y), 0.0);
     vec3 q = p * u_c2w;
     float d = -q.z;
     if (d < 60.0) return;
     vec2 corner = vec2(k == 1 || k == 3 || k == 5 ? 1.0 : -1.0, k == 2 || k == 3 || k == 4 ? 1.0 : -1.0);
-    float big = mix(30.0, 170.0, sqrt(age)) * (1.0 + h.z);
+    float big = mix(50.0, 270.0, sqrt(age)) * (1.0 + h.z);
     vec2 s = u_proj.xy - q.xy * u_proj.zw / d + corner * big * u_proj.zw / d;
     gl_Position = vec4(s / u_size * 2.0 - 1.0, 0.0, 1.0);
-    v_puff = vec4(corner, at.w * (1.0 - age) * (1.0 - age) * smoothstep(0.0, 0.06, age) * smoothstep(60.0, 500.0, d), d);
+    v_puff = vec4(corner, at.w * (1.0 - age) * (1.0 - age) * smoothstep(0.0, 0.06, age) * smoothstep(150.0, 1100.0, d), d);
 }
 )";
 constexpr const char* kSprayFs = R"(
@@ -284,7 +303,7 @@ void main() {
     float behind = dist_of(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r) - v_puff.w;
     float r2 = dot(v_puff.xy, v_puff.xy);
     if (r2 >= 1.0) discard;
-    float a = (1.0 - r2) * (1.0 - r2) * v_puff.z * 0.16 * clamp(behind / 90.0 + 0.5, 0.0, 1.0);
+    float a = (1.0 - r2) * (1.0 - r2) * v_puff.z * 0.26 * clamp(behind / 150.0 + 0.5, 0.0, 1.0);
     o_color = vec4(u_light * a, a);
 }
 )";
@@ -293,51 +312,65 @@ void main() {
 // (down when slow, up and away with the wind at speed), the picture bent in each.
 constexpr const char* kLensFs = R"(
 uniform sampler2D u_color;
-uniform float u_time, u_slide, u_slide_way, u_amount;  // seconds; how far the running drops have gone and which way (1 down); how many show
+uniform float u_time, u_slide, u_slide_way, u_amount;  // seconds; how far the running drops have gone and which way (1 down, -1 up, less when slow); how many show
 out vec4 o_color;
-float still(vec2 p, float size, int layer) {
+// Each: where in the drop (its rim at length 1), how much of it there is, and its size on the picture.
+struct Drop { vec2 at; float much, size; };
+void over(inout Drop a, Drop b) { if (b.much > a.much) a = b; }
+Drop drop_at(vec2 q, float r, float much, float size) {
+    vec2 n = q / r;
+    float d = length(n);
+    return Drop(n, much * (1.0 - smoothstep(0.86, 1.0, d)), r / size);
+}
+Drop still(vec2 p, float size, int layer) {
     p *= size;
     ivec2 i = ivec2(floor(p));
     vec3 h = hash3(ivec3(i, layer));
     float t = u_time * 0.14 + h.z;
     vec3 g = hash3(ivec3(i, layer + 100 + int(mod(floor(t), 512.0))));
-    if (g.z > u_amount * 0.6) return 0.0;
+    if (g.z > u_amount * 0.36) return Drop(vec2(0.0), 0.0, 0.0);
     vec2 q = fract(p) - (0.3 + 0.4 * g.xy);
-    float r = 0.1 + 0.18 * h.x * h.y, age = fract(t);
-    q.y *= 0.85;
-    return clamp(1.0 - dot(q, q) / (r * r), 0.0, 1.0) * smoothstep(0.0, 0.03, age) * (1.0 - smoothstep(0.5, 1.0, age));
+    float r = 0.07 + 0.16 * h.x * h.y, age = fract(t);
+    q.y *= 0.86;
+    r *= 1.0 + 0.08 * sin(2.0 * atan(q.y, q.x) + h.z * 40.0) + 0.05 * sin(3.0 * atan(q.y, q.x) + h.x * 40.0);  // (not quite round)
+    // (a drop dries by getting smaller)
+    r *= smoothstep(0.0, 0.015, age) * (1.0 - 0.6 * smoothstep(0.4, 1.0, age));
+    return drop_at(q, max(r, 1e-4), 1.0 - smoothstep(0.85, 1.0, age), size);
 }
-float running(vec2 p, float size, int layer) {
+Drop running(vec2 p, float size, int layer) {
     p.x *= size;
     int col = int(floor(p.x));
     vec3 h = hash3(ivec3(col, 3, layer));
     float y = p.y * size * 0.28 - u_slide * (0.6 + 0.8 * h.x) + h.y * 9.0;
     int row = int(floor(y));
     vec3 g = hash3(ivec3(col, row, layer + 50));
-    if (g.x > u_amount * 0.45) return 0.0;
+    if (g.x > u_amount * 0.42) return Drop(vec2(0.0), 0.0, 0.0);
     float wander = 0.5 + (g.y - 0.5) * 0.4 + 0.07 * sin(p.y * 23.0 + h.z * 40.0);
     vec2 q = vec2(fract(p.x) - wander, (fract(y) - 0.5) / 0.28);
-    float r = 0.12 + 0.08 * g.z;
-    float drop = clamp(1.0 - dot(q, q) / (r * r), 0.0, 1.0);
-    // (beads left on the way it came)
-    float bead = fract(p.y * size * 1.7 + h.x);
-    vec2 b = vec2(q.x, (bead - 0.5) / 1.7);
-    float back = -u_slide_way * q.y;
-    float trail = clamp(1.0 - dot(b, b) / 0.0036, 0.0, 1.0) * smoothstep(0.05, 0.15, back) * (1.0 - smoothstep(0.4, 1.4, back)) * 0.8;
-    return max(drop, trail);
+    float r = 0.09 + 0.08 * g.z, back = -u_slide_way * q.y;
+    Drop d = drop_at(vec2(q.x, q.y * 0.8), r, 1.0, size);
+    // (beads left on the way it came, smaller the longer ago)
+    vec2 b = vec2(q.x, (fract(p.y * size * 1.7 + h.x) - 0.5) / 1.7);
+    float left = smoothstep(r, r + 0.1, back) * (1.0 - smoothstep(0.4, 1.4, back)) * abs(u_slide_way);
+    if (left > 0.05) over(d, drop_at(b, 0.06 * left, 1.0, size));
+    return d;
 }
-float water(vec2 p) { return still(p, 22.0, 1) * 0.7 + still(p + 3.7, 11.0, 2) + running(p, 7.0, 3) + running(p + 0.37, 11.0, 4) * 0.8; }
 void main() {
     vec2 p = gl_FragCoord.xy / u_size.y;
     vec4 c = texelFetch(u_color, ivec2(gl_FragCoord.xy), 0);
-    float h = water(p);
-    if (h > 0.0) {
-        const float e = 0.0012;
-        vec2 n = vec2(water(p + vec2(e, 0.0)) - h, water(p + vec2(0.0, e)) - h) / e;
-        n = clamp(n * 0.0022, -0.09, 0.09);
-        vec3 bent = textureLod(u_color, clamp(gl_FragCoord.xy / u_size + n * vec2(u_size.y / u_size.x, 1.0), 0.001, 0.999), 1.0).rgb;
-        bent = bent * (0.93 + 1.6 * n.y) + 0.03;  // (lit from above: y runs down the picture)
-        c.rgb = mix(c.rgb, bent, smoothstep(0.02, 0.3, h));
+    Drop d = still(p, 24.0, 1);
+    over(d, still(p + 3.7, 11.0, 2));
+    over(d, running(p, 9.0, 3));
+    over(d, running(p + 0.37, 13.0, 4));
+    if (d.much > 0.0) {
+        // a wide view of what is ahead, small and the wrong way up, bent the most at the rim
+        float r2 = min(dot(d.at, d.at), 1.0);
+        vec2 off = -d.at * (d.size * 2.0 + 0.1 * r2 + 0.03);
+        vec3 bent = textureLod(u_color, clamp(gl_FragCoord.xy / u_size + off * vec2(u_size.y / u_size.x, 1.0), 0.002, 0.998), 2.0).rgb;
+        bent *= mix(1.08, 0.62, r2 * r2);                                     // (darker at the rim)
+        vec2 s = d.at - vec2(-0.35, -0.4);
+        bent += vec3(0.8, 0.86, 0.92) * 0.22 * exp(-dot(s, s) * 14.0);        // (the sky's light in it)
+        c.rgb = mix(c.rgb, bent, d.much * 0.92);
     }
     o_color = c;
 }
