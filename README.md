@@ -423,7 +423,7 @@ they are. `--cabin-sound off` leaves it out.
 It rains on MAP3 with the hardware renderer: falling drops, a grey sky with the sun behind it, a wet
 road with rough reflections and puddles, splashes, haze, spray behind the cars, wet cars (drops that sit
 on paint and glass or run down the sides, back along the car at speed), drops on the glass in
-the driver's view, and its sound (OPTIONS > SOUND > RAIN is its volume). It is only seen and heard: the cars drive
+the driver's view (blown up it at speed, to the outside of a bend), wipers in the cockpit, and its sound (OPTIONS > SOUND > RAIN is its volume). It is only seen and heard: the cars drive
 as in the dry. OPTIONS > VIDEO > ADVANCED > RAIN turns it off. A track's line in `SUNS.TXT` beside
 `CHOICE.DAT` can say `rain` and how hard (0 none, 1 the usual, up to 2); on the command line,
 `--rain on|off|S` for any track.
