@@ -5459,7 +5459,7 @@ struct GlScene::Impl {
     std::vector<CarWet> rain_cars_wet;
     // the drops on the glass: how many, how far the running ones have gone (down, to the right), which way, how fast
     float glass_wet = 1.0f, glass_slide = 0.0f, glass_side = 0.0f, glass_way = 1.0f, glass_fast = 0.0f;
-    float glass_ahead[2]{}, glass_turn = 0.0f, glass_lean = 0.0f;  // where it looked, how fast it turns (radians a second, to the right), how they lean for it
+    float glass_ahead[2]{}, glass_turn = 0.0f, glass_lean = 0.0f;  // where it looked, how fast it turns (radians a second, to the left), how they lean for it
     float wipe_at = 0.0f, wipe_sweep = 1.1f, wipe_wait = 0.6f, wipe_before = 1e4f;  // the wipers' round so far, there and back, lying still; the round before
     void free_rain() {
         for (GLuint* b : {&rain_copy_fbo, &rain_depth_fbo})
@@ -5630,7 +5630,7 @@ struct GlScene::Impl {
             const float across = glass_ahead[0] * ahead[1] - glass_ahead[1] * ahead[0], along = glass_ahead[0] * ahead[0] + glass_ahead[1] * ahead[1];
             const float turn = along > 0.9f ? std::atan2(across, along) / float(dt) : 0.0f;  // (not across a cut)
             glass_turn += (std::clamp(turn, -3.0f, 3.0f) - glass_turn) * float(1.0 - std::exp(-dt * 6.0));
-            glass_lean = -0.9f * std::tanh(glass_turn * 1.8f) * std::clamp((speed - 1200.0f) / 3000.0f, 0.0f, 1.0f);
+            glass_lean = 0.9f * std::tanh(glass_turn * 1.8f) * std::clamp((speed - 1200.0f) / 3000.0f, 0.0f, 1.0f);
             glass_side += glass_lean * glass_fast * float(dt);
             std::memcpy(glass_ahead, ahead, sizeof ahead);
             const float to = rain_sheltered ? 0.3f : 1.0f;

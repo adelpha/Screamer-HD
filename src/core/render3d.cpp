@@ -860,7 +860,7 @@ bool Renderer::painted_lamp(const Part& part, std::array<float, 3>& at) const {
     return false;
 }
 
-static constexpr float kHeadlightDip = 0.05f;  // (how far down a headlight without a beam shines, to 1 ahead)
+static constexpr float kHeadlightDip = 0.04f;  // (how far down a headlight without a beam shines, to 1 ahead: the night cars' beams, 0.031 .. 0.051)
 
 // The headlights of a car with beams (MAP4's cars: a part's faces of material type 14, two
 // beams): one each side, at the front of the beams' near end there (the car's own nose behind it),
@@ -939,10 +939,17 @@ const Renderer::HeadlightModel& Renderer::headlight_model(const Model& model) {
 }
 
 // The headlights of a car without beams (every track's but the night one's), for when they are
-// switched on: on its bodywork, the part with the most of it, where a lamp is painted near its
-// front, or else where lamps usually are; shining ahead and a little down, as the beams do.
+// switched on: where its lamps are painted (on whichever part of the bodywork they are, near its
+// front), or else where lamps usually are on its largest part; shining ahead and a little down, as
+// the beams do.
 void Renderer::find_headlights(const Model& model, HeadlightModel& hm) const {
-    float most = 0;
+    struct Body {
+        size_t part;
+        float wide, length, front;
+        std::array<float, 3> usual;
+    };
+    std::vector<Body> body;
+    float front = 1e9f;
     for (size_t pi = 0; pi < model.parts.size(); ++pi) {
         const Part& part = model.parts[pi];
         if (part.wheel || part.vertices.empty() || part.faces.empty()) continue;
@@ -951,20 +958,25 @@ void Renderer::find_headlights(const Model& model, HeadlightModel& hm) const {
             lo.x = std::min(lo.x, v.x), lo.y = std::min(lo.y, v.y), lo.z = std::min(lo.z, v.z);
             hi.x = std::max(hi.x, v.x), hi.y = std::max(hi.y, v.y), hi.z = std::max(hi.z, v.z);
         }
-        const float wide = float(hi.x - lo.x), high = float(hi.y - lo.y), length = float(hi.z - lo.z);
-        if (wide * length <= most) continue;
-        most = wide * length;
         // (its front is towards -z)
-        std::array<float, 3> lamp{};
-        if (!painted_lamp(part, lamp) || lamp[2] > float(lo.z) + 0.3f * length || lamp[0] < 0.15f * wide)
-            lamp = {0.36f * wide, float(lo.y) + 0.45f * high, float(lo.z)};
-        hm.part = int(pi);
-        hm.lights.clear();
-        hm.lamps.clear();
-        for (const float side : {-1.0f, 1.0f}) {
-            hm.lights.push_back({side * lamp[0], lamp[1], lamp[2], 0.0f, -kHeadlightDip, -1.0f});
-            hm.lamps.push_back({side * lamp[0], lamp[1], lamp[2]});
-        }
+        const float wide = float(hi.x - lo.x), high = float(hi.y - lo.y), length = float(hi.z - lo.z);
+        body.push_back({pi, wide, length, float(lo.z), {0.36f * wide, float(lo.y) + 0.45f * high, float(lo.z)}});
+        front = std::min(front, float(lo.z));
+    }
+    if (body.empty()) return;
+    std::sort(body.begin(), body.end(), [](const Body& a, const Body& b) { return a.wide * a.length > b.wide * b.length; });
+    std::array<float, 3> lamp = body[0].usual;
+    hm.part = int(body[0].part);
+    for (const Body& b : body) {
+        std::array<float, 3> at{};
+        if (!painted_lamp(model.parts[b.part], at) || at[2] > front + 300.0f || at[0] < 140.0f) continue;
+        lamp = at;
+        hm.part = int(b.part);
+        break;
+    }
+    for (const float side : {-1.0f, 1.0f}) {
+        hm.lights.push_back({side * lamp[0], lamp[1], lamp[2], 0.0f, -kHeadlightDip, -1.0f});
+        hm.lamps.push_back({side * lamp[0], lamp[1], lamp[2]});
     }
 }
 
