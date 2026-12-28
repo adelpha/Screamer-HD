@@ -761,6 +761,17 @@ constexpr LampTexels kLampTexels[] = {
     {0xc3d234f5456f, 23, 7, 34, 14},
 };
 
+// The two cars whose headlights are folded away on the tracks by day (on the night track they are up):
+// a texture of the nose and where the night track has the lamp on it.
+struct FoldedLamp {
+    uint64_t key;
+    float at[3];
+};
+constexpr FoldedLamp kFoldedLamps[] = {
+    {0x99ddb73c2f71, {213, 170, -634}},  // AUTO00
+    {0x8f45a5e3eb75, {213, 204, -586}},  // AUTO05
+};
+
 // Where a headlight is painted on a car's nose (its part with the beams; x >= 0, the other side's is
 // its mirror image): the middle of what shows the texels marked in kLampTexels; for a car without
 // any, the largest patch, to the side of the racing number, of paint facing forward
@@ -969,13 +980,22 @@ void Renderer::find_headlights(const Model& model, HeadlightModel& hm) const {
     hm.part = int(body[0].part);
     for (const Body& b : body) {
         std::array<float, 3> at{};
-        if (!painted_lamp(model.parts[b.part], at) || at[2] > front + 300.0f || at[0] < 140.0f) continue;
+        bool found = painted_lamp(model.parts[b.part], at) && at[2] < front + 300.0f && at[0] >= 140.0f;
+        for (const Face& f : model.parts[b.part].faces) {
+            const Material* m = found ? nullptr : track_->materials->find(f.material);
+            const size_t mi = m ? size_t(m - track_->materials->materials().data()) : track_->object_textures.size();
+            if (mi >= track_->object_textures.size()) continue;
+            for (const FoldedLamp& l : kFoldedLamps)
+                if (l.key == track_->object_textures[mi].key) at = {l.at[0], l.at[1], l.at[2]}, found = true;
+        }
+        if (!found) continue;
         lamp = at;
         hm.part = int(b.part);
         break;
     }
     for (const float side : {-1.0f, 1.0f}) {
-        hm.lights.push_back({side * lamp[0], lamp[1], lamp[2], 0.0f, -kHeadlightDip, -1.0f});
+        // (the light from ahead of the nose, as the beams begin: it is not to light the car itself)
+        hm.lights.push_back({side * lamp[0], lamp[1] * 0.65f, front - 200.0f, 0.0f, -kHeadlightDip, -1.0f});
         hm.lamps.push_back({side * lamp[0], lamp[1], lamp[2]});
     }
 }
