@@ -134,40 +134,74 @@ void RainSound::mix(float* out, int frames, int rate, float gain) {
 // The drops on the car, after a recording in a real one: no note in it anywhere, only noise. A
 // thick bed of drops too many to tell apart, and over it single ones, each a burst of noise gone in a
 // thousandth of a second. Even up to about 2 kHz (as much in each octave), falling off above.
+// The panels the drops land on: the roof's steel (damped by its lining, a short drum) and, higher and
+// shorter still, the windscreen. Always the same notes, so close and so short that they make a knock and
+// no pitch; a drop sets some going more than others, by where it lands.
+struct PanelNote {
+    float hz, ms, loud;
+};
+constexpr PanelNote kPanels[] = {
+    {262, 12.0f, 0.42f}, {347, 11.0f, 0.50f}, {451, 10.0f, 0.56f}, {548, 9.0f, 0.60f},  {662, 7.0f, 0.66f},  {771, 7.0f, 0.85f},
+    {884, 6.5f, 1.00f},  {1013, 6.5f, 1.00f}, {1129, 6.0f, 1.00f}, {1277, 6.0f, 0.95f}, {1431, 5.5f, 0.85f}, {1618, 5.0f, 0.70f},
+    {1853, 4.5f, 0.50f}, {2140, 4.0f, 0.34f},
+    // the glass
+    {1370, 4.0f, 0.45f}, {1745, 3.6f, 0.60f}, {2210, 3.2f, 0.60f}, {2790, 2.8f, 0.50f}, {3480, 2.4f, 0.38f}, {4390, 2.0f, 0.28f},
+};
+constexpr size_t kRoofNotes = 14;
+constexpr float kBed = 0.3f, kBody = 0.062f, kTick = 0.075f;
+
 void RainSound::taps(float* out, int frames, int rate, float gain) {
     const float fast = std::clamp(speed.load(), 0.0f, 1.0f), r = float(rate);
     const auto pole = [&](float hz) { return 1.0f - std::exp(-6.2831853f * hz / r); };
-    const float p0 = pole(35.0f), p1 = pole(260.0f), p2 = pole(1900.0f), top = pole(1900.0f + 900.0f * fast), air = pole(5000.0f), floor = pole(110.0f);
-    const float roof_off = std::exp(-1.0f / (0.0011f * r)), glass_off = std::exp(-1.0f / (0.0005f * r));
+    static_assert(std::size(kPanels) == kNotes);
+    float turn_re[kNotes], turn_im[kNotes];
+    for (size_t n = 0; n < kNotes; ++n) {
+        const float off = std::exp(-1000.0f / (kPanels[n].ms * r)), step = 6.2831853f * kPanels[n].hz / r;
+        turn_re[n] = off * std::cos(step);
+        turn_im[n] = off * std::sin(step);
+    }
+    const float p0 = pole(35.0f), p1 = pole(260.0f), p2 = pole(1900.0f), top = pole(1900.0f + 900.0f * fast), floor = pole(110.0f), air = pole(5000.0f);
+    const float hit_off = std::exp(-1.0f / (0.0005f * r));
     const float on_roof = 260.0f / r, on_glass = (180.0f + 260.0f * fast) / r;
     const auto chance = [&] { return (white() + 1.0f) * 0.5f; };
     for (int i = 0; i < frames; ++i) {
         const float c = chance();
         if (c < on_roof + on_glass) {
             // (most of them small, a few large; each somewhere between left and right)
+            const bool roof = c < on_roof;
             const float big = chance(), loud = 0.25f + 2.6f * big * big * big * big * big * big, side = chance();
-            float* const hit = c < on_roof ? roof_ : glass_;
-            hit[0] += loud * (1.0f - side);
-            hit[1] += loud * side;
+            const float to[2] = {loud * (1.0f - side), loud * side};
+            hit_[0] += to[0];
+            hit_[1] += to[1];
+            for (size_t n = roof ? 0 : kRoofNotes; n < (roof ? kRoofNotes : kNotes); ++n) {
+                const float w = kPanels[n].loud * white();
+                panel_[0][n][1] += w * to[0];
+                panel_[1][n][1] += w * to[1];
+            }
         }
         const float both = white();
         for (size_t k = 0; k < 2; ++k) {
-            const float n = 0.6f * both + 0.8f * white();
-            const float x = n * (0.42f + roof_[k]), y = n * glass_[k];
-            roof_[k] *= roof_off;
-            glass_[k] *= glass_off;
-            // (pink: as much in each octave)
-            float* const f = body_[k];
-            const float in = x + 0.6f * y;
-            f[0] += (in - f[0]) * p0;
-            f[1] += (in - f[1]) * p1;
-            f[2] += (in - f[2]) * p2;
+            float body = 0.0f;
+            for (size_t n = 0; n < kNotes; ++n) {
+                float* const z = panel_[k][n];
+                const float re = z[0] * turn_re[n] - z[1] * turn_im[n];
+                z[1] = z[0] * turn_im[n] + z[1] * turn_re[n];
+                z[0] = re;
+                body += re;
+            }
+            const float x = 0.6f * both + 0.8f * white(), y = x * hit_[k];
+            hit_[k] *= hit_off;
+            // the many too small to tell apart (pink: as much in each octave)
+            float* const f = bed_[k];
+            f[0] += (x - f[0]) * p0;
+            f[1] += (x - f[1]) * p1;
+            f[2] += (x - f[2]) * p2;
             const float pink = f[0] * 2.2f + f[1] * 0.9f + f[2] * 0.42f;
             f[3] += (pink - f[3]) * top;
             f[4] += (f[3] - f[4]) * floor;  // (the rumble under it is the road's and the engine's)
-            // the glass's own ticks, brighter
+            // the tick of each as it lands
             f[5] += (y - f[5]) * air;
-            out[size_t(i) * 2 + k] += ((f[3] - f[4]) * 0.8f + (y - f[5]) * 0.05f + f[5] * 0.03f) * gain;
+            out[size_t(i) * 2 + k] += ((f[3] - f[4]) * kBed + body * kBody + f[5] * kTick) * gain;
         }
     }
 }

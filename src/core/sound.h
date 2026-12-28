@@ -82,7 +82,9 @@ private:
     float white();
     void taps(float* out, int frames, int rate, float gain);
     float in_ = 0, far_[4]{};
-    float roof_[2]{}, glass_[2]{}, body_[2][6]{};  // (inside) the drops landing, left and right, and what they sound through
+    static constexpr size_t kNotes = 20;
+    // (inside, left and right) the drops landing, the roof and the glass ringing from them, the patter behind
+    float hit_[2]{}, panel_[2][kNotes][2]{}, bed_[2][6]{};
     uint32_t seed_ = 0x2545f491u;
     float now_ = 0, dull_ = 0;
     float low_[2]{}, soft_[2]{}, tick_[2]{}, ring_[2]{};
