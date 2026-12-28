@@ -93,8 +93,11 @@ struct Options {
     int headlight_shadows = 1;  // --headlight-shadows off|own|2|4|all: whose headlights cast shadows (0 .. 4)
     int headlight_quality = 1;      // --headlight-shadow-quality low|medium|high (0 .. 2)
     float headlight_reach = 18000.0f;  // --headlight-reach UNITS: how far the headlights reach
+    int flood_car_shadows = 3;      // --flood-car-shadows off|N: the cars' shadows from the floodlights, from at most N of the lights on each (hardware renderer)
     bool headlights = true;         // --headlights on|off: the night track's cars' headlights as lights, with the lighting (hardware renderer)
     float bloom = 1.0f;             // --bloom <strength>|on|off: the glow about the textures' glow maps (_bloom; hardware renderer)
+    scr::SsaoSettings ssao;         // --ssao on|off|show, --ssao-settings: (ours) the hardware renderer's SSAO (F7: its settings; SSAO.TXT)
+    bool ssao_given = false;        // (on the command line: SSAO.TXT neither read nor written)
     float self_shadow = 6.0f;       // --self-shadow on|off|<offset>: the cars in their own shadows (hardware renderer; on: 6 units off the surface)
     float fresnel[2] = {0.4f, 0.7f};  // --fresnel <head-on>[,<glancing>]|off: the paint's reflection head on (times its amount) and at a glancing angle
     float lighting = 1.0f;          // --lighting <strength>|on|off: lit by the sun, the sky and the emission maps' lamps (hardware renderer)
@@ -281,6 +284,8 @@ void print_usage() {
         "                       4 other cars', or all cars' (default own)\n"
         "  --headlight-shadow-quality low|medium|high  (default medium)\n"
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
+        "  --flood-car-shadows off|N  the cars' shadows from the floodlights (LIGHTS.TXT), from at most N of the\n"
+        "                       rows of lights on each car, one shadow a row (hardware renderer, default 3)\n"
         "  --headlight-flares on|off|S  lens flares about the headlights that face you, S times as strong (default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
@@ -508,10 +513,23 @@ bool parse_args(int argc, char** argv, Options& o) {
             const std::string v = next("--headlight-shadow-quality");
             if (v != "low" && v != "medium" && v != "high") { std::fprintf(stderr, "--headlight-shadow-quality takes low, medium or high\n"); return false; }
             o.headlight_quality = v == "low" ? 0 : v == "high" ? 2 : 1;
+        } else if (a == "--flood-car-shadows") {
+            const std::string v = next("--flood-car-shadows");
+            o.flood_car_shadows = v == "off" ? 0 : v == "on" ? 3 : std::clamp(std::atoi(v.c_str()), 0, 32);
         } else if (a == "--headlight-reach") {
             o.headlight_reach = std::strtof(next("--headlight-reach"), nullptr);
         } else if (a == "--headlights") {
             o.headlights = std::string(next("--headlights")) != "off";
+        } else if (a == "--ssao") {
+            const std::string v = next("--ssao");
+            o.ssao.on = v != "off";
+            o.ssao.show = v == "show";
+            o.ssao_given = true;
+        } else if (a == "--ssao-settings") {
+            // radius,strength,power,bias,far,keep_bright,samples (any left out: as they are)
+            scr::SsaoSettings& s = o.ssao;
+            std::sscanf(next("--ssao-settings"), "%f,%f,%f,%f,%f,%f,%d", &s.radius, &s.strength, &s.power, &s.bias, &s.reach, &s.keep_bright, &s.samples);
+            o.ssao_given = true;
         } else if (a == "--bloom") {
             const std::string v = next("--bloom");
             o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -1737,7 +1755,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     update_textures();
     // (ours) the pack's 3D models in place of the track's objects (core/model_replace.h)
     if (track && texture_pack) {
-        if (const int n = scr::replace_models(*track, *texture_pack)) SDL_Log("models: %d of the track's objects replaced", n);
+        if (const int n = scr::replace_models(*track, *texture_pack)) {
+            SDL_Log("models: %d of the track's objects replaced", n);
+            apply_edits();  // (the pieces the edits touch made again, from the models)
+        }
     }
     // the hardware renderer's textures for the track now, not as a stall at its first frame
     if (track && opt.hardware)
@@ -2090,7 +2111,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             } else {
                 editor = std::make_unique<scr::TrackEditor>(*track, weld_base, track_edits);
             }
-            edit_colors = scr::overlay_colors(track->palette);
+            edit_colors = scr::overlay_colors(track->palette, true);
             editor->set_road_locked(edit_road_lock);
         }
         editing = on && editor;
@@ -2196,6 +2217,31 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     auto prof_last = std::chrono::steady_clock::now();
     bool layer_ready = false;  // the layer over the hardware renderer's scene shows the race's last step
     bool show_perf = opt.hold.find("perfgraph") != std::string::npos;  // F11 (--hold perfgraph: headless checks)
+    // (ours) F7: the SSAO's settings, kept in SSAO.TXT beside CHOICE.DAT (a line: on or off, then
+    // radius strength power bias far keep_bright samples); --hold ssaopanel shows them (headless checks)
+    bool ssao_panel = opt.hold.find("ssaopanel") != std::string::npos;
+    int ssao_row = 0;
+    constexpr int kSsaoRows = 10;
+    const std::string ssao_path = opt.ssao_given || shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SSAO.TXT").string();
+    if (!ssao_path.empty()) {
+        static bool ssao_read = false;  // (once a run: then as F7 left it)
+        if (!ssao_read) {
+            ssao_read = true;
+            std::ifstream in(ssao_path);
+            std::string onoff;
+            scr::SsaoSettings s;
+            if (in >> onoff >> s.radius >> s.strength >> s.power >> s.bias >> s.reach >> s.keep_bright >> s.samples) {
+                s.on = onoff == "on";
+                opt.ssao = s;
+            }
+        }
+    }
+    const auto save_ssao = [&]() {
+        if (ssao_path.empty()) return;
+        std::ofstream out(ssao_path);
+        const scr::SsaoSettings& s = opt.ssao;
+        out << (s.on ? "on" : "off") << ' ' << s.radius << ' ' << s.strength << ' ' << s.power << ' ' << s.bias << ' ' << s.reach << ' ' << s.keep_bright << ' ' << s.samples << '\n';
+    };
     if (opt.perf || show_perf || !opt.profile.empty()) scr::prof::enable(!opt.profile.empty());
     auto prof_report_at = prof_last + std::chrono::seconds(5);
     auto mark = [&](scr::prof::Section sec) {
@@ -2301,6 +2347,39 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     if (show_perf) scr::prof::enable();
                     break;
                 }
+                if (track && !menu && !editing && !ev.key.repeat && ev.key.key == SDLK_F7) {
+                    // F7: the SSAO's settings over the picture (ours)
+                    ssao_panel = !ssao_panel;
+                    break;
+                }
+                if (ssao_panel && !editing &&
+                    (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ||
+                     ev.key.scancode == SDL_SCANCODE_MINUS || ev.key.scancode == SDL_SCANCODE_EQUALS)) {
+                    // [ ] pick a line, - = change it (Shift: more, Ctrl: less)
+                    const SDL_Scancode sc = ev.key.scancode;
+                    if (sc == SDL_SCANCODE_LEFTBRACKET) ssao_row = (ssao_row + kSsaoRows - 1) % kSsaoRows;
+                    else if (sc == SDL_SCANCODE_RIGHTBRACKET) ssao_row = (ssao_row + 1) % kSsaoRows;
+                    else {
+                        const float dir = sc == SDL_SCANCODE_EQUALS ? 1.0f : -1.0f;
+                        const SDL_Keymod mods = SDL_GetModState();
+                        const float m = (mods & SDL_KMOD_SHIFT) ? 5.0f : (mods & SDL_KMOD_CTRL) ? 0.2f : 1.0f;
+                        scr::SsaoSettings& s = opt.ssao;
+                        switch (ssao_row) {
+                        case 0: s.on = !s.on; break;
+                        case 1: s.radius = std::clamp(s.radius + dir * m * 25.0f, 10.0f, 5000.0f); break;
+                        case 2: s.strength = std::clamp(s.strength + dir * m * 0.05f, 0.0f, 1.0f); break;
+                        case 3: s.power = std::clamp(s.power + dir * m * 0.1f, 0.2f, 6.0f); break;
+                        case 4: s.bias = std::clamp(s.bias + dir * m * 2.0f, 0.0f, 500.0f); break;
+                        case 5: s.reach = std::clamp(s.reach + dir * m * 2000.0f, 1000.0f, 200000.0f); break;
+                        case 6: s.keep_bright = std::clamp(s.keep_bright + dir * m * 0.05f, 0.0f, 1.0f); break;
+                        case 7: s.samples = std::clamp(s.samples + int(dir) * ((mods & SDL_KMOD_SHIFT) ? 8 : 2), 4, 64); break;
+                        case 8: s.show = !s.show; break;
+                        case 9: s = scr::SsaoSettings{true}; break;
+                        }
+                        save_ssao();
+                    }
+                    break;
+                }
                 if (track && !menu && !ev.key.repeat && ev.key.key == SDLK_F10) {
                     // F10: squeezed textures from their smaller versions, or as they are (ours)
                     opt.mipmaps = !opt.mipmaps;
@@ -2333,6 +2412,28 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         const size_t n = editor->corners_in(edit_ball_at, edit_ball_radius).size();
                         if (editor->meet_in(edit_ball_at, edit_ball_radius)) edit_changed((std::to_string(n) + " CORNERS PUT TOGETHER").c_str());
                         else edit_note = n < 2 ? "LESS THAN TWO CORNERS IN THE BALL" : "THEY ARE TOGETHER ALREADY";
+                    } else if (k == SDLK_C && ctrl && !ev.key.repeat) {
+                        // Ctrl+C: what is picked as text, to a file next to the edits (and the clipboard)
+                        if (editor->selection().empty() && editor->selected_faces().empty()) {
+                            edit_note = "PICK SOMETHING FIRST";
+                        } else {
+                            const std::string text = editor->dump_selection();
+                            SDL_SetClipboardText(text.c_str());
+                            std::string where = "CLIPBOARD";
+                            if (!track_edits_path.empty()) {
+                                const std::filesystem::path dir = std::filesystem::path(track_edits_path).parent_path();
+                                std::error_code ec;
+                                std::filesystem::create_directories(dir, ec);
+                                const std::filesystem::path file = dir / (editor->edits().track + "_PICKED.TXT");
+                                std::ofstream out(file, std::ios::binary);
+                                out << text;
+                                if (out) {
+                                    where = "CLIPBOARD AND " + editor->edits().track + "_PICKED.TXT";
+                                    SDL_Log("track edits: what is picked written to %s", file.string().c_str());
+                                }
+                            }
+                            edit_note = "COPIED TO THE " + where;
+                        }
                     } else if (k == SDLK_M && !ev.key.repeat) {
                         if (editor->meet()) edit_changed("MET HALF WAY");
                     } else if (k == SDLK_J && !ev.key.repeat) {
@@ -2347,6 +2448,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         set_pure(!opt.pure_depth);
                     } else if (k == SDLK_X && !ev.key.repeat) {
                         wire = (wire + 1) % 4;
+                    } else if (k == SDLK_B && ctrl && !ev.key.repeat) {
+                        std::string why;
+                        bool on = false;
+                        if (editor->toggle_backs(&why, &on)) edit_changed(on ? "EVERY FACE OF THAT TEXTURE CLOSED BEHIND" : "BACKS OF THAT TEXTURE TAKEN AWAY");
+                        else edit_note = why;
                     } else if (k == SDLK_B && !ev.key.repeat) {
                         if (editor->selected_faces().empty()) edit_note = "PICK A FACE FIRST (F)";
                         else if (editor->split_faces()) edit_changed("CUT UP");
@@ -2388,6 +2494,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         edit_note = edit_scale ? "WHEEL SCALES" : "WHEEL TURNS";
                     } else if (ev.key.scancode == SDL_SCANCODE_LEFTBRACKET || ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET) {
                         edit_turn(ev.key.scancode == SDL_SCANCODE_RIGHTBRACKET ? -1.0f : 1.0f, shift, ctrl);
+                    } else if (k == SDLK_T && ctrl && !ev.key.repeat) {
+                        std::string why;
+                        if (editor->even_wall(&why, shift)) edit_changed(shift ? "ONE FACE INSTEAD, ITS TEXTURE EVEN" : "ONE FLAT WALL, ITS TEXTURE EVEN");
+                        else edit_note = why;
                     } else if (k == SDLK_T && !ev.key.repeat) {
                         bool tiles = false;
                         if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
@@ -2468,6 +2578,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         } else {
                             edit_note = "NO OPEN GAPS";
                         }
+                    } else if ((mod & SDL_KMOD_ALT) && (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT)) {
+                        // Alt+arrows: the texture slid at the picked faces (or corners): across, along
+                        const int by = shift ? 8 : 1;
+                        const int du = k == SDLK_RIGHT ? by : k == SDLK_LEFT ? -by : 0, dv = k == SDLK_DOWN ? by : k == SDLK_UP ? -by : 0;
+                        if (editor->selection().empty()) edit_note = "PICK A FACE (F) OR CORNERS FIRST";
+                        else if (editor->slide_texture(du, dv)) edit_changed(editor->selected_faces().empty() ? "TEXTURE SLID AT THE CORNERS" : "TEXTURE SLID ON THE FACES");
+                        else edit_note = "ONLY IN DEPTH PURE (P)";
                     } else if (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_PAGEUP || k == SDLK_PAGEDOWN) {
                         // on the ground away from the eye and across the screen, or up and down
                         const float step = shift ? 8.0f : ctrl ? 0.25f : 1.0f;
@@ -2864,6 +2981,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         }
                         if (opt.hold.find("editmeet") != std::string::npos && editor->meet()) edit_changed("MET HALF WAY");
                     }
+                    if (opt.hold.find("editcam") != std::string::npos && !opt.camera.empty()) {
+                        // --hold editcam --camera X,Y,Z,YAW,PITCH: the camera there instead
+                        std::sscanf(opt.camera.c_str(), "%f,%f,%f,%f,%f", &fc_x, &fc_y, &fc_z, &fc_yaw, &fc_pitch);
+                        if (fc_pitch > 1024) fc_pitch -= 2048;
+                    }
                     if (editor && opt.hold.find("editlock") != std::string::npos) {
                         // (and the road locked: what of it was picked let go)
                         edit_road_lock = true;
@@ -3113,7 +3235,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // (the street lamps' light cones: lamps instead, where the lighting is on)
                 renderer3d.set_light_cones(!(hw_sink && opt.lighting > 0.0f));
                 renderer3d.set_headlights(hw_sink && opt.lighting > 0.0f && opt.headlights);
-                if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality);
+                if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality), hw_sink->set_flood_car_shadows(opt.flood_car_shadows);
                 renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{}, flood_frame ? flood_frame->color.width : 0, flood_frame ? flood_frame->color.height : 0);
                 if (hw_sink) hw_sink->set_flood_frame(floods_now.empty() ? nullptr : flood_frame);
                 // (soft shadows take the place of the original's)
@@ -3129,6 +3251,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_headlight_flares(opt.headlight_flares);
                     hw_sink->set_bloom(opt.bloom);
+                    hw_sink->set_ssao(opt.ssao);
                     hw_sink->set_self_shadow(opt.self_shadow);
                     hw_sink->set_fresnel(opt.fresnel[0], opt.fresnel[1]);
                     hw_sink->set_lighting(opt.lighting, opt.lamps_only);
@@ -3752,7 +3875,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
                                 editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
                                                   k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
-                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f, mouse_x, mouse_y);
+                    // the face under the mouse pulsing lighter (about once a second)
+                    scr::FaceRef lit_face;
+                    float lit = 0;
+                    if (mouse_x > -1e8f && !editor->dragging()) {
+                        lit_face = editor->pick_face(cam, fb, mouse_x, mouse_y, true);
+                        lit = opt.headless ? 1.0f : 0.5f - 0.5f * std::cos(float(SDL_GetTicks() % 1000) * 0.0062831853f);  // (headless: at its lightest)
+                    }
+                    editor->draw_overlay(cam, fb, &renderer3d, edit_hover, edit_hover_edge, edit_colors, opt.pure_depth ? 12000.0f : 3000.0f, mouse_x, mouse_y,
+                                         lit_face, lit);
                     if (edit_ball) {
                         if (!opt.headless && window && !edit_look) {
                             float wx, wy, mx, my;
@@ -3767,13 +3898,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                        : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
                         "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE WHOLE PIECE",
                         "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
-                        "B CUT FACES UP   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
+                        "B CUT FACES UP (CTRL: CLOSE THAT TEXTURE BEHIND)   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",
                         "M MEET HALF WAY   J JOIN ONTO THE FIRST   CTRL+L LINE UP BETWEEN THE FIRST AND LAST PICKED   DEL PUT BACK",
                         "CTRL+F FLAT OVER THE PICKED CORNERS   , . ITS TEXTURE (I: THE ONE UNDER THE MOUSE)   ; ' TILES ACROSS (SHIFT: ALONG)   / TURN",
                         edit_ball ? "BALL: WHEEL SIZES (SHIFT MORE, CTRL LESS)   ENTER OR M PUTS ALL IN IT TOGETHER   L OR ESC LEAVES" : "L BALL: PUTS ALL THE CORNERS IN IT TOGETHER",
-                        "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   CTRL+Z UNDO   G NEXT GAP",
+                        "ARROWS PGUP PGDN NUDGE (SHIFT 8, CTRL 1/4)   ALT+ARROWS SLIDE THE TEXTURE   CTRL+T PICKED FACES: ONE FLAT WALL (SHIFT: ONE FACE)   CTRL+Z UNDO   G NEXT GAP",
                         editor->road_locked() ? "U ROAD LOCKED (ITS FACES, CORNERS AND PIECES CANNOT BE PICKED): UNLOCK" : "U LOCK THE ROAD: ITS FACES, CORNERS AND PIECES CANNOT BE PICKED",
                     };
                     const int ts = std::max(1, fb.height() / 300);
@@ -3789,6 +3920,28 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         scr::draw_overlay_text(fb, 4 * ts, ty + 10 * ts, buf, edit_colors.selected, edit_colors.shadow, ts);
                     }
                 }
+            if (ssao_panel && track && !editing && !keep_layer) {
+                // F7's panel (ours): the SSAO's settings, the picked one marked
+                const scr::TrackEditor::Colors colors = scr::overlay_colors(track->palette);
+                const scr::SsaoSettings& s = opt.ssao;
+                char lines[kSsaoRows][96];
+                std::snprintf(lines[0], 96, "SSAO %s", s.on ? "ON" : "OFF");
+                std::snprintf(lines[1], 96, "RADIUS %.0f", double(s.radius));
+                std::snprintf(lines[2], 96, "STRENGTH %.2f", double(s.strength));
+                std::snprintf(lines[3], 96, "CONTRAST %.1f", double(s.power));
+                std::snprintf(lines[4], 96, "BIAS %.0f", double(s.bias));
+                std::snprintf(lines[5], 96, "DISTANCE %.0f", double(s.reach));
+                std::snprintf(lines[6], 96, "SPARE BRIGHT %.2f", double(s.keep_bright));
+                std::snprintf(lines[7], 96, "SAMPLES %d", s.samples);
+                std::snprintf(lines[8], 96, "SHOW ONLY THE SSAO %s", s.show ? "ON" : "OFF");
+                std::snprintf(lines[9], 96, "BACK TO THE DEFAULTS");
+                const int ts = std::max(1, fb.height() / 300);
+                int ty = fb.height() - (kSsaoRows + 2) * 10 * ts;
+                scr::draw_overlay_text(fb, 4 * ts, ty, opt.hardware ? "F7 CLOSES   [ ] PICK   - = CHANGE (SHIFT MORE, CTRL LESS)" : "SSAO: HARDWARE RENDERER ONLY", colors.corner, colors.shadow, ts);
+                ty += 12 * ts;
+                for (int i = 0; i < kSsaoRows; ++i, ty += 10 * ts)
+                    scr::draw_overlay_text(fb, 4 * ts, ty, std::string(i == ssao_row ? "* " : "  ") + lines[i], i == ssao_row ? colors.hover : colors.corner, colors.shadow, ts);
+            }
                 if (view_note_timer > 0.0f && hud && !keep_layer) {
                     // F9's note: the new view distance
                     if (step) view_note_timer -= clock.frame_time();

@@ -59,16 +59,23 @@ struct CornerKey {
 };
 
 struct MeshOp {
-    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat };
+    enum Kind { Split, Point, Hide, Copy, Tile, Turn, Flat, Slide, Backs };
     Kind kind = Split;
     int placement = 0, part = 0, face = 0;
     std::array<int, 3> at{};
     // Flat: the material (its number in the track's table), the texture's repeats across and
     // along, its quarter turns, the corners (world axes)
+    // Backs: every face of the material (its number in the track's table) on the track that stands
+    // on the edge of another face with nothing on that face's far edge (a kerb's side along the
+    // road, its top behind it) gets a copy there, facing the other way: the kerb closed behind
+    // Slide: the texture at a spot (at, object axes) moved by points[0][0], [1] (4096: once across
+    // the texture), for the vertices there of one face (part, face; -1: of every face)
     int material = 0;
     std::array<int, 2> tiles{1, 1};
     int quarters = 0;
     std::vector<std::array<int, 3>> points;
+    // Flat: each corner's texture spot (kSlideSteps a step), or empty: laid by tiles and quarters
+    std::vector<std::array<int, 2>> uvs;
     bool operator==(const MeshOp&) const = default;
 };
 
@@ -142,6 +149,8 @@ public:
     struct Colors {
         uint8_t corner = 15, hover = 14, selected = 10, gap = 12, shadow = 0;
         std::array<uint8_t, 6> fan{11, 13, 6, 9, 12, 2};  // the corners fanned out (each its own)
+        // each colour made lighter, a step more in each table (the face under the mouse pulsing)
+        std::vector<std::array<uint8_t, 256>> lighter;
     };
     // A corner's mark on the screen: where the corner is, or (fanned) moved out of a crowd of
     // marks on one spot, round their middle.
@@ -190,7 +199,8 @@ public:
         faces_.clear();
     }
     // The drawn face under mx, my nearest to the eye (placement -1: none).
-    FaceRef pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my) const;
+    // (drawn: as the drawn model numbers it, not the edits)
+    FaceRef pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my, bool drawn = false) const;
     // Picks a face: its corners are one item, and the mesh operations work on it.
     void select_face(const FaceRef& f, bool add);
     const std::vector<FaceRef>& selected_faces() const { return faces_; }
@@ -217,6 +227,18 @@ public:
     bool flat_texture_of(const FaceRef& f);
     bool flat_tiles(int across, int along);
     bool flat_turn();
+    // (pure edits) The texture slid at the picked faces' corners (none picked: at the picked
+    // corners, on every face there) by du, dv (256: once across the texture).
+    bool slide_texture(int du, int dv);
+    // (pure edits) The picked faces made one flat wall: their corners moved straight onto the plane
+    // through their middle, and each material's texture laid evenly over them (fitted to how it lies
+    // now, each corner kept on its repeat). why: what was wrong.
+    // one: the faces (one texture, filling one convex shape) put away for a single flat over
+    // them instead, the texture laid on it the same way: no seams between them.
+    bool even_wall(std::string* why, bool one = false);
+    // The picked face's texture: a back for every face of it on the track (MeshOp::Backs), or
+    // the backs taken away again. False (why) when no face is picked.
+    bool toggle_backs(std::string* why, bool* now_on = nullptr);
     bool add_point(const FaceRef& f, const Camera& cam, const Framebuffer& fb, float mx, float my);
     bool hide_faces();
     // Dragging what is picked: drag() moves it so far from where it was when the drag began, as one step to undo.
@@ -268,9 +290,17 @@ public:
     // Marks drawn over the picture: corners near the camera, the hovered and selected ones,
     // selected edges and the open gaps.
     // The corners' marks fanned out as marks() says (mx, my: the mouse), and the faces of the
-    // hovered corner (and of picked single corners) shaded.
+    // hovered corner (and of picked single corners) shaded. lit_face (the face under the mouse) is
+    // drawn lighter where it is in sight, by lit (0..1: Colors::lighter's tables).
     void draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
-                      const Colors& colors, float range = 3000.0f, float mx = -1e9f, float my = -1e9f) const;
+                      const Colors& colors, float range = 3000.0f, float mx = -1e9f, float my = -1e9f,
+                      const FaceRef& lit_face = {}, float lit = 0.0f) const;
+
+    // What is picked as text, to look at or work on outside the game: every corner of the pieces
+    // something is picked of, and of those with a corner within `near` units of a picked corner
+    // (where it is now, where the file puts it, its spot, picked or not, open or not), and their
+    // faces (as drawn: part, face, material, corners). See dump_selection's header line.
+    std::string dump_selection(float near = 24.0f) const;
 
     bool dirty() const { return dirty_; }  // changed since mark_saved()
     void mark_saved() { dirty_ = false; }
@@ -292,6 +322,9 @@ private:
     void rebuild();  // the corners and edges of the models as they are now; the picked ones kept
     void move_born(const FaceRef& f, const Born& born);
     FaceRef source_face(const FaceRef& drawn) const;
+    std::vector<std::array<float, 3>> face_on_screen(const ScreenProjection& project, const FaceRef& drawn) const;
+    std::vector<std::pair<int, int>> slid_vertices(const MeshOp& op) const;
+    bool add_slide(MeshOp op, int du, int dv, std::set<std::array<int, 3>>& covered);
     bool mesh_op(const MeshOp& op, std::vector<FaceRef>* made);
     std::vector<int> flat_ops() const;  // per placement: its Flat operation (-1: none)
     bool change_flats(const std::function<bool(MeshOp&)>& change);
@@ -329,6 +362,7 @@ void draw_wireframe(const Track& t, const Camera& cam, Framebuffer& fb, const Re
 void draw_overlay_text(Framebuffer& fb, int x, int y, const std::string& text, uint8_t color, uint8_t shadow, int scale);
 
 // Palette indices nearest to the overlay's colours (white, yellow, green, red) in a palette.
-TrackEditor::Colors overlay_colors(const Palette& palette);
+// (lighter: with Colors::lighter, for the edit mode)
+TrackEditor::Colors overlay_colors(const Palette& palette, bool lighter = false);
 
 } // namespace scr

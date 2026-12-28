@@ -225,6 +225,10 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | L | A ball at the mouse (on the corner it points at, else on what is there): the wheel sizes it (Shift faster, Ctrl finer), Enter or M puts every corner inside it, hidden ones too, together in their middle; L or Esc puts it away |
 | Arrows, Page Up / Down | Nudge the picked corners 1 unit (Shift: 8, Ctrl: a quarter) away from you, sideways, up or down |
 | Del / Backspace | Put the picked corners back where they were |
+| Ctrl+C | Copy what is picked as text (every corner and face of the picked pieces and of those touching them) to the clipboard and to `TRACKS\MAPnH_PICKED.TXT` beside the edits, to work on outside the game |
+| Alt+arrows | (Depth pure) Slide the texture on the picked faces (F), or at the picked corners on every face there: left and right across it, up and down along it (Shift: 8 steps; 256 steps is once across the texture). Neighbouring faces that share those corners stretch to follow |
+| Ctrl+T | (Depth pure) Make the picked faces one flat wall: their corners move straight onto one plane (closing the small depth steps the shading darkens), and each material's texture is laid evenly over them, fitted to how it lies now in steps finer than the original's, so it runs straight across the quads. Works across pieces. Ctrl+Shift+T instead puts the picked faces (one texture, filling one shape without notches) away for a single new face over them, the texture laid on it the same way: no seams between them at all |
+| Ctrl+B | (Depth pure) Close the picked face's texture behind, all over the track: every face of that texture standing on the edge of another face whose far edge has nothing on it (a kerb's side along the road, its top behind it) gets a copy on that far edge, facing the other way, so the skybox no longer shows through from behind. Once per texture (MAP3's kerbs use two); Ctrl+B again on it takes the backs away |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | G / Shift+G | Fly to the next / previous gap the automatic welding left open (red) |
 | Esc | Drop the picked corners (with none picked: leave photo mode) |
@@ -358,7 +362,8 @@ of that kind and frame for every track; what it has no file for comes from those
 it means nothing: `MAP4_m40_<hash>` serves every track with that texture.)
 
 A track's
-texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha. The
+texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha, and
+so do solid ones whose PNG has transparent pixels (the hardware renderer; the name stays the same). The
 translucent and darkening materials (glass, shadows, smoke) work through the palette's
 tables and cannot be replaced. The software renderer always draws the originals.
 `--textures DIR` reads another folder, `--textures off` none.
@@ -393,6 +398,10 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 2. Save the model as a Wavefront `.obj` whose name ends in `_<key>.obj` (as the textures' hash:
    `MAP4_streetlamp_7830290e356b.obj`). Game units, y up, as the exported object is; faces turning
    anticlockwise seen from their front (Blender's export does that with Y up, forward -Z).
+   A `.glb` (glTF) model becomes one with `py -3.14 tools/glb2obj.py model.glb DIR NAME_<key> --height H
+   --bottom B` (H and B from the exported object), its materials' pictures beside it (`--edges Glass=0.15`:
+   a material without a texture darkening a little towards each piece's edges); Draco-compressed
+   ones need `pip install DracoPy`.
 3. Each `usemtl` names a picture beside it in the `models` folder, `usemtl lamp_pole` being
    `lamp_pole.png`, with its maps as `lamp_pole_emit.png`, `_fullbright`, `_bloom`, `_light` and
    `_gloss`; or one of the track's own materials by the name the export gives it
@@ -401,6 +410,20 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 
 The model is drawn wherever the track places the object, by both renderers (the software one in the
 track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
+
+#### Ambient occlusion (SSAO)
+
+The hardware renderer can darken the track where what is round it hides it: the ground under
+trees, the foot of walls and kerbs. It is off unless turned on. **F7** (in a race or in photo
+mode) shows its settings over the picture: `[` and `]` pick a line, `-` and `=` change it
+(Shift more, Ctrl less). The lines: SSAO on or off; RADIUS, how far round each point is looked
+at (in the track's units: the road is about 2000 to 4000 across); STRENGTH, how much it darkens;
+CONTRAST, darker in the tight corners; BIAS, what is less than this nearer does not count;
+DISTANCE, none past this far away; SPARE BRIGHT, lamps and lit windows darkened less; SAMPLES
+per pixel (more: smoother, slower); SHOW ONLY THE SSAO, the occlusion alone in grey for tuning;
+and BACK TO THE DEFAULTS. They are kept in `SSAO.TXT` beside `CHOICE.DAT`. On the command line:
+`--ssao on|off|show` and `--ssao-settings radius,strength,contrast,bias,distance,spare,samples`
+(then `SSAO.TXT` is neither read nor written). It covers the track and its scenery, not the cars.
 
 #### Reflections and highlights
 
@@ -428,6 +451,11 @@ soft halo about the texels, as on a neon or lit sign, in the picture's colour (b
 alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
 is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
 `--bloom off|on|<strength>`).
+
+Where an animated texture has both a map for one frame and one for all frames (`MAP4_m169_<hash>_f3_fullbright.png`
+and `MAP4_m169_<hash>_fullbright.png`), that frame gets the two together: `_fullbright` and `_bloom` where
+either is, `_emit` and `_light` the frame's where it glows and the other's elsewhere, `_gloss` the frame's
+over the other's. The frames without one of their own get the one for all frames as it is.
 
 On a car `_bloom` is for what always glows, on every track, such as the thruster at the back of
 `AUTO06`: one map for each of its pictures (`MV_mauto_37_<hash>_f0_bloom.png`: braking, `_f2`: not
@@ -476,7 +504,10 @@ VIDEO's settings and textures, and quits.
 textures folder (it goes with the textures) and one beside CHOICE.DAT (your own; where it has a
 track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
 shadows sharp enough for a fence's bars (a shadow map for each of a track's first 32; further
-ones are baked with the other lamps), and the cars as they pass (they cast none from these lights). A line a light, `#` for a comment:
+ones are baked with the other lamps), and the cars as they pass. The cars cast shadows from them
+too, onto the track and onto each other: each car near the camera from the 3 brightest rows of lights
+on it, each row casting one shadow as if from a light in its middle (a light of no row: from itself;
+`--flood-car-shadows N` for another number, `off` for none). A line a light, `#` for a comment:
 
     TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
 

@@ -32,6 +32,7 @@ std::array<float, 3> turn_back(const Mat3& r, float x, float y, float z) {
 
 constexpr float kPickRange = 30000.0f;  // corners further away than this are not picked
 constexpr float kFanRange = 8000.0f;    // nor fanned out of a crowd
+constexpr int kSlideSteps = 16;          // a texture slide (MeshOp::Slide): its steps to one of the model's
 
 bool still_part(const Part& p) { return p.angles == std::array<int32_t, 3>{} && p.frames.empty(); }
 
@@ -118,10 +119,32 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
             op.points.resize(n);
             for (auto& q : op.points)
                 if (!(ls >> q[0] >> q[1] >> q[2])) return fail("expected: flat ... <n> <x y z>...");
+            if (std::string uv; ls >> uv) {
+                if (uv != "uv") return fail("expected: flat ... <n> <x y z>... [uv <u v>...]");
+                op.uvs.resize(n);
+                for (auto& q : op.uvs)
+                    if (!(ls >> q[0] >> q[1])) return fail("expected: flat ... uv <u v> for each corner");
+            }
             op.tiles = {std::clamp(op.tiles[0], 1, 100), std::clamp(op.tiles[1], 1, 100)};
             op.quarters &= 3;
             ops.push_back(op);
             ++copies;
+        } else if (word == "backs") {
+            MeshOp op;
+            op.kind = MeshOp::Backs;
+            op.placement = -1;
+            if (!(ls >> op.material)) return fail("expected: backs <material>");
+            ops.push_back(op);
+        } else if (word == "slide" || word == "uv") {
+            MeshOp op;
+            op.kind = MeshOp::Slide;
+            std::array<int, 3> d{};
+            if (!(ls >> op.placement >> op.part >> op.face >> op.at[0] >> op.at[1] >> op.at[2] >> d[0] >> d[1]))
+                return fail("expected: slide <placement> <part> <face> <x> <y> <z> <du> <dv>");
+            if (word == "uv") d = {d[0] * kSlideSteps, d[1] * kSlideSteps, 0};  // (whole steps)
+            if (op.placement < 0 || (placements && size_t(op.placement) >= placements + copies)) return fail("no such placement");
+            op.points = {d};
+            ops.push_back(op);
         } else if (word == "split" || word == "point" || word == "hide") {
             MeshOp op;
             op.kind = word == "split" ? MeshOp::Split : word == "point" ? MeshOp::Point : MeshOp::Hide;
@@ -154,7 +177,24 @@ std::string TrackEdits::serialize() const {
                 std::snprintf(buf, sizeof buf, " %d %d %d", q[0], q[1], q[2]);
                 s += buf;
             }
+            if (!op.uvs.empty()) {
+                s += " uv";
+                for (const auto& q : op.uvs) {
+                    std::snprintf(buf, sizeof buf, " %d %d", q[0], q[1]);
+                    s += buf;
+                }
+            }
             s += '\n';
+            continue;
+        }
+        if (op.kind == MeshOp::Backs) {
+            s += "backs " + std::to_string(op.material) + "\n";
+            continue;
+        }
+        if (op.kind == MeshOp::Slide) {
+            const std::array<int, 3> d = op.points.empty() ? std::array<int, 3>{} : op.points[0];
+            std::snprintf(buf, sizeof buf, "slide %d %d %d %d %d %d %d %d\n", op.placement, op.part, op.face, op.at[0], op.at[1], op.at[2], d[0], d[1]);
+            s += buf;
             continue;
         }
         if (op.kind == MeshOp::Copy || op.kind == MeshOp::Turn) {
@@ -239,6 +279,13 @@ bool apply_op(Model& m, const MeshOp& op, Born& born, std::vector<int>* made = n
     const Face f = part.faces[size_t(op.face)];
     const size_t n = f.count;
     if (op.kind == MeshOp::Hide) {
+        // (a flat's faces come in pairs, front and back on the same corners: both go)
+        if (const size_t twin = size_t(op.face) ^ 1; part.name == "flat" && twin < part.faces.size() && part.faces[twin].count == n && n >= 3) {
+            const Face& t = part.faces[twin];
+            bool same = true;
+            for (size_t i = 0; i < n; ++i) same &= t.vtx[i] == f.vtx[n - 1 - i];
+            if (same) part.faces[twin].count = 0;
+        }
         part.faces[size_t(op.face)].count = 0;
         return true;
     }
@@ -506,6 +553,97 @@ void tile_moved(Part& part, const std::vector<std::array<float, 3>>& moves, bool
     }
 }
 
+// MeshOp::Backs on one part: for each face of the material, each face next to it across an edge
+// (most nearly square to it) whose far edge no other face has gets the face again on that far
+// edge, the same shape, facing the other way. New corners, so the texture is the face's.
+int add_backs(Part& part, uint16_t material) {
+    if (!still_part(part)) return 0;
+    const size_t faces = part.faces.size();
+    const auto has_edge = [&](size_t not_this, uint16_t a, uint16_t b) {
+        for (size_t fi = 0; fi < part.faces.size(); ++fi) {
+            const Face& g = part.faces[fi];
+            if (fi == not_this || g.count < 3) continue;
+            bool ha = false, hb = false;
+            for (size_t i = 0; i < g.count; ++i) ha |= g.vtx[i] == a, hb |= g.vtx[i] == b;
+            if (ha && hb) return true;
+        }
+        return false;
+    };
+    const auto same_spot = [&](uint16_t a, uint16_t b) {
+        const Vec3i16 &p = part.vertices[a], &q = part.vertices[b];
+        return p.x == q.x && p.y == q.y && p.z == q.z;
+    };
+    int made = 0;
+    for (size_t fi = 0; fi < faces; ++fi) {
+        const Face f = part.faces[fi];
+        if (f.material != material || f.count != 4 || f.card) continue;
+        // the face on one of its edges, the most nearly square to it, four corners
+        int best = -1, edge = -1;
+        double best_dot = 0.5;
+        for (size_t gi = 0; gi < faces; ++gi) {
+            const Face& g = part.faces[gi];
+            if (gi == fi || g.count != 4) continue;
+            for (int e = 0; e < 4; ++e) {
+                const uint16_t a = f.vtx[size_t(e)], b = f.vtx[size_t((e + 1) % 4)];
+                int ia = -1, ib = -1;
+                for (int i = 0; i < 4; ++i) {
+                    if (same_spot(g.vtx[size_t(i)], a)) ia = i;
+                    if (same_spot(g.vtx[size_t(i)], b)) ib = i;
+                }
+                if (ia < 0 || ib < 0 || ((ia + 1) % 4 != ib && (ib + 1) % 4 != ia)) continue;
+                const double d = std::fabs(double(f.normal[0]) * g.normal[0] + double(f.normal[1]) * g.normal[1] + double(f.normal[2]) * g.normal[2]) / (16384.0 * 16384.0);
+                if (d < best_dot) best_dot = d, best = int(gi), edge = e;
+            }
+        }
+        if (best < 0) continue;
+        const Face g = part.faces[size_t(best)];
+        // f's corners p, q on the edge, p2 and q2 after and before them; g's c, d across from p, q
+        const uint16_t p = f.vtx[size_t(edge)], q = f.vtx[size_t((edge + 1) % 4)], q2 = f.vtx[size_t((edge + 2) % 4)], p2 = f.vtx[size_t((edge + 3) % 4)];
+        int ip = -1, iq = -1;
+        for (int i = 0; i < 4; ++i) {
+            if (same_spot(g.vtx[size_t(i)], p)) ip = i;
+            if (same_spot(g.vtx[size_t(i)], q)) iq = i;
+        }
+        const int step = (ip + 1) % 4 == iq ? -1 : 1;  // (from p away from q round g)
+        const uint16_t c = g.vtx[size_t((ip + step + 4) % 4)], d = g.vtx[size_t((iq - step + 4) % 4)];
+        if (has_edge(size_t(best), c, d)) continue;  // (something there already)
+        const auto at = [&](uint16_t base, uint16_t from, uint16_t to) {
+            const Vec3i16 &b = part.vertices[base], &x = part.vertices[from], &y = part.vertices[to];
+            // (a quarter further down than the face: into the ground behind, no hairline left there)
+            return Vec3i16{to_short(b.x + (y.x - x.x) * 1.25), to_short(b.y + (y.y - x.y) * 1.25), to_short(b.z + (y.z - x.z) * 1.25)};
+        };
+        if (part.vertices.size() + 4 > 60000) break;
+        const uint16_t first = uint16_t(part.vertices.size());
+        const Vec3i16 nv[4] = {part.vertices[c], part.vertices[d], at(d, q, q2), at(c, p, p2)};
+        const uint16_t from[4] = {p, q, q2, p2};
+        part.uvs.resize(part.vertices.size());
+        if (!part.fine_uvs.empty()) part.fine_uvs.resize(part.vertices.size());
+        for (int k = 0; k < 4; ++k) {
+            part.vertices.push_back(nv[k]);
+            part.uvs.push_back(from[k] < part.uvs.size() ? part.uvs[from[k]] : std::array<int16_t, 2>{});
+            if (!part.fine_uvs.empty()) part.fine_uvs.push_back(from[k] < part.fine_uvs.size() ? part.fine_uvs[from[k]] : std::array<float, 2>{});
+        }
+        Face b = f;
+        // (f's order p q q2 p2 at edge, edge+1, ...; the back the other way round)
+        const uint16_t in_order[4] = {uint16_t(first + 0), uint16_t(first + 1), uint16_t(first + 2), uint16_t(first + 3)};
+        std::array<uint16_t, 4> fwd{};
+        for (int k = 0; k < 4; ++k) fwd[size_t((edge + k) % 4)] = in_order[k];
+        for (int k = 0; k < 4; ++k) b.vtx[size_t(k)] = fwd[size_t(3 - k)];
+        for (int k = 0; k < 3; ++k) b.normal[size_t(k)] = -f.normal[size_t(k)];
+        const Vec3i16& a0 = part.vertices[b.vtx[0]];
+        b.plane = int32_t(std::lround((double(b.normal[0]) * a0.x + double(b.normal[1]) * a0.y + double(b.normal[2]) * a0.z) / 16384.0));
+        b.open_edges = 0x3f;
+        b.strip = false;
+        b.folded = false;
+        const uint16_t index = uint16_t(part.faces.size());
+        part.faces.push_back(b);
+        for (auto& list : part.draw_order)
+            if (std::find(list.begin(), list.end(), uint16_t(fi)) != list.end()) list.push_back(index);
+        ++made;
+    }
+    return made;
+}
+
 // The models drawn for the placements the pure edits touch.
 void make_depth_objects(Track& t, const TrackEdits& edits) {
     t.depth_objects.clear();
@@ -521,6 +659,18 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
     for (const auto& kv : ops) moved[kv.first];
     for (size_t pl = 0; pl < t.placements.size(); ++pl)
         if (t.placements[pl].made >= 0) moved[int(pl)];
+    std::vector<uint16_t> backs;
+    for (const MeshOp& op : edits.ops)
+        if (op.kind == MeshOp::Backs) backs.push_back(uint16_t(op.material * 16));
+    if (!backs.empty())
+        for (size_t pl = 0; pl < t.placements.size(); ++pl) {
+            const Placement& p = t.placements[pl];
+            if (p.made < 0 && (p.object < 0 || size_t(p.object) >= t.objects.size())) continue;
+            bool has = false;
+            for (const Part& part : base_model(t, pl).parts)
+                for (const Face& f : part.faces) has |= f.count == 4 && std::find(backs.begin(), backs.end(), f.material) != backs.end();
+            if (has) moved[int(pl)];
+        }
     if (moved.empty()) return;
     t.depth_object.assign(t.placements.size(), -1);
     for (const auto& [pl, far] : moved) {
@@ -536,6 +686,8 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
             }
         std::vector<std::vector<int>> origin(m.parts.size());
         for (size_t i = 0; i < m.parts.size(); ++i) conform(m.parts[i], own[i], origin[i]);
+        for (const uint16_t material : backs)
+            for (Part& part : m.parts) add_backs(part, material);
         m.lods = {};
         compute_bounds(m);
         if (far > 0 && tiled(m, edits.ops, pl)) {
@@ -559,6 +711,30 @@ void make_depth_objects(Track& t, const TrackEdits& edits) {
                 tile_moved(part, moves, !turns.empty());
             }
         }
+        if (const auto it = ops.find(pl); it != ops.end())
+            for (const MeshOp* op : it->second) {
+                if (op->kind != MeshOp::Slide || op->points.empty()) continue;
+                for (size_t qi = 0; qi < m.parts.size(); ++qi) {
+                    Part& part = m.parts[qi];
+                    if ((op->part >= 0 && size_t(op->part) != qi) || !still_part(part)) continue;
+                    std::vector<char> on(part.vertices.size(), op->face < 0);
+                    if (op->face >= 0)
+                        for (size_t fi = 0; fi < part.faces.size(); ++fi)
+                            if (fi < origin[qi].size() && origin[qi][fi] == op->face)
+                                for (size_t i = 0; i < part.faces[fi].count; ++i) on[part.faces[fi].vtx[i]] = 1;
+                    part.uvs.resize(part.vertices.size());
+                    if (part.fine_uvs.size() != part.vertices.size()) {
+                        part.fine_uvs.resize(part.vertices.size());
+                        for (size_t v = 0; v < part.vertices.size(); ++v) part.fine_uvs[v] = {float(part.uvs[v][0]), float(part.uvs[v][1])};
+                    }
+                    for (size_t v = 0; v < part.vertices.size(); ++v)
+                        if (on[v] && spot_of(part, part.vertices[v]) == op->at) {
+                            part.fine_uvs[v][0] += float(op->points[0][0]) / float(kSlideSteps);
+                            part.fine_uvs[v][1] += float(op->points[0][1]) / float(kSlideSteps);
+                            part.uvs[v] = {to_short(part.fine_uvs[v][0]), to_short(part.fine_uvs[v][1])};
+                        }
+                }
+            }
         for (Part& part : m.parts) {
             if (part.radius >= 0) part.radius += far;
             if (!still_part(part)) continue;
@@ -644,8 +820,8 @@ RoadEdits find_road_edits(const Track& t, const TrackEdits& edits) {
     };
     for (size_t i = 0; i < edits.ops.size(); ++i) {
         const MeshOp& op = edits.ops[i];
-        if (op.kind == MeshOp::Copy || op.kind == MeshOp::Turn || op.kind == MeshOp::Tile || op.kind == MeshOp::Flat) {
-            out.ops[i] = op.kind != MeshOp::Flat && any_road(op.placement);
+        if (op.kind >= MeshOp::Copy) {
+            out.ops[i] = op.kind != MeshOp::Flat && op.kind != MeshOp::Backs && any_road(op.placement);
             continue;
         }
         const Model* cm = model(op.placement);
@@ -697,7 +873,7 @@ TrackEdits without_road_edits(const Track& t, const TrackEdits& edits, const Roa
     const auto renumber = [&](int pl) { return pl >= 0 && size_t(pl) < number.size() ? number[size_t(pl)] : -1; };
     for (size_t i = 0; i < edits.ops.size(); ++i) {
         MeshOp op = edits.ops[i];
-        if (op.kind == MeshOp::Flat) {
+        if (op.kind == MeshOp::Flat || op.kind == MeshOp::Backs) {
             out.ops.push_back(op);
             continue;
         }
@@ -733,10 +909,13 @@ D3 unit3(const D3& a) {
 bool make_flat(const Track& t, const MeshOp& op, Placement& placement, Model& model) {
     // the spots, each once
     std::vector<D3> pts;
-    for (const auto& q : op.points) {
+    std::vector<size_t> from;  // (each one's place in op.points)
+    for (size_t i = 0; i < op.points.size(); ++i) {
+        const auto& q = op.points[i];
         const D3 d{double(q[0]), double(q[1]), double(q[2])};
-        if (std::none_of(pts.begin(), pts.end(), [&](const D3& o) { return dot3d(sub3(o, d), sub3(o, d)) < 1.0; })) pts.push_back(d);
+        if (std::none_of(pts.begin(), pts.end(), [&](const D3& o) { return dot3d(sub3(o, d), sub3(o, d)) < 1.0; })) pts.push_back(d), from.push_back(i);
     }
+    const bool mapped = op.uvs.size() == op.points.size();  // (the texture spots given)
     if (pts.size() < 3) return false;
     D3 mid{};
     for (const D3& q : pts)
@@ -797,6 +976,12 @@ bool make_flat(const Track& t, const MeshOp& op, Placement& placement, Model& mo
         }
         part.uvs.push_back({int16_t(std::lround(s * 256.0 * op.tiles[0])), int16_t(std::lround(r * 256.0 * op.tiles[1]))});
     }
+    if (mapped)
+        for (size_t k = 0; k < order.size(); ++k) {
+            const auto& uv = op.uvs[from[order[k].second]];
+            part.fine_uvs.push_back({float(uv[0]) / float(kSlideSteps), float(uv[1]) / float(kSlideSteps)});
+            part.uvs[k] = {to_short(part.fine_uvs.back()[0]), to_short(part.fine_uvs.back()[1])};
+        }
     // the outline cut into triangles (an ear at a time), or one face when it is flat, convex and small enough
     const size_t m = flat2.size();
     double off = 0;
@@ -804,13 +989,24 @@ bool make_flat(const Track& t, const MeshOp& op, Placement& placement, Model& mo
     const auto turn2 = [&](size_t a, size_t b, size_t c) {
         return (flat2[b][0] - flat2[a][0]) * (flat2[c][1] - flat2[a][1]) - (flat2[b][1] - flat2[a][1]) * (flat2[c][0] - flat2[a][0]);
     };
+    // (convex: no corner turns back by more than a hair, the corners' rounding to whole units aside)
     bool convex = true;
-    for (size_t i = 0; i < m; ++i)
-        if (turn2(i, (i + 1) % m, (i + 2) % m) < 0) convex = false;
+    for (size_t i = 0; i < m; ++i) {
+        const size_t j = (i + 1) % m, k = (i + 2) % m;
+        const double la = std::hypot(flat2[j][0] - flat2[i][0], flat2[j][1] - flat2[i][1]), lb = std::hypot(flat2[k][0] - flat2[j][0], flat2[k][1] - flat2[j][1]);
+        if (turn2(i, j, k) < -0.01 * la * lb) convex = false;
+    }
     std::vector<std::vector<uint16_t>> polys;
     if (convex && m <= 6 && off < 2.0) {
         polys.emplace_back();
         for (size_t i = 0; i < m; ++i) polys.back().push_back(uint16_t(i));
+    } else if (convex && off < 2.0) {
+        // (a fan from the first corner, up to six corners a face)
+        for (size_t i = 1; i + 1 < m; i += 4) {
+            polys.emplace_back();
+            polys.back().push_back(0);
+            for (size_t k = i; k < m && k <= i + 4; ++k) polys.back().push_back(uint16_t(k));
+        }
     } else {
         std::vector<size_t> left(m);
         for (size_t i = 0; i < m; ++i) left[i] = i;
@@ -1126,6 +1322,72 @@ std::vector<TrackEditor::Mark> TrackEditor::marks(const Camera& cam, const Frame
     return out;
 }
 
+std::string TrackEditor::dump_selection(float near) const {
+    std::set<int> picked;
+    for (const auto& item : selection_)
+        for (const int c : item) picked.insert(c);
+    for (const FaceRef& f : faces_)
+        for (size_t i = 0; i < corners_.size(); ++i)
+            if (corners_[i].placement == f.placement) {
+                // (the face's corners: those of its vertices)
+                const Model& m = drawn_model(track_, size_t(f.placement));
+                if (size_t(f.part) >= m.parts.size() || size_t(f.face) >= m.parts[size_t(f.part)].faces.size()) continue;
+                const Face& face = m.parts[size_t(f.part)].faces[size_t(f.face)];
+                for (const auto& [part, vertex] : corners_[i].vertices)
+                    if (part == f.part && std::find(face.vtx.begin(), face.vtx.begin() + face.count, vertex) != face.vtx.begin() + face.count) picked.insert(int(i));
+            }
+    std::set<int> pieces;
+    for (const int c : picked) pieces.insert(corners_[size_t(c)].placement);
+    // (and the pieces next to them)
+    const float nn = near * near;
+    for (size_t i = 0; i < corners_.size(); ++i) {
+        if (pieces.count(corners_[i].placement)) continue;
+        const auto p = position(int(i));
+        for (const int c : picked) {
+            const auto q = position(c);
+            const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+            if (dx * dx + dy * dy + dz * dz <= nn) {
+                pieces.insert(corners_[i].placement);
+                break;
+            }
+        }
+    }
+    std::ostringstream o;
+    o << "# selection of " << edits_.track << (pure_ ? " (DEPTH PURE)" : " (DEPTH ORIGINAL)") << ": " << picked.size() << " corners picked, " << pieces.size() << " pieces\n";
+    o << "# piece <placement> object <n> made <flat or -1> at <x y z> turn <ax ay az>\n";
+    o << "# corner <id> piece <placement> spot <x y z> now <x y z> file <x y z> edited <0/1> picked <0/1> open <0/1>\n";
+    o << "# face <placement> <part> <face> material <m> corners <ids> (- for a vertex of a moving part)\n";
+    for (const int pi : pieces) {
+        const Placement& pl = track_.placements[size_t(pi)];
+        o << "piece " << pi << " object " << pl.object << " made " << pl.made << " at " << pl.x << ' ' << pl.y << ' ' << pl.z << " turn " << pl.ax << ' ' << pl.ay << ' ' << pl.az << '\n';
+        std::map<std::pair<int, int>, int> of;  // (part, vertex) -> corner
+        for (size_t i = 0; i < corners_.size(); ++i) {
+            const EditCorner& c = corners_[i];
+            if (c.placement != pi) continue;
+            for (const auto& [part, vertex] : c.vertices) of[{part, vertex}] = int(i);
+            const auto p = position(int(i));
+            char line[256];
+            std::snprintf(line, sizeof line, "corner %zu piece %d spot %d %d %d now %.2f %.2f %.2f file %.2f %.2f %.2f edited %d picked %d open %d\n", i, pi, c.spot[0], c.spot[1], c.spot[2], p[0], p[1], p[2],
+                          c.file[0], c.file[1], c.file[2], edits_.corners.count({c.placement, c.spot}) ? 1 : 0, picked.count(int(i)) ? 1 : 0, c.open ? 1 : 0);
+            o << line;
+        }
+        const Model& m = drawn_model(track_, size_t(pi));
+        for (size_t part = 0; part < m.parts.size(); ++part)
+            for (size_t fi = 0; fi < m.parts[part].faces.size(); ++fi) {
+                const Face& f = m.parts[part].faces[fi];
+                if (f.count < 3) continue;
+                o << "face " << pi << ' ' << part << ' ' << fi << " material " << f.material << " corners";
+                for (size_t k = 0; k < f.count; ++k) {
+                    const auto it = of.find({int(part), int(f.vtx[k])});
+                    if (it == of.end()) o << " -";
+                    else o << ' ' << it->second;
+                }
+                o << '\n';
+            }
+    }
+    return o.str();
+}
+
 std::array<float, 3> TrackEditor::position(int corner) const {
     const EditCorner& c = corners_[size_t(corner)];
     if (const auto it = edits_.corners.find({c.placement, c.spot}); it != edits_.corners.end())
@@ -1187,7 +1449,7 @@ FaceRef TrackEditor::source_face(const FaceRef& f) const {
     return {f.placement, f.part, origin[size_t(f.part)][size_t(f.face)]};
 }
 
-FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my) const {
+FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float mx, float my, bool drawn) const {
     const ScreenProjection project(cam, fb);
     FaceRef best;
     float best_iz = 0;
@@ -1264,7 +1526,7 @@ FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float m
         }
     }
     if (best.placement >= 0 && road_locked_ && road_face(best)) return {};
-    return best.placement < 0 ? best : source_face(best);
+    return best.placement < 0 || drawn ? best : source_face(best);
 }
 
 void TrackEditor::select_face(const FaceRef& f, bool add) {
@@ -1331,6 +1593,387 @@ bool TrackEditor::toggle_tiling(bool& now) {
     now = !is(*pieces.begin());
     for (const int p : pieces)
         if (is(p) != now) edits_.ops.push_back({MeshOp::Tile, p, 0, 0, {}});
+    remember(before);
+    commit();
+    return true;
+}
+
+// The drawn vertices a Slide operation moves the texture of: (part, vertex).
+std::vector<std::pair<int, int>> TrackEditor::slid_vertices(const MeshOp& op) const {
+    std::vector<std::pair<int, int>> out;
+    if (op.placement < 0 || size_t(op.placement) >= track_.placements.size()) return out;
+    const Model& m = drawn_model(track_, size_t(op.placement));
+    for (size_t qi = 0; qi < m.parts.size(); ++qi) {
+        const Part& part = m.parts[qi];
+        if ((op.part >= 0 && size_t(op.part) != qi) || !still_part(part)) continue;
+        std::vector<char> on(part.vertices.size(), op.face < 0);
+        if (op.face >= 0)
+            for (size_t fi = 0; fi < part.faces.size(); ++fi)
+                if (source_face({op.placement, int(qi), int(fi)}).face == op.face)
+                    for (size_t i = 0; i < part.faces[fi].count; ++i) on[part.faces[fi].vtx[i]] = 1;
+        for (size_t v = 0; v < part.vertices.size(); ++v)
+            if (on[v] && spot_of(part, part.vertices[v]) == op.at) out.push_back({int(qi), int(v)});
+    }
+    return out;
+}
+
+// One more slide of the texture (in kSlideSteps of a step) at the vertices op names, added to the
+// slide that already moves one of them. covered: the vertices slid so far by this change (each
+// slid once); false when op's are all among them.
+bool TrackEditor::add_slide(MeshOp op, int du, int dv, std::set<std::array<int, 3>>& covered) {
+    const auto mine = slid_vertices(op);
+    bool fresh = false;
+    for (const auto& [q, v] : mine) fresh |= covered.insert({op.placement, q, v}).second;
+    if (!fresh || (du == 0 && dv == 0)) return false;
+    for (auto it = edits_.ops.begin(); it != edits_.ops.end(); ++it) {
+        if (it->kind != MeshOp::Slide || it->placement != op.placement) continue;
+        const auto theirs = slid_vertices(*it);
+        if (std::none_of(theirs.begin(), theirs.end(), [&](const auto& x) { return std::find(mine.begin(), mine.end(), x) != mine.end(); })) continue;
+        it->points.resize(1);
+        it->points[0][0] += du;
+        it->points[0][1] += dv;
+        if (it->points[0][0] == 0 && it->points[0][1] == 0) edits_.ops.erase(it);
+        return true;
+    }
+    op.kind = MeshOp::Slide;
+    op.points = {{du, dv, 0}};
+    edits_.ops.push_back(op);
+    return true;
+}
+
+bool TrackEditor::slide_texture(int du, int dv) {
+    if (!pure_ || (du == 0 && dv == 0)) return false;
+    std::vector<MeshOp> want;
+    const auto add = [&](int pl, int part, int face, const std::array<int, 3>& spot) {
+        MeshOp op;
+        op.kind = MeshOp::Slide;
+        op.placement = pl;
+        op.part = part;
+        op.face = face;
+        op.at = spot;
+        if (std::find(want.begin(), want.end(), op) == want.end()) want.push_back(op);
+    };
+    for (const FaceRef& f : faces_) {
+        const Model& m = drawn_model(track_, size_t(f.placement));
+        if (size_t(f.part) >= m.parts.size()) continue;
+        const Part& part = m.parts[size_t(f.part)];
+        for (size_t fi = 0; fi < part.faces.size(); ++fi)
+            if (source_face({f.placement, f.part, int(fi)}) == f)
+                for (size_t i = 0; i < part.faces[fi].count; ++i) add(f.placement, f.part, f.face, spot_of(part, part.vertices[part.faces[fi].vtx[i]]));
+    }
+    if (faces_.empty())
+        for (const auto& item : selection_)
+            for (const int c : item) add(corners_[size_t(c)].placement, -1, -1, corners_[size_t(c)].spot);
+    if (want.empty()) return false;
+    const State before = state();
+    std::set<std::array<int, 3>> covered;
+    for (const MeshOp& op : want) add_slide(op, du * kSlideSteps, dv * kSlideSteps, covered);
+    remember(before);
+    commit();
+    return true;
+}
+
+bool TrackEditor::toggle_backs(std::string* why, bool* now_on) {
+    const auto fail = [&](const char* w) {
+        if (why) *why = w;
+        return false;
+    };
+    if (!pure_) return fail("ONLY IN DEPTH PURE (P)");
+    if (faces_.empty()) return fail("PICK A FACE OF THE TEXTURE FIRST (F)");
+    const FaceRef& f = faces_.front();
+    const Model& m = drawn_model(track_, size_t(f.placement));
+    if (size_t(f.part) >= m.parts.size() || size_t(f.face) >= m.parts[size_t(f.part)].faces.size()) return fail("PICK A FACE OF THE TEXTURE FIRST (F)");
+    const int material = m.parts[size_t(f.part)].faces[size_t(f.face)].material / 16;
+    const State before = state();
+    const auto it = std::find_if(edits_.ops.begin(), edits_.ops.end(), [&](const MeshOp& op) { return op.kind == MeshOp::Backs && op.material == material; });
+    const bool on = it == edits_.ops.end();
+    if (on) {
+        MeshOp op;
+        op.kind = MeshOp::Backs;
+        op.placement = -1;
+        op.material = material;
+        edits_.ops.push_back(op);
+    } else {
+        edits_.ops.erase(it);
+    }
+    if (now_on) *now_on = on;
+    remember(before);
+    commit();
+    return true;
+}
+
+// The outline round points in a plane (Andrew's convex hull), without the corners that sit
+// within 2 units (or the share `bend` of the edge past them, up to 32 units) of the straight
+// line between their neighbours: corners a hair off a line are not corners of the shape.
+static std::vector<std::array<double, 2>> outline_round(std::vector<std::array<double, 2>> pts, double bend) {
+    std::sort(pts.begin(), pts.end());
+    pts.erase(std::unique(pts.begin(), pts.end(), [](const auto& a, const auto& b) { return std::fabs(a[0] - b[0]) < 0.5 && std::fabs(a[1] - b[1]) < 0.5; }), pts.end());
+    const auto cross2 = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    };
+    std::vector<std::array<double, 2>> hull;
+    for (int pass = 0; pass < 2 && pts.size() >= 3; ++pass) {
+        const size_t start = hull.size();
+        for (size_t k = 0; k < pts.size(); ++k) {
+            const auto& q = pts[pass == 0 ? k : pts.size() - 1 - k];
+            while (hull.size() >= start + 2 && cross2(hull[hull.size() - 2], hull.back(), q) <= 0) hull.pop_back();
+            hull.push_back(q);
+        }
+        hull.pop_back();
+    }
+    for (bool again = true; again && hull.size() > 3;) {
+        again = false;
+        for (size_t k = 0; k < hull.size() && hull.size() > 3; ++k) {
+            const auto &a = hull[(k + hull.size() - 1) % hull.size()], &b = hull[(k + 1) % hull.size()];
+            const double len = std::hypot(b[0] - a[0], b[1] - a[1]);
+            if (cross2(a, hull[k], b) <= std::max(2.0, std::min(32.0, bend * len)) * len) {
+                hull.erase(hull.begin() + std::ptrdiff_t(k));
+                again = true;
+            }
+        }
+    }
+    return hull;
+}
+
+bool TrackEditor::even_wall(std::string* why, bool one) {
+    const auto fail = [&](const char* w) {
+        if (why) *why = w;
+        return false;
+    };
+    if (!pure_) return fail("ONLY IN DEPTH PURE (P)");
+    if (faces_.empty()) return fail("PICK THE WALL'S FACES FIRST (F, SHIFT+F)");
+    // the picked faces as drawn: each corner (its vertex, the corner it is, its material)
+    struct Corner {
+        int placement, part, vertex, face, corner;
+        uint16_t material;
+        std::array<int, 3> spot;
+    };
+    std::vector<Corner> all;
+    std::vector<D3> normals;
+    for (const FaceRef& f : faces_) {
+        const Model& m = drawn_model(track_, size_t(f.placement));
+        if (size_t(f.part) >= m.parts.size()) continue;
+        const Part& part = m.parts[size_t(f.part)];
+        for (size_t fi = 0; fi < part.faces.size(); ++fi) {
+            const Face& face = part.faces[fi];
+            if (face.count < 3 || !(source_face({f.placement, f.part, int(fi)}) == f)) continue;
+            D3 n{};
+            std::vector<D3> at;
+            for (size_t i = 0; i < face.count; ++i) {
+                const auto it = index_.find({f.placement, spot_of(part, part.vertices[face.vtx[i]])});
+                if (it == index_.end()) continue;
+                const auto p = position(it->second);
+                at.push_back({p[0], p[1], p[2]});
+                all.push_back({f.placement, f.part, int(face.vtx[i]), f.face, it->second, face.material, it->first.spot});
+            }
+            for (size_t i = 0; i < at.size(); ++i) {  // (Newell's: the face's way)
+                const D3 &a = at[i], &b = at[(i + 1) % at.size()];
+                n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+                n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+                n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+            }
+            if (dot3d(n, n) > 0) normals.push_back(unit3(n));
+        }
+    }
+    if (normals.empty()) return fail("PICK THE WALL'S FACES FIRST (F, SHIFT+F)");
+    D3 n{};
+    for (const D3& q : normals) {
+        const double c = dot3d(q, normals[0]);
+        if (std::fabs(c) < 0.96) return fail("THE PICKED FACES DO NOT FACE THE SAME WAY");
+        for (int k = 0; k < 3; ++k) n[size_t(k)] += c < 0 ? -q[size_t(k)] : q[size_t(k)];
+    }
+    n = unit3(n);
+    // the plane through the corners' middle: each corner onto it, straight across
+    std::set<int> corners;
+    for (const Corner& c : all) corners.insert(c.corner);
+    double mid = 0;
+    for (const int c : corners) {
+        const auto p = position(c);
+        mid += dot3d(n, {p[0], p[1], p[2]}) / double(corners.size());
+    }
+    if (one)
+        for (const Corner& c : all)
+            if (c.material != all[0].material) return fail("THE PICKED FACES HAVE MORE THAN ONE TEXTURE");
+    D3 across = cross3({0, 1, 0}, n);
+    if (dot3d(across, across) < 1e-6) across = cross3({1, 0, 0}, n);
+    across = unit3(across);
+    const D3 down = cross3(n, across);
+    // one: the outline, edges a little bent taken as straight (to 1%, up to 32 units), the corners
+    // along them moved onto them, so that one face can cover them and the faces round still meet it
+    std::vector<std::array<double, 2>> rough;
+    if (one) {
+        std::vector<std::array<double, 2>> pts;
+        for (const int c : corners) {
+            const auto p = position(c);
+            pts.push_back({dot3d({p[0], p[1], p[2]}, across), dot3d({p[0], p[1], p[2]}, down)});
+        }
+        rough = outline_round(pts, 0.01);
+    }
+    const State before = state();
+    for (const int c : corners) {
+        const auto p = position(c);
+        const double off = mid - dot3d(n, {p[0], p[1], p[2]});
+        D3 move{n[0] * off, n[1] * off, n[2] * off};
+        if (rough.size() >= 3) {
+            const double s0 = dot3d({p[0], p[1], p[2]}, across), t0 = dot3d({p[0], p[1], p[2]}, down);
+            double best = 1e30, ds = 0, dt = 0;
+            for (size_t k = 0; k < rough.size(); ++k) {
+                const auto &a = rough[k], &b = rough[(k + 1) % rough.size()];
+                const double ex = b[0] - a[0], ey = b[1] - a[1], len2 = ex * ex + ey * ey;
+                if (len2 < 1) continue;
+                const double f = std::clamp(((s0 - a[0]) * ex + (t0 - a[1]) * ey) / len2, 0.0, 1.0);
+                const double qs = a[0] + ex * f, qt = a[1] + ey * f, d = std::hypot(qs - s0, qt - t0);
+                if (d < best && d <= std::max(2.0, std::min(32.0, 0.01 * std::sqrt(len2)))) best = d, ds = qs - s0, dt = qt - t0;
+            }
+            for (int k = 0; k < 3; ++k) move[size_t(k)] += across[size_t(k)] * ds + down[size_t(k)] * dt;
+        }
+        if (dot3d(move, move) < 1e-4) continue;
+        const EditCorner& e = corners_[size_t(c)];
+        edits_.corners[{e.placement, e.spot}] = {float(p[0] + move[0] - e.file[0]), float(p[1] + move[1] - e.file[1]), float(p[2] + move[2] - e.file[2])};
+    }
+    commit();  // (one: so that the faces round them meet the new face)
+    // the texture: for each material one even mapping over the wall (across level, along down
+    // it), fitted to the corners' texture spots as they are, each corner kept on its repeat
+    std::map<uint16_t, std::vector<size_t>> by_material;
+    for (size_t i = 0; i < all.size(); ++i) by_material[all[i].material].push_back(i);
+    std::set<std::array<int, 3>> covered;
+    for (const auto& [material, list] : by_material) {
+        struct Sample {
+            double s, t, uv[2];
+            const Corner* c;
+        };
+        std::vector<Sample> samples;
+        std::set<std::array<int, 3>> seen;
+        for (const size_t i : list) {
+            const Corner& c = all[i];
+            if (!seen.insert({c.placement, c.part, c.vertex}).second) continue;
+            const Model& m = drawn_model(track_, size_t(c.placement));
+            const Part& part = m.parts[size_t(c.part)];
+            const auto at = index_.find({c.placement, c.spot});  // (numbered anew by the commit)
+            if (at == index_.end()) continue;
+            const auto p = position(at->second);
+            const double off = mid - dot3d(n, {p[0], p[1], p[2]});  // (on the plane)
+            const D3 q{p[0] + n[0] * off, p[1] + n[1] * off, p[2] + n[2] * off};
+            samples.push_back({dot3d(q, across), dot3d(q, down), {uv_at(part, size_t(c.vertex), 0), uv_at(part, size_t(c.vertex), 1)}, &c});
+        }
+        if (samples.size() < 3) continue;
+        // (least squares: uv = a + b s + c t, the corners far off it left out, again)
+        std::vector<char> use(samples.size(), 1);
+        double fit[2][3]{};
+        bool ok = false;
+        for (int round = 0; round < 4; ++round) {
+            for (int k = 0; k < 2; ++k) {
+                double A[3][4]{};
+                for (size_t i = 0; i < samples.size(); ++i) {
+                    if (!use[i]) continue;
+                    const Sample& x = samples[i];
+                    double y = x.uv[k];
+                    if (round > 0) y -= 256.0 * std::round((y - (fit[k][0] + fit[k][1] * x.s + fit[k][2] * x.t)) / 256.0);
+                    const double r[3] = {1, x.s, x.t};
+                    for (int a = 0; a < 3; ++a) {
+                        for (int b = 0; b < 3; ++b) A[a][b] += r[a] * r[b];
+                        A[a][3] += r[a] * y;
+                    }
+                }
+                ok = true;
+                for (int col = 0; col < 3 && ok; ++col) {  // (Gauss-Jordan)
+                    int piv = col;
+                    for (int r = col + 1; r < 3; ++r)
+                        if (std::fabs(A[r][col]) > std::fabs(A[piv][col])) piv = r;
+                    if (std::fabs(A[piv][col]) < 1e-9) ok = false;
+                    else {
+                        std::swap(A[piv], A[col]);
+                        for (int r = 0; r < 3; ++r) {
+                            if (r == col) continue;
+                            const double f = A[r][col] / A[col][col];
+                            for (int k2 = col; k2 < 4; ++k2) A[r][k2] -= f * A[col][k2];
+                        }
+                    }
+                }
+                if (!ok) break;
+                for (int a = 0; a < 3; ++a) fit[k][a] = A[a][3] / A[a][a];
+            }
+            if (!ok) break;
+            if (round >= 1)
+                for (size_t i = 0; i < samples.size(); ++i)
+                    for (int k = 0; k < 2; ++k) {
+                        const Sample& x = samples[i];
+                        const double f = fit[k][0] + fit[k][1] * x.s + fit[k][2] * x.t, d = x.uv[k] - f;
+                        if (std::fabs(d - 256.0 * std::round(d / 256.0)) > 12.0) use[i] = 0;
+                    }
+        }
+        if (!ok) continue;
+        if (one) {
+            // one face over them all: the outline round their corners (they must fill it), on the
+            // plane, the texture as fitted; the faces put away
+            std::vector<std::array<double, 2>> pts;
+            for (const Sample& x : samples) pts.push_back({x.s, x.t});
+            const auto hull = outline_round(pts, 0.0);
+            const auto cross2 = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
+                return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+            };
+            if (hull.size() < 3) return fail("THOSE FACES MAKE NO SHAPE");
+            if (hull.size() > 64) return fail("TOO MANY CORNERS ROUND THEM");
+            double hull_area = 0, faces_area = 0;
+            for (size_t k = 0; k < hull.size(); ++k) hull_area += cross2({0, 0}, hull[k], hull[(k + 1) % hull.size()]) / 2;
+            for (const FaceRef& f : faces_) {
+                const Model& m = drawn_model(track_, size_t(f.placement));
+                const Part& part = m.parts[size_t(f.part)];
+                for (size_t fi = 0; fi < part.faces.size(); ++fi) {
+                    const Face& face = part.faces[fi];
+                    if (face.count < 3 || !(source_face({f.placement, f.part, int(fi)}) == f)) continue;
+                    std::vector<std::array<double, 2>> poly;
+                    for (size_t i = 0; i < face.count; ++i) {
+                        const auto it = index_.find({f.placement, spot_of(part, part.vertices[face.vtx[i]])});
+                        if (it == index_.end()) continue;
+                        const auto p = position(it->second);
+                        poly.push_back({dot3d({p[0], p[1], p[2]}, across), dot3d({p[0], p[1], p[2]}, down)});
+                    }
+                    double a = 0;
+                    for (size_t k = 0; k < poly.size(); ++k) a += cross2({0, 0}, poly[k], poly[(k + 1) % poly.size()]) / 2;
+                    faces_area += std::fabs(a);
+                }
+            }
+            if (std::fabs(hull_area) > faces_area * 1.02 + 2000.0) return fail("THEY DO NOT FILL ONE SHAPE WITHOUT HOLES OR NOTCHES");
+            MeshOp op;
+            op.kind = MeshOp::Flat;
+            op.placement = -1;
+            op.material = all[0].material / 16;
+            for (const auto& h : hull) {
+                const D3 w{across[0] * h[0] + down[0] * h[1] + n[0] * mid, across[1] * h[0] + down[1] * h[1] + n[1] * mid, across[2] * h[0] + down[2] * h[1] + n[2] * mid};
+                op.points.push_back({int(std::lround(w[0])), int(std::lround(w[1])), int(std::lround(w[2]))});
+                std::array<int, 2> uv{};
+                for (int k = 0; k < 2; ++k) uv[size_t(k)] = int(std::lround((fit[k][0] + fit[k][1] * h[0] + fit[k][2] * h[1]) * kSlideSteps));
+                op.uvs.push_back(uv);
+            }
+            Placement fp;
+            Model fm;
+            if (!scr::make_flat(track_, op, fp, fm)) return fail("THOSE FACES MAKE NO SHAPE");
+            for (const FaceRef& f : std::vector<FaceRef>(faces_)) mesh_op({MeshOp::Hide, f.placement, f.part, f.face, {}}, nullptr);
+            edits_.ops.push_back(op);
+            remember(before);
+            clear_selection();
+            commit();
+            select_pieces({int(track_.placements.size()) - 1});
+            return true;
+        }
+        for (size_t i = 0; i < samples.size(); ++i) {
+            if (!use[i]) continue;
+            const Sample& x = samples[i];
+            int d[2];
+            for (int k = 0; k < 2; ++k) {
+                const double f = fit[k][0] + fit[k][1] * x.s + fit[k][2] * x.t;
+                const double target = f + 256.0 * std::round((x.uv[k] - f) / 256.0);
+                d[k] = int(std::lround((target - x.uv[k]) * kSlideSteps));
+            }
+            MeshOp op;
+            op.placement = x.c->placement;
+            op.part = x.c->part;
+            op.face = x.c->face;
+            op.at = x.c->spot;
+            add_slide(op, d[0], d[1], covered);
+        }
+    }
     remember(before);
     commit();
     return true;
@@ -1548,6 +2191,7 @@ bool TrackEditor::flat_texture_of(const FaceRef& f) {
 bool TrackEditor::flat_tiles(int across, int along) {
     return change_flats([&](MeshOp& op) {
         const std::array<int, 2> now{std::clamp(op.tiles[0] + across, 1, 100), std::clamp(op.tiles[1] + along, 1, 100)};
+        op.uvs.clear();  // (laid anew)
         if (now == op.tiles) return false;
         op.tiles = now;
         return true;
@@ -1557,6 +2201,7 @@ bool TrackEditor::flat_tiles(int across, int along) {
 bool TrackEditor::flat_turn() {
     return change_flats([](MeshOp& op) {
         op.quarters = (op.quarters + 1) & 3;
+        op.uvs.clear();
         return true;
     });
 }
@@ -2076,10 +2721,82 @@ bool TrackEditor::select_gap(int dir, std::array<float, 3>& middle) {
     return true;
 }
 
+// A face's outline in the picture (x, y, 1/depth per corner), its part behind the eye cut away
+// at the near plane. Empty when none of it is in front or a corner is not a corner of the editor's.
+std::vector<std::array<float, 3>> TrackEditor::face_on_screen(const ScreenProjection& project, const FaceRef& drawn) const {
+    std::vector<std::array<float, 3>> out;
+    if (drawn.placement < 0 || size_t(drawn.placement) >= track_.placements.size()) return out;
+    const Model& m = drawn_model(track_, size_t(drawn.placement));
+    if (size_t(drawn.part) >= m.parts.size()) return out;
+    const Part& part = m.parts[size_t(drawn.part)];
+    if (size_t(drawn.face) >= part.faces.size()) return out;
+    const Face& f = part.faces[size_t(drawn.face)];
+    std::vector<std::array<float, 3>> cam;
+    for (size_t i = 0; i < f.count; ++i) {
+        const auto it = index_.find({drawn.placement, spot_of(part, part.vertices[f.vtx[i]])});
+        if (it == index_.end()) return out;
+        const auto p = position(it->second);
+        std::array<float, 3> q;
+        project.to_camera(p[0], p[1], p[2], q[0], q[1], q[2]);
+        cam.push_back(q);
+    }
+    const float limit = -ScreenProjection::near_plane();
+    for (size_t i = 0; i < cam.size(); ++i) {
+        const auto &a = cam[i], &b = cam[(i + 1) % cam.size()];
+        const bool ia = a[2] <= limit, ib = b[2] <= limit;
+        std::array<float, 3> s;
+        if (ia) {
+            project.to_screen(a[0], a[1], a[2], s[0], s[1], s[2]);
+            out.push_back(s);
+        }
+        if (ia != ib) {
+            const float t = (limit - a[2]) / (b[2] - a[2]);
+            project.to_screen(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, limit, s[0], s[1], s[2]);
+            out.push_back(s);
+        }
+    }
+    if (out.size() < 3) out.clear();
+    return out;
+}
+
 void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Renderer* depth, int hover_corner, int hover_edge,
-                               const Colors& colors, float range, float mx, float my) const {
+                               const Colors& colors, float range, float mx, float my, const FaceRef& lit_face, float lit) const {
     const ScreenProjection project(cam, fb);
     const int w = fb.width(), h = fb.height();
+    // the face under the mouse lighter, where it is in sight
+    if (const int level = int(std::lround(lit * float(colors.lighter.size()))); level > 0 && lit_face.placement >= 0 &&
+                                                                                 size_t(lit_face.placement) < track_.placements.size()) {
+        const auto& table = colors.lighter[size_t(level - 1)];
+        const auto poly = face_on_screen(project, lit_face);
+        const float* depths = depth ? depth->depths() : nullptr;
+        for (size_t k = 1; k + 1 < poly.size(); ++k) {
+            const auto &A = poly[0], &B = poly[k], &C = poly[k + 1];
+            const float ax = A[0], ay = A[1], bx = B[0], by = B[1], cx = C[0], cy = C[1];
+            const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            if (std::fabs(area) < 1e-3f) continue;
+            // (a row at a time: the span between the edges, 1/depth along it as a plane in the picture)
+            const float gx = ((B[2] - A[2]) * (cy - ay) - (C[2] - A[2]) * (by - ay)) / area;
+            const float gy = ((C[2] - A[2]) * (bx - ax) - (B[2] - A[2]) * (cx - ax)) / area;
+            const float xs3[3] = {ax, bx, cx}, ys3[3] = {ay, by, cy};
+            const int y0 = std::max(0, int(std::ceil(std::min({ay, by, cy}) - 0.5f))), y1 = std::min(h - 1, int(std::floor(std::max({ay, by, cy}) - 0.5f)));
+            for (int y = y0; y <= y1; ++y) {
+                const float py = float(y) + 0.5f;
+                float lo = 1e30f, hi = -1e30f;
+                for (int e = 0; e < 3; ++e) {
+                    const float y_a = ys3[e], y_b = ys3[(e + 1) % 3];
+                    if ((py < y_a) == (py < y_b)) continue;
+                    const float x = xs3[e] + (xs3[(e + 1) % 3] - xs3[e]) * (py - y_a) / (y_b - y_a);
+                    lo = std::min(lo, x), hi = std::max(hi, x);
+                }
+                const int x0 = std::max(0, int(std::ceil(lo - 0.5f))), x1 = std::min(w - 1, int(std::floor(hi - 0.5f)));
+                float iz = A[2] + gx * (float(x0) + 0.5f - ax) + gy * (py - ay);
+                const float* drow = depths ? depths + size_t(y) * size_t(w) : nullptr;
+                uint8_t* row = &fb.at(0, y);
+                for (int x = x0; x <= x1; ++x, iz += gx)
+                    if (!drow || std::fabs(drow[x]) <= iz * 1.01f) row[x] = table[row[x]];  // (nothing nearer drawn there)
+            }
+        }
+    }
     const int unit = std::max(1, h / 360);  // mark size, in pixels
     auto plot = [&](int x, int y, uint8_t c) {
         if (x >= 0 && y >= 0 && x < w && y < h) fb.at(x, y) = c;
@@ -2110,20 +2827,11 @@ void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Rendere
     };
     // a face shaded (every fourth pixel on a slant) and outlined
     auto shade = [&](int placement, int part_index, int face, uint8_t c) {
-        const Model& m = drawn_model(track_, size_t(placement));
-        if (size_t(part_index) >= m.parts.size()) return;
-        const Part& part = m.parts[size_t(part_index)];
-        if (size_t(face) >= part.faces.size()) return;
-        const Face& f = part.faces[size_t(face)];
-        float xs[6], ys[6];
-        for (size_t i = 0; i < f.count; ++i) {
-            const auto it = index_.find({placement, spot_of(part, part.vertices[f.vtx[i]])});
-            if (it == index_.end()) return;
-            const auto p = position(it->second);
-            float iz;
-            if (!project(p[0], p[1], p[2], xs[i], ys[i], iz)) return;
-        }
-        const int n = f.count;
+        const auto poly = face_on_screen(project, {placement, part_index, face});
+        if (poly.size() < 3 || poly.size() > 64) return;
+        float xs[64], ys[64];
+        for (size_t i = 0; i < poly.size(); ++i) xs[i] = poly[i][0], ys[i] = poly[i][1];
+        const int n = int(poly.size());
         float top = ys[0], bottom = ys[0];
         for (int i = 1; i < n; ++i) top = std::min(top, ys[i]), bottom = std::max(bottom, ys[i]);
         for (int y = std::max(0, int(std::ceil(top))); y <= std::min(h - 1, int(std::floor(bottom))); ++y) {
@@ -2300,7 +3008,7 @@ void draw_wireframe(const Track& t, const Camera& cam, Framebuffer& fb, const Re
     }
 }
 
-TrackEditor::Colors overlay_colors(const Palette& palette) {
+TrackEditor::Colors overlay_colors(const Palette& palette, bool lighter) {
     auto nearest = [&](int r, int g, int b) {
         int best = 0, bd = 1 << 30;
         for (int i = 0; i < 256; ++i) {
@@ -2320,6 +3028,22 @@ TrackEditor::Colors overlay_colors(const Palette& palette) {
     c.gap = nearest(255, 0, 0);
     c.shadow = nearest(0, 0, 0);
     c.fan = {nearest(0, 255, 255), nearest(255, 0, 255), nearest(255, 140, 0), nearest(80, 140, 255), nearest(255, 120, 160), nearest(160, 255, 80)};
+    // (up to half way to white, and never darker: the nearest colour of the palette that is not)
+    c.lighter.resize(lighter ? 6 : 0);
+    for (size_t k = 0; k < c.lighter.size(); ++k)
+        for (int i = 0; i < 256; ++i) {
+            const auto& q = palette[size_t(i)];
+            const float t = 0.5f * float(k + 1) / float(c.lighter.size());
+            const int r = q.r + int(float(255 - q.r) * t), g = q.g + int(float(255 - q.g) * t), b = q.b + int(float(255 - q.b) * t);
+            int best = i, bd = 1 << 30;
+            for (int j = 0; j < 256; ++j) {
+                const auto& o = palette[size_t(j)];
+                if (o.r + o.g + o.b < q.r + q.g + q.b) continue;
+                const int dr = o.r - r, dg = o.g - g, db = o.b - b, d = dr * dr + dg * dg + db * db;
+                if (d < bd) bd = d, best = j;
+            }
+            c.lighter[k][size_t(i)] = uint8_t(best);
+        }
     return c;
 }
 

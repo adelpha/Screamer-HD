@@ -1163,8 +1163,8 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
                     cv.u = float(g.env_uv[vi][0]) * float(mat->width) / 256.0f;
                     cv.v = float(g.env_uv[vi][1]) * float(mat->height) / 256.0f;
                 } else if (mat && vi < part.uvs.size()) {
-                    cv.u = float(part.uvs[vi][0]) * float(mat->width) / 256.0f;  // (u * width) >> 5 with 3 fraction bits
-                    cv.v = float(part.uvs[vi][1]) * float(mat->height) / 256.0f;
+                    cv.u = uv_at(part, vi, 0) * float(mat->width) / 256.0f;  // (u * width) >> 5 with 3 fraction bits
+                    cv.v = uv_at(part, vi, 1) * float(mat->height) / 256.0f;
                 }
                 depth = std::max(depth, -cv.z);
                 poly[n++] = cv;
@@ -1685,6 +1685,20 @@ bool ScreenProjection::operator()(float x, float y, float z, float& sx, float& s
     sx = cx_ - cx * fx_ * iz;
     sy = cy_ - cy * fy_ * iz;
     return true;
+}
+
+void ScreenProjection::to_camera(float x, float y, float z, float& cx, float& cy, float& cz) const { apply(view_, x - ex_, y - ey_, z - ez_, cx, cy, cz); }
+
+void ScreenProjection::to_screen(float cx, float cy, float cz, float& sx, float& sy, float& iz) const {
+    iz = 1.0f / (128.0f - cz);
+    sx = cx_ - cx * fx_ * iz;
+    sy = cy_ - cy * fy_ * iz;
+}
+
+float ScreenProjection::near_plane() { return kNear; }
+
+const float* Renderer::depths() const {
+    return fb_ && depth_.size() >= size_t(fb_->width()) * size_t(fb_->height()) ? depth_.data() : nullptr;
 }
 
 float Renderer::depth_at(int x, int y) const {

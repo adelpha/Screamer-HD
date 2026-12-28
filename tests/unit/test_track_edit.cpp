@@ -1,11 +1,13 @@
 #include "testing.h"
 
+#include "core/gamedata.h"
 #include "core/model3d.h"
 #include "core/render3d.h"
 #include "core/track.h"
 #include "core/track_edit.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 
 // The edit mode's corner moves (core/track_edit.h) on a made-up track: two square road
@@ -540,4 +542,197 @@ TEST_CASE("track edits: a piece copied next to itself along an axis, edge on edg
     e.end_drag();
     REQUIRE(e.copy_along(e.axis(0, false), 1));
     CHECK(t.placements[5].x == 2000 + 1200);
+}
+
+TEST_CASE("track edits: what is picked as text") {
+    scr::Track t = two_pieces();
+    const auto base = t.welds;
+    scr::TrackEditor e(t, base, {});
+    const int a = corner(e, 0, 0, 1000);
+    REQUIRE(a >= 0);
+    e.select({a}, false);
+    const std::string near = e.dump_selection();
+    CHECK(near.find("piece 0 object") != std::string::npos);
+    CHECK(near.find("piece 1 object") == std::string::npos);  // (150 units away)
+    CHECK(near.find("corner " + std::to_string(a) + " piece 0 spot 0 0 1000") != std::string::npos);
+    CHECK(near.find("picked 1") != std::string::npos);
+    CHECK(near.find("\nface 0 ") != std::string::npos);
+    const std::string wide = e.dump_selection(200.0f);
+    CHECK(wide.find("piece 1 object") != std::string::npos);
+}
+
+TEST_CASE("track edits: the texture slid at picked corners or faces, kept in the file") {
+    scr::Track t = two_pieces(2000);
+    t.welds.assign(2, {});
+    scr::TrackEdits named;
+    named.track = "TEST";
+    scr::TrackEditor e(t, t.welds, named, true);
+    const int c = corner(e, 0, 1000, 0);
+    REQUIRE(c >= 0);
+    e.select({c}, false);
+    REQUIRE(e.slide_texture(8, -3));  // (whole steps; the file has sixteenths)
+    REQUIRE(e.slide_texture(1, 0));
+    REQUIRE(e.edits().ops.size() == 1);  // (slid again: added to)
+    {
+        const scr::Part& part = scr::drawn_model(t, 0).parts[0];
+        REQUIRE(part.uvs.size() >= 4);
+        CHECK((part.uvs[1] == std::array<int16_t, 2>{9, -3}));
+        CHECK((part.uvs[0] == std::array<int16_t, 2>{0, 0}));
+        CHECK((part.uvs[2] == std::array<int16_t, 2>{0, 0}));
+    }
+    scr::TrackEdits back;
+    REQUIRE(back.parse(e.edits().serialize()));
+    REQUIRE(back.ops.size() == 1);
+    CHECK(back.ops[0] == e.edits().ops[0]);
+    REQUIRE(e.slide_texture(-9, 3));
+    CHECK(e.edits().ops.empty());  // (slid back: gone)
+    // a picked face: all of its corners
+    e.clear_selection();
+    e.select_face({0, 0, 0}, false);
+    REQUIRE(e.slide_texture(0, 5));
+    const scr::Part& part = scr::drawn_model(t, 0).parts[0];
+    for (size_t v = 0; v < 4; ++v) CHECK(part.uvs[v][1] == 5);
+    REQUIRE(e.undo());
+    CHECK(e.edits().ops.empty());
+}
+
+TEST_CASE("track edits: a wall of MAP3 made flat, its texture even") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto map = scr::resolve_game_file(*dir, "GFX/MAP3H.DAT");
+    REQUIRE(map.has_value());
+    auto track = scr::load_track(*map, "MAP3");
+    REQUIRE(track.has_value());
+    scr::Track& t = *track;
+    const auto base = t.welds;
+    scr::TrackEdits named;
+    named.track = "MAP3H";
+    named.placements = t.placements.size();
+    scr::TrackEditor e(t, base, named, true);
+    // the brick building's front (placement 918: its faces facing along the object's x)
+    const int pl = 918;
+    const scr::Model& m = scr::drawn_model(t, pl);
+    REQUIRE(!m.parts.empty());
+    std::vector<int> faces;
+    for (size_t fi = 0; fi < m.parts[0].faces.size(); ++fi) {
+        const scr::Face& f = m.parts[0].faces[fi];
+        if (f.count >= 3 && std::abs(f.normal[0]) > 16000) faces.push_back(int(fi));
+    }
+    REQUIRE(faces.size() >= 10);
+    for (size_t i = 0; i < faces.size(); ++i) e.select_face({pl, 0, faces[i]}, i > 0);
+    std::string why;
+    REQUIRE(e.even_wall(&why));
+    // every corner of those faces now on one even mapping: across, a straight line of the position
+    const scr::Model& after = scr::drawn_model(t, pl);
+    const scr::Part& part = after.parts[0];
+    double worst = 0;
+    for (const int fi : faces) {
+        const scr::Face& f = part.faces[size_t(fi)];
+        for (size_t i = 0; i < f.count; ++i) {
+            const size_t v = f.vtx[i];
+            // (u against z: 126 steps over 8272 units from 127 at -4136, as the object has it)
+            const double want = 127.0 + (double(part.vertices[v].z) + 4136.0) * 126.0 / 8272.0;
+            if (part.vertices[v].x == -3102) worst = std::max(worst, std::fabs(scr::uv_at(part, v, 0) - want));
+        }
+    }
+    CHECK(worst < 0.6);
+    if (const char* out = std::getenv("SCR_WALL_OUT")) e.edits().save(out);
+}
+
+TEST_CASE("track edits: a wall of MAP3 made one face, its texture even") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto map = scr::resolve_game_file(*dir, "GFX/MAP3H.DAT");
+    REQUIRE(map.has_value());
+    auto track = scr::load_track(*map, "MAP3");
+    REQUIRE(track.has_value());
+    scr::Track& t = *track;
+    scr::TrackEdits named;
+    named.track = "MAP3H";
+    named.placements = t.placements.size();
+    if (const char* from = std::getenv("SCR_FACE_EDITS")) REQUIRE(named.load(from));  // (to look at: over someone's edits)
+    else named.corners[{918, {3102, -4448, -2068}}] = {0, -16, 0};  // (a corner along the top edge 16 units out past it)
+    scr::TrackEditor e(t, t.welds, named, true);
+    const int pl = std::getenv("SCR_FACE_PL") ? std::atoi(std::getenv("SCR_FACE_PL")) : 918;
+    const scr::Model& m = scr::drawn_model(t, pl);
+    std::vector<int> faces;
+    for (size_t fi = 0; fi < m.parts[0].faces.size(); ++fi) {
+        const scr::Face& f = m.parts[0].faces[fi], &f0 = m.parts[0].faces[std::getenv("SCR_FACE_REF") ? size_t(std::atoi(std::getenv("SCR_FACE_REF"))) : 0];
+        const bool front = pl == 918 ? std::abs(f.normal[0]) > 16000
+                                     : f.count >= 3 && f.material == f0.material &&
+                                           int64_t(f.normal[0]) * f0.normal[0] + int64_t(f.normal[1]) * f0.normal[1] + int64_t(f.normal[2]) * f0.normal[2] > int64_t(16000) * 16000;
+        if (const char* mat = std::getenv("SCR_FACE_MAT"))  // (to look at: the faces of that texture, facing as the first)
+            if (f.count >= 3 && f.material == std::atoi(mat) * 16 && std::abs(int64_t(f.normal[0]) * f0.normal[0] + int64_t(f.normal[2]) * f0.normal[2]) > int64_t(15000) * 16384) faces.push_back(int(fi));
+        if (std::getenv("SCR_FACE_MAT")) continue;
+        if (f.count >= 3 && front) faces.push_back(int(fi));
+    }
+    if (const char* list = std::getenv("SCR_FACE_LIST")) {  // (to look at: these faces instead)
+        faces.clear();
+        for (const char* c = list; *c;) {
+            faces.push_back(std::atoi(c));
+            while (*c && *c != ',') ++c;
+            if (*c) ++c;
+        }
+    }
+    for (size_t i = 0; i < faces.size(); ++i) e.select_face({pl, 0, faces[i]}, i > 0);
+    const size_t before = t.placements.size();
+    std::string why;
+    const bool made = e.even_wall(&why, true);
+    if (!made) std::fprintf(stderr, "why: %s\n", why.c_str());
+    REQUIRE(made);
+    REQUIRE(t.placements.size() == before + 1);
+    const scr::Part& flat = scr::drawn_model(t, before).parts[0];
+    if (pl == 918) CHECK(flat.vertices.size() == 4);  // (the front's four corners: the one off the edge put on it)
+    if (std::getenv("SCR_FACE_PL")) std::fprintf(stderr, "%zu faces picked; flat: %zu corners, %zu faces\n", faces.size(), flat.vertices.size(), flat.faces.size());
+    CHECK(flat.fine_uvs.size() == flat.vertices.size());
+    for (const int fi : faces) CHECK(scr::drawn_model(t, pl).parts[0].faces[size_t(fi)].count == 0);  // (put away)
+    scr::TrackEdits back;
+    REQUIRE(back.parse(e.edits().serialize()));
+    CHECK(back.ops == e.edits().ops);
+    if (const char* out = std::getenv("SCR_FACE_OUT")) e.edits().save(out);
+    if (std::getenv("SCR_FACE_PL")) return;
+    // the new face made one face again (picked from the front only): the first put away, back too
+    e.select_face({int(before), 0, 0}, false);
+    REQUIRE(e.even_wall(&why, true));
+    for (const scr::Face& f : scr::drawn_model(t, before).parts[0].faces) CHECK(f.count == 0);
+}
+
+TEST_CASE("track edits: MAP3's kerbs closed behind (backs)") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto map = scr::resolve_game_file(*dir, "GFX/MAP3H.DAT");
+    REQUIRE(map.has_value());
+    auto track = scr::load_track(*map, "MAP3");
+    REQUIRE(track.has_value());
+    scr::Track& t = *track;
+    scr::TrackEdits named;
+    named.track = "MAP3H";
+    named.placements = t.placements.size();
+    scr::TrackEditor e(t, t.welds, named, true);
+    const int pl = 1146;  // (a kerb: its top, and its side along the road of texture 23)
+    const auto count = [&](uint16_t material) {
+        int n = 0;
+        for (const scr::Face& f : scr::drawn_model(t, pl).parts[0].faces) n += f.count >= 3 && f.material == material;
+        return n;
+    };
+    const int sides = count(23 * 16);
+    REQUIRE(sides == 4);
+    int face = 0;
+    for (const scr::Face& f : scr::drawn_model(t, pl).parts[0].faces) {
+        if (f.material == 23 * 16) break;
+        ++face;
+    }
+    e.select_face({pl, 0, face}, false);
+    std::string why;
+    bool on = false;
+    REQUIRE(e.toggle_backs(&why, &on));
+    CHECK(on);
+    CHECK(count(23 * 16) == 2 * sides);  // (a back for each)
+    scr::TrackEdits back;
+    REQUIRE(back.parse(e.edits().serialize()));
+    CHECK(back.ops == e.edits().ops);
+    e.select_face({pl, 0, face}, false);
+    REQUIRE(e.toggle_backs(&why, &on));
+    CHECK(!on);
+    CHECK(count(23 * 16) == sides);
 }

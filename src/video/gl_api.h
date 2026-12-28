@@ -64,6 +64,7 @@ namespace scr::gl {
     X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, FramebufferRenderbuffer)               \
     X(PFNGLDELETERENDERBUFFERSPROC, DeleteRenderbuffers)                           X(PFNGLUNIFORM3FVPROC, Uniform3fv) X(PFNGLUNIFORM4FVPROC, Uniform4fv)                                         \
     X(PFNGLUNIFORM2UIPROC, Uniform2ui)                                         \
+    X(PFNGLUNIFORM4IVPROC, Uniform4iv)                                         \
     X(PFNGLGENSAMPLERSPROC, GenSamplers)                                       \
     X(PFNGLBINDSAMPLERPROC, BindSampler)                                       \
     X(PFNGLSAMPLERPARAMETERIPROC, SamplerParameteri)                           \

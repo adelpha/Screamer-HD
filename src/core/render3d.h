@@ -62,6 +62,11 @@ class ScreenProjection {
 public:
     ScreenProjection(const Camera& cam, const Framebuffer& fb);
     bool operator()(float x, float y, float z, float& sx, float& sy, float& iz) const;
+    // The same in two steps, for cutting a polygon at the near plane: world -> camera space
+    // (in front when cz <= -near_plane()), then camera space -> the picture.
+    void to_camera(float x, float y, float z, float& cx, float& cy, float& cz) const;
+    void to_screen(float cx, float cy, float cz, float& sx, float& sy, float& iz) const;
+    static float near_plane();
 
 private:
     Mat3 view_{};
@@ -193,6 +198,20 @@ constexpr int material_frame(int frames, int32_t animation, int32_t anim_counter
 class WorkerPool;
 struct TrackMesh;
 
+// (ours) The hardware renderer's SSAO: the track darkened where what is round it hides it.
+struct SsaoSettings {
+    bool on = false;
+    float radius = 600.0f;      // how far round each point is looked at (world units)
+    float strength = 0.9f;      // how much it darkens (0..1)
+    float power = 1.5f;         // the occlusion to this power: higher, darker in the corners
+    float bias = 12.0f;         // what is less than this nearer does not count (world units): no self-shadowing on flat ground
+    float reach = 30000.0f;     // none past this distance (faded out from 60% of it)
+    float keep_bright = 0.7f;   // how much the bright pixels (lamps, lit windows) are spared (0..1)
+    int samples = 16;           // per pixel (4..64)
+    bool show = false;          // the occlusion alone, in grey: for tuning
+    bool operator==(const SsaoSettings&) const = default;
+};
+
 // The hardware renderer: with a SceneSink set, finish() hands it the frame's triangles (screen
 // space, as the pixel filler would get them) instead of filling pixels. The batches come in
 // drawing order; within a batch the triangles are in drawing order too.
@@ -307,6 +326,9 @@ public:
     // (ours) whose headlights cast shadows: 0 none's, 1 the player's car's, 2 and 3 also the nearest 2 and 4
     // other cars', 4 all; quality 0 .. 2 (--headlight-shadows, --headlight-shadow-quality)
     virtual void set_headlight_shadows(int, int) {}
+    // (ours) the cars' shadows from the floodlights: from how many of the rows of lights on each car at most (0: none;
+    // --flood-car-shadows)
+    virtual void set_flood_car_shadows(int) {}
     // (ours) the picture of the floodlights' rig (TexturePack::load_flood_frame; null: none): the two
     // materials after the track's own
     virtual void set_flood_frame(std::shared_ptr<const FloodFrame>) {}
@@ -332,6 +354,8 @@ public:
     virtual void set_headlight_flares(float /* strength */) {}
     // (ours) How strong the glow about the textures' glow maps (_bloom) is (0: none).
     virtual void set_bloom(float /* strength */) {}
+    // (ours) Screen-space ambient occlusion over the track (SsaoSettings).
+    virtual void set_ssao(const SsaoSettings& /* settings */) {}
     // (ours) --self-shadow: the cars in their own shadows, tested from offset units off their surface (0: not)
     virtual void set_self_shadow(float /* offset */) {}
     // (ours) --fresnel: the paint's reflection head on (times its amount) and at the most glancing angle
@@ -426,6 +450,8 @@ public:
     // 1/depth of what was drawn at pixel x, y in the last finished frame (0: sky; ours, for
     // telling whether a point is hidden).
     float depth_at(int x, int y) const;
+    // The last frame's depths, a row of the picture at a time (as depth_at gives them, signed), or null.
+    const float* depths() const;
     WorkerPool* pool() { return pool_.get(); }
     // Skipped frames (a game step that is not shown): begin .. finish do nothing.
     void set_skip(bool skip) { skip_ = skip; }  // the fill threads, for other per-pixel work

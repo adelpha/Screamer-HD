@@ -355,6 +355,52 @@ TEST_CASE("textures: _light maps, read as _emit's, apart from them") {
     fs::remove_all(dir);
 }
 
+TEST_CASE("textures: a frame's maps add to the ones for all frames") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "scr_texture_allframes_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    // (texel 0 lit in the one for all frames, texel 1 in the frame's own; size 4 or 8)
+    const auto write = [&](const fs::path& p, int size, int lit, uint8_t r) {
+        scr::SurfacePtr s(SDL_CreateSurface(size, size, SDL_PIXELFORMAT_RGBA32));
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x) {
+                uint8_t* o = static_cast<uint8_t*>(s->pixels) + y * s->pitch + x * 4;
+                const bool on = y == 0 && x * 4 / size == lit;
+                o[0] = on ? r : 0;
+                o[1] = o[2] = 0;
+                o[3] = on ? 255 : 0;
+            }
+        REQUIRE(scr::save_image(s.get(), p.string()));
+    };
+    write(dir / "a_00000000000a_fullbright.png", 4, 0, 255);
+    write(dir / "a_00000000000a_f1_fullbright.png", 8, 1, 255);
+    write(dir / "a_00000000000a_emit.png", 4, 0, 200);
+    write(dir / "a_00000000000a_f1_emit.png", 4, 1, 90);
+    write(dir / "a_00000000000a_bloom.png", 4, 0, 200);
+    write(dir / "a_00000000000a_f1_bloom.png", 4, 1, 90);
+    const scr::TexturePack p = scr::TexturePack::scan(dir.string());
+    auto fb = p.load_fullbright(0xa, 1);
+    REQUIRE(fb.has_value());
+    CHECK(fb->width == 8);                  // (the frame's size)
+    CHECK(fb->pixels[3] == 255);            // the one for all frames'
+    CHECK(fb->pixels[2 * 4 + 3] == 255);    // the frame's own
+    CHECK(fb->pixels[6 * 4 + 3] == 0);
+    auto f0 = p.load_fullbright(0xa, 0);    // (no map of its own: the one for all)
+    REQUIRE(f0.has_value());
+    CHECK(f0->pixels[3] == 255);
+    CHECK(f0->pixels[4 + 3] == 0);
+    auto em = p.load_emit(0xa, 1);
+    REQUIRE(em.has_value());
+    CHECK(em->pixels[0] == 200);
+    CHECK(em->pixels[4] == 90);
+    auto bl = p.load_bloom(0xa, 1);
+    REQUIRE(bl.has_value());
+    CHECK(bl->pixels[0] == 200);
+    CHECK(bl->pixels[4] == 90);
+    fs::remove_all(dir);
+}
+
 TEST_CASE("textures: the floodlights' picture, by its track's name") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "scr_texture_floodframe_test";
