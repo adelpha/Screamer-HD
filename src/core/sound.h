@@ -68,8 +68,8 @@ public:
 };
 
 // (ours) The rain's sound, made here: a soft hiss, duller under a roof, and the patter of single drops.
-// In the car the hiss is far off, and the drops drum on the roof (dull thuds) and tap on the windscreen
-// (short and bright), more of them on the glass the faster it goes.
+// In the car the hiss is far off, and the drops patter on the roof and, brighter, on the windscreen, more
+// of them on the glass the faster it goes.
 class RainSound final : public AudioSource {
 public:
     std::atomic<float> level{0.0f};      // 0 .. 1: how loud it should be (it gets there in a moment)
@@ -79,15 +79,10 @@ public:
     void mix(float* out, int frames, int rate, float gain) override;
 
 private:
-    // a drop on the car: a tone that dies away at once
-    struct Tap {
-        float phase = 0, step = 0, loud = 0, off = 0, left = 0, right = 0;
-    };
     float white();
     void taps(float* out, int frames, int rate, float gain);
-    std::array<Tap, 24> taps_{};
-    size_t next_tap_ = 0;
-    float in_ = 0, far_[4]{}, uneven_ = 0.5f, drum_[2][2]{};
+    float in_ = 0, far_[4]{};
+    float roof_[2]{}, glass_[2]{}, body_[2][6]{};  // (inside) the drops landing, left and right, and what they sound through
     uint32_t seed_ = 0x2545f491u;
     float now_ = 0, dull_ = 0;
     float low_[2]{}, soft_[2]{}, tick_[2]{}, ring_[2]{};

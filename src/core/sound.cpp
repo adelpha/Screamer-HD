@@ -128,52 +128,47 @@ void RainSound::mix(float* out, int frames, int rate, float gain) {
         }
         in_ += (to_in - in_) * turn;
     }
-    if (in_ > 1e-3f) taps(out, frames, rate, 1.35f * gain * in_ * now_ * (1.0f - dull_));
+    if (in_ > 1e-3f) taps(out, frames, rate, gain * in_ * now_ * (1.0f - dull_));
 }
 
+// The drops on the car, after a recording in a real one: no note in it anywhere, only noise. A
+// thick bed of drops too many to tell apart, and over it single ones, each a burst of noise gone in a
+// thousandth of a second. Even up to about 2 kHz (as much in each octave), falling off above.
 void RainSound::taps(float* out, int frames, int rate, float gain) {
     const float fast = std::clamp(speed.load(), 0.0f, 1.0f), r = float(rate);
     const auto pole = [&](float hz) { return 1.0f - std::exp(-6.2831853f * hz / r); };
-    const float high = pole(650.0f), low = pole(170.0f), flutter = pole(9.0f);
-    const float on_roof = 38.0f / r, on_glass = (16.0f + 60.0f * fast) / r;
+    const float p0 = pole(35.0f), p1 = pole(260.0f), p2 = pole(1900.0f), top = pole(1900.0f + 900.0f * fast), air = pole(5000.0f), floor = pole(110.0f);
+    const float roof_off = std::exp(-1.0f / (0.0011f * r)), glass_off = std::exp(-1.0f / (0.0005f * r));
+    const float on_roof = 260.0f / r, on_glass = (180.0f + 260.0f * fast) / r;
     const auto chance = [&] { return (white() + 1.0f) * 0.5f; };
     for (int i = 0; i < frames; ++i) {
         const float c = chance();
         if (c < on_roof + on_glass) {
-            const bool roof = c < on_roof;
-            Tap& t = taps_[next_tap_];
-            next_tap_ = (next_tap_ + 1) % taps_.size();
-            const float hz = roof ? 170.0f + 260.0f * chance() : 1100.0f + 1500.0f * chance();
-            const float big = chance(), pan = 0.5f + 0.35f * white();
-            t.phase = 0.0f;
-            t.step = 6.2831853f * hz / r;
-            t.off = std::exp(-1.0f / ((roof ? 0.016f : 0.0045f) * r));
-            t.loud = (roof ? 0.34f : 0.13f + 0.05f * fast) * (0.2f + 0.8f * big * big * big);
-            t.left = std::sqrt(1.0f - pan);
-            t.right = std::sqrt(pan);
+            // (most of them small, a few large; each somewhere between left and right)
+            const float big = chance(), loud = 0.25f + 2.6f * big * big * big * big * big * big, side = chance();
+            float* const hit = c < on_roof ? roof_ : glass_;
+            hit[0] += loud * (1.0f - side);
+            hit[1] += loud * side;
         }
-        // the many too small to tell apart: the roof's drumming, never quite even
-        uneven_ += (chance() - uneven_) * flutter;
-        const float drum = 0.16f + 1.3f * std::fabs(uneven_ - 0.5f);
-        float side[2];
+        const float both = white();
         for (size_t k = 0; k < 2; ++k) {
-            const float n = white();
-            drum_[k][0] += (n - drum_[k][0]) * high;
-            drum_[k][1] += (drum_[k][0] - drum_[k][1]) * low;
-            side[k] = (drum_[k][0] - drum_[k][1]) * drum;
+            const float n = 0.6f * both + 0.8f * white();
+            const float x = n * (0.42f + roof_[k]), y = n * glass_[k];
+            roof_[k] *= roof_off;
+            glass_[k] *= glass_off;
+            // (pink: as much in each octave)
+            float* const f = body_[k];
+            const float in = x + 0.6f * y;
+            f[0] += (in - f[0]) * p0;
+            f[1] += (in - f[1]) * p1;
+            f[2] += (in - f[2]) * p2;
+            const float pink = f[0] * 2.2f + f[1] * 0.9f + f[2] * 0.42f;
+            f[3] += (pink - f[3]) * top;
+            f[4] += (f[3] - f[4]) * floor;  // (the rumble under it is the road's and the engine's)
+            // the glass's own ticks, brighter
+            f[5] += (y - f[5]) * air;
+            out[size_t(i) * 2 + k] += ((f[3] - f[4]) * 0.8f + (y - f[5]) * 0.05f + f[5] * 0.03f) * gain;
         }
-        float left = side[0], right = side[1];
-        for (Tap& t : taps_) {
-            if (t.loud < 1e-4f) continue;
-            const float s = std::sin(t.phase) * t.loud;
-            t.phase += t.step;
-            if (t.phase > 6.2831853f) t.phase -= 6.2831853f;
-            t.loud *= t.off;
-            left += s * t.left;
-            right += s * t.right;
-        }
-        out[i * 2] += left * gain;
-        out[i * 2 + 1] += right * gain;
     }
 }
 
