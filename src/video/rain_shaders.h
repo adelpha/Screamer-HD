@@ -18,9 +18,9 @@ vec3 hash3(ivec3 q) {
 }
 )";
 
-// The rain on the cars (the objects' program, before kSceneFs): beads that sit and grow, drops that
-// run with their trails (down the sides, back along the top at speed) and the flash of drops landing.
-// Laid out on each part's own faces, so that it goes with the car.
+// The rain on the cars (the objects' program, before kSceneFs): beads that sit, drops that run with
+// their trails (down the sides, back along the car at speed), drops landing, and the film of water
+// between them. Laid out on each part's own faces, so that it goes with the car.
 constexpr const char* kCarRainFunc = R"(
 #define CAR_RAIN
 in vec3 v_obj;            // where on the part, and its way out there (times 1 / z where v_plain is 0)
@@ -29,89 +29,120 @@ flat in int v_plain;
 flat in mat3 v_to_cam;    // the part's axes -> the camera's
 uniform float u_wet;      // how wet the cars are (0: dry)
 uniform float u_wet_time; // seconds (wrapped)
-uniform float u_wet_back; // how far the drops on top have been blown back (units)
+uniform vec2 u_wet_run;   // how far the running drops have gone: down the sides, back along the car (wrapped)
 uniform float u_wet_fast; // how fast it goes: 0 standing .. 1
-vec2 g_lean = vec2(0.0);  // how the water's surface leans, along the two axes of the face
+const float kRunCell = 24.0, kRunLong = 168.0;  // the running drops' lanes (GlScene wraps u_wet_run to them)
+vec2 g_lean = vec2(0.0);  // where in the drop, -1 .. 1 along the two axes of the face
 float g_bead = 0.0;       // how much of the pixel is a drop
-float g_hit = 0.0;        // and the splash of one landing
-void sitting(vec2 p, float cell, int layer, float many) {
-    p /= cell;
-    ivec2 i = ivec2(floor(p));
-    vec3 h = hash3(ivec3(i, layer));
-    float t = u_wet_time * 0.09 + h.z;
-    vec3 g = hash3(ivec3(i, layer + 20 + int(mod(floor(t), 256.0))));
-    if (g.z > many) return;
-    float age = fract(t), R = (0.13 + 0.24 * g.x * g.x) * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.85, 1.0, age));
-    vec2 q = (fract(p) - (0.38 + 0.24 * h.xy)) / max(R, 1e-3);
-    float r2 = dot(q, q);
-    if (r2 >= 1.0) return;
-    g_lean = q;
-    g_bead = max(g_bead, 1.0 - r2 * r2 * r2);
-}
-// (p.y: the way it runs)
-void running_down(vec2 p, float cell, int layer, float gone, float many) {
-    p.x /= cell;
-    int col = int(floor(p.x));
-    vec3 h = hash3(ivec3(col, 9, layer));
-    float along = (p.y - gone * (0.5 + h.x)) / (cell * 7.0) + h.y * 13.0;
-    vec3 g = hash3(ivec3(col, int(floor(along)), layer + 1));
-    if (g.z > many) return;
-    float mid = 0.5 + 0.22 * (g.x - 0.5) + 0.1 * sin(p.y * 0.11 + h.z * 30.0) + 0.05 * sin(p.y * 0.31 + h.y * 30.0);
-    float x = fract(p.x) - mid, y = (fract(along) - 0.85) * 7.0, R = 0.12 + 0.07 * g.y;
-    vec2 q = vec2(x, y > 0.0 ? y : y * 0.7) / R;
-    float r2 = dot(q, q);
-    if (r2 < 1.0) {
+float g_trail = 0.0;      // or the trail of one
+float g_hit = 0.0;        // or one landing
+float g_film = 0.0;       // the water between them: 0 .. 1, in patches
+float g_unit = 1.0;       // a pixel's size there
+void drop(vec2 q, float radius, float strong) {
+    float r = length(q), soft = clamp(1.5 * g_unit / radius, 0.12, 1.0);
+    float b = (1.0 - smoothstep(1.0 - soft, 1.0, r)) * strong;
+    if (b > g_bead) {
+        g_bead = b;
         g_lean = q;
-        g_bead = max(g_bead, 1.0 - r2 * r2 * r2);
-    } else if (y < 0.0) {
-        // its trail, thinner the further back
-        float w = R * 0.55 * (1.0 + y / 6.0), a = x / max(w, 1e-3);
-        if (w > 0.0 && abs(a) < 1.0) {
-            g_lean = vec2(a * 0.6, 0.0);
-            g_bead = max(g_bead, 0.55 * (1.0 - a * a));
-        }
     }
 }
+void sitting(vec2 p, float cell, int layer, float many, float strong) {
+    const mat2 turned = mat2(0.86, 0.51, -0.51, 0.86);  // (askew, so that they stand in no rows along the car)
+    p = turned * p / cell;
+    ivec2 i = ivec2(floor(p));
+    vec3 h = hash3(ivec3(i, layer));
+    float t = u_wet_time * 0.09375 + h.z;
+    vec3 g = hash3(ivec3(i, layer + 20 + int(mod(floor(t), 96.0))));
+    if (g.z > many) return;
+    float age = fract(t), R = (0.11 + 0.21 * g.x * g.x) * smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.85, 1.0, age));
+    if (R < 0.01) return;
+    vec2 q = fract(p) - (0.32 + 0.36 * h.xy);
+    // (not quite round)
+    float a = atan(q.y, q.x);
+    q /= R * (1.0 + 0.09 * sin(a * 2.0 + h.x * 6.3) + 0.06 * sin(a * 3.0 + h.y * 6.3));
+    if (dot(q, q) < 1.0) drop(q * turned, R * cell, strong);
+}
+// (p.y: the way it runs)
+void running(vec2 p, int layer, float gone, float many, float strong) {
+    p.x /= kRunCell;
+    int col = int(floor(p.x));
+    vec3 h = hash3(ivec3(col, 9, layer));
+    float along = (p.y - gone * (4.0 + floor(h.x * 6.0)) / 8.0) / kRunLong + h.y * 13.0;
+    vec3 g = hash3(ivec3(col, int(floor(along)) & 63, layer + 1));
+    float size = smoothstep(0.0, 0.12, many - g.z);
+    if (size <= 0.0) return;
+    float mid = 0.5 + 0.22 * (g.x - 0.5) + 0.09 * sin(p.y * 0.07 + h.z * 30.0) + 0.05 * sin(p.y * 0.19 + h.y * 30.0);
+    float x = (fract(p.x) - mid) * kRunCell, y = (fract(along) - 0.92) * kRunLong, R = (2.6 + 2.0 * g.y) * size;
+    float w = R * 0.5 * (1.0 + y / (kRunLong * 0.85));  // its trail, thinner the further back
+    if (y < 0.0 && w > 0.0) {
+        float a = abs(x) / w, soft = clamp(1.5 * g_unit / w, 0.2, 1.0);
+        g_trail = max(g_trail, (1.0 - smoothstep(1.0 - soft, 1.0 + soft * 0.3, a)) * min(1.0, w / g_unit) * strong);
+        if (g_trail > g_bead) g_lean = vec2(clamp(x / w, -1.0, 1.0) * 0.6, 0.0);
+    }
+    vec2 q = vec2(x, y > 0.0 ? y : y * 0.6) / R;
+    if (dot(q, q) < 1.0) drop(q, R, strong);
+}
+// a drop landing: a white fleck that bursts and is gone
 void landing(vec2 p, float cell, float many) {
     p /= cell;
     ivec2 i = ivec2(floor(p));
-    float t = u_wet_time * 5.0 + hash3(ivec3(i, 71)).x;
+    float t = u_wet_time * 8.0 + hash3(ivec3(i, 71)).x;
     vec3 g = hash3(ivec3(i, 72 + int(mod(floor(t), 1024.0))));
     if (g.z > many) return;
-    float age = fract(t), r = length(fract(p) - (0.35 + 0.3 * g.xy)), e = (r - 0.05 - 0.25 * age) / 0.05;
-    g_hit = max(g_hit, exp(-e * e) * (1.0 - age));
+    float age = fract(t);
+    vec2 q = (fract(p) - (0.3 + 0.4 * g.xy)) * cell;
+    float a = atan(q.y, q.x), r = length(q) / (2.0 + 7.0 * age);
+    r *= 1.0 + 0.2 * sin(a * 3.0 + g.x * 20.0) + 0.12 * sin(a * 7.0 + g.y * 20.0);
+    g_hit = max(g_hit, exp(-r * r * 1.6) * (1.0 - age) * (1.0 - age));
 }
-// The water where this pixel is: g_bead, g_hit, and n (camera space) leant by its surface.
+float patches(vec2 p, int layer) {
+    ivec2 i = ivec2(floor(p));
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash3(ivec3(i, layer)).x, hash3(ivec3(i + ivec2(1, 0), layer)).x, f.x),
+               mix(hash3(ivec3(i + ivec2(0, 1), layer)).x, hash3(ivec3(i + ivec2(1, 1), layer)).x, f.x), f.y);
+}
+// The water where this pixel is (g_...), and its two axes on the face (camera space).
 // unit: a pixel's size there; what is too fine for it is left out.
-void car_water(inout vec3 n, float iz, float unit) {
+void car_water(float iz, float unit, out vec3 across, out vec3 along) {
     vec3 at = v_plain != 0 ? v_obj : v_obj / iz, on = abs(v_obj_n);
-    float fine = 1.0 - smoothstep(1.6, 3.5, unit), coarse = 1.0 - smoothstep(4.0, 8.0, unit);
-    if (coarse <= 0.0) return;
-    vec3 across, along;
-    float many = min(u_wet, 1.5);
+    float fine = 1.0 - smoothstep(1.2, 2.6, unit), coarse = 1.0 - smoothstep(3.0, 7.0, unit);
+    g_unit = max(unit, 0.05);
+    float many = min(u_wet, 1.5), fast = smoothstep(0.1, 0.7, u_wet_fast);
     vec2 p;
-    if (on.y > on.x && on.y > on.z) {  // the top: blown back (the front is towards -z)
+    bool top = on.y > on.x * 1.2 && on.y > on.z * 0.9;
+    if (top) {  // blown back (the front is towards -z)
         across = vec3(1.0, 0.0, 0.0), along = vec3(0.0, 0.0, 1.0);
         p = at.xz;
-        running_down(p, 26.0, 1, u_wet_back, 0.35 * many);
-        if (v_obj_n.y > 0.0) landing(p, 34.0, 0.3 * many);
     } else if (on.x > on.z) {  // the sides: down, and back the faster it goes
         across = vec3(0.0, 0.0, 1.0), along = vec3(0.0, -1.0, 0.0);
-        p = vec2(at.z + at.y * 1.3 * u_wet_fast, -at.y);
-        running_down(p, 22.0, 2, u_wet_time * 22.0, 0.45 * many);
+        p = vec2(at.z, -at.y);
     } else {
         across = vec3(1.0, 0.0, 0.0), along = vec3(0.0, -1.0, 0.0);
         p = vec2(at.x, -at.y);
-        running_down(p, 22.0, 3, u_wet_time * 22.0, 0.45 * many);
     }
-    if (g_bead <= 0.0) sitting(p, 15.0, 4, 0.55 * many);
-    if (g_bead <= 0.0 && fine > 0.0) {
-        sitting(p + 5.0, 8.0, 5, 0.6 * many);
-        g_bead *= fine;
+    g_film = smoothstep(0.25, 0.75, 0.65 * patches(top ? p / vec2(38.0, 110.0) : p / vec2(38.0, 60.0), 40) + 0.35 * patches(p / vec2(13.0, 40.0), 41));
+    if (coarse > 0.0) {
+        if (top) {
+            running(p, 1, u_wet_run.y, (0.12 + 0.45 * fast) * many, coarse);
+            if (v_obj_n.y > 0.0) landing(p, 30.0, 0.4 * many);
+        } else if (on.x > on.z) {
+            running(p, 2, u_wet_run.x, 0.55 * (1.0 - fast) * many, coarse);
+            float had = g_bead + g_trail;
+            running(p.yx, 6, u_wet_run.y, 0.6 * fast * many, coarse);
+            if (g_bead + g_trail > had) {  // (its way runs along the car)
+                across = vec3(0.0, -1.0, 0.0), along = vec3(0.0, 0.0, 1.0);
+                p = p.yx;
+            }
+        } else {
+            running(p, 3, u_wet_run.x, 0.55 * many, coarse);
+        }
+        if (g_bead <= 0.0 && g_trail < 0.3) sitting(p, 23.0, 4, 0.8 * many, coarse);
+        if (g_bead <= 0.0 && g_trail < 0.3 && fine > 0.0) sitting(p + 5.0, 10.0, 5, 0.85 * many, fine);
+        g_hit *= coarse;
     }
-    g_bead *= coarse;
-    g_hit *= coarse;
-    n = normalize(n + v_to_cam * (across * g_lean.x + along * g_lean.y) * 0.75 * g_bead);
+    across = v_to_cam * across;
+    along = v_to_cam * along;
 }
 )";
 
