@@ -20,7 +20,7 @@
 //   1 options: detail, difficulty, laps, speech, music, VIEW RECORDS (ours: difficulty, laps, VIDEO,
 //     SOUND, CONTROLS, VIEW RECORDS; the detail is on VIDEO, speech and music are volumes on SOUND)
 //   2 network, 3 championship (new/resume), 4 special modes, 5 network (new/resume),
-//   6 records (the six tracks), 7 (ours) SOUND: the four volumes (Enter / left / right) and
+//   6 records (the six tracks), 7 (ours) SOUND: the volumes (Enter / left / right) and
 //   CD MUSIC / MIDI MUSIC, 8 (ours) VIDEO: fullscreen, widescreen, resolution, view distance,
 //   detail, vsync, frame limit, far models, mipmaps
 
@@ -130,6 +130,7 @@ constexpr size_t kPaintValues = size_t(kTintCars * kTintSchemes * kTintGroups);
 struct ChoiceFile {
     std::array<uint8_t, 0x460> raw{};
     std::array<int32_t, 4> volume{kVolumeMax, kVolumeMax, kVolumeMax, kVolumeMax};
+    int32_t rain_volume = kVolumeMax;  // the SOUND page's RAIN
     int32_t music_midi = 0;  // 1: the MIDI tunes on the FM synth even with the CD image there
     int32_t mirror = 0;      // 1: the chosen track (+0x004) mirrored (Menu::track 12 on)
     int32_t weighty = 0;     // 1: OPTIONS > COLLISIONS WEIGHTY (core/impacts.h)
@@ -261,6 +262,8 @@ public:
     // music volumes, 0..kVolumeMax (saved after CHOICE.DAT's own bytes).
     std::array<int, 4> volumes() const;
     void set_volumes(const std::array<int, 4>& v);
+    int rain_volume() const;  // and the rain's own
+    void set_rain_volume(int v);
     // and its CD MUSIC / MIDI MUSIC line: true plays the MIDI tunes even with the CD image there
     bool music_midi() const;
     void set_music_midi(bool midi);

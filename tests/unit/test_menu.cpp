@@ -302,6 +302,8 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     c.video.bloom = false;
     CHECK(c.video.rain);
     c.video.rain = false;
+    CHECK(c.rain_volume == 10);
+    c.rain_volume = 0;
     c.video.headlight_shadows = 4;
     c.video.headlight_quality = 0;
     c.mirror = 1;
@@ -322,7 +324,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
         CHECK(v[0] == 5);
         CHECK(v[1] == 2);  // (lighting)
     }
-    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (33 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror, headlight shadows and quality, collisions, rain
+    CHECK(std::filesystem::file_size(path) == 0x460 + 4 + 4 + (34 + scr::kPaintValues) * 4);  // 4 volumes, music, 17 VIDEO settings, the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror, headlight shadows and quality, collisions, rain and its volume
     scr::ChoiceFile d;
     REQUIRE(d.load(path.string()));
     CHECK((d.volume == std::array<int32_t, 4>{3, 0, 7, 10}));
@@ -331,6 +333,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     CHECK(d.video.lighting == 2);
     CHECK(!d.video.bloom);
     CHECK(!d.video.rain);
+    CHECK(d.rain_volume == 0);
     CHECK(d.video.headlight_shadows == 4);
     CHECK(d.video.headlight_quality == 0);
     CHECK(d.mirror == 1);
@@ -353,7 +356,8 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     CHECK(d.video.headlight_shadows == 1);  // (nor the headlights' shadows: the defaults)
     CHECK(d.video.headlight_quality == 1);
     CHECK(d.video.bloom);
-    CHECK(d.video.rain);  // (nor the rain: on)
+    CHECK(d.video.rain);  // (nor the rain: on, at full volume)
+    CHECK(d.rain_volume == 10);
     CHECK(d.mirror == 0);
     CHECK(d.weighty == 0);  // (nor the collisions after it: original)
     // only the four volumes (as the first version wrote them): CD music
@@ -380,7 +384,7 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     std::filesystem::remove(path);
 }
 
-TEST_CASE("menu: OPTIONS > SOUND sets the four volumes and the music source") {
+TEST_CASE("menu: OPTIONS > SOUND sets the volumes and the music source") {
     if (!scr::find_game_dir()) SKIP("original game data not present");
     auto a = load_menu();
     REQUIRE(a.has_value());
@@ -421,7 +425,7 @@ TEST_CASE("menu: OPTIONS > SOUND sets the four volumes and the music source") {
     // its lines: "ANNOUNCER 10" ... (one block per letter)
     int letters = 0;
     for (const auto& it : m.items) letters += it.ch != -1;
-    CHECK(letters == int(std::string("ANNOUNCER 10ENGINE 10EFFECTS 5MUSIC 10CD MUSIC").size()));
+    CHECK(letters == int(std::string("ANNOUNCER 10ENGINE 10EFFECTS 5RAIN 10MUSIC 10CD MUSIC").size()));
     press([](scr::MenuKeys& k) { k.left = true; });   // announcer 9
     press([](scr::MenuKeys& k) { k.right = true; });  // back to 10, not past it
     press([](scr::MenuKeys& k) { k.right = true; });
@@ -431,9 +435,13 @@ TEST_CASE("menu: OPTIONS > SOUND sets the four volumes and the music source") {
     press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // effects 6
     press([](scr::MenuKeys& k) { k.down = true; });
+    press([](scr::MenuKeys& k) { k.left = true; });   // rain 9
+    press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // music wraps to 0
     CHECK((m.volumes() == std::array<int, 4>{9, 9, 6, 0}));
     CHECK((m.save_choice().volume == std::array<int32_t, 4>{9, 9, 6, 0}));
+    CHECK(m.rain_volume() == 9);
+    CHECK(m.save_choice().rain_volume == 9);
     CHECK(!m.music_midi());
     press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // CD MUSIC -> MIDI MUSIC
@@ -441,7 +449,7 @@ TEST_CASE("menu: OPTIONS > SOUND sets the four volumes and the music source") {
     CHECK(m.save_choice().music_midi == 1);
     letters = 0;
     for (const auto& it : m.items) letters += it.ch != -1;
-    CHECK(letters == int(std::string("ANNOUNCER 9ENGINE 9EFFECTS 6MUSIC 0MIDI MUSIC").size()));
+    CHECK(letters == int(std::string("ANNOUNCER 9ENGINE 9EFFECTS 6RAIN 9MUSIC 0MIDI MUSIC").size()));
     press([](scr::MenuKeys& k) { k.enter = true; });  // and back
     CHECK(!m.music_midi());
     press([](scr::MenuKeys& k) { k.esc = true; });

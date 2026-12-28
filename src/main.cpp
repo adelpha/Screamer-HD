@@ -180,7 +180,7 @@ struct Options {
     int view = 2;                   // --scene drive: starting view 0..3 (F1..F4)
     bool mute = false;              // no audio device
     int sfx_volume = 100, music_volume = 70;  // 0..100
-    std::string volumes;            // --volumes A,E,F,M: the SOUND page's settings for this run
+    std::string volumes;            // --volumes A,E,F,M[,R]: the SOUND page's settings for this run
     bool music = true, speech = true;
     std::string music_source = "auto";  // cd | midi | auto (CD audio when the image is there)
     bool audio_smooth = true;       // linear interpolation (false: the driver's nearest sample)
@@ -312,7 +312,7 @@ void print_usage() {
         "  --mute               no sound\n"
         "  --sfx-volume N       sound effects volume 0..100 (default 100)\n"
         "  --music-volume N     CD music volume 0..100 (default 70)\n"
-        "  --volumes A,E,F,M    the SOUND options (0..10 each): announcer, your engine, other effects, music\n"
+        "  --volumes A,E,F,M[,R] the SOUND options (0..10 each): announcer, your engine, other effects, music, rain\n"
         "                       (default: as saved, else 10)\n"
         "  --no-music           no CD music (from the CD image: SCREAM.cue/.bin, or SCREAM.DAT/.gog as Steam and GOG ship it)\n"
         "  --no-speech          no announcer\n"
@@ -1008,6 +1008,7 @@ struct Shared {
     std::string controls_path;          // CONTROLS.INI next to CHOICE.DAT ("": not saved)
     // the SOUND page: announcer, the player's engine, other effects, music (0..kVolumeMax)
     std::array<int, 4> volumes{scr::kVolumeMax, scr::kVolumeMax, scr::kVolumeMax, scr::kVolumeMax};
+    int rain_volume = scr::kVolumeMax;  // and the rain's
     bool music_midi = false;            // and its CD MUSIC / MIDI MUSIC line
     scr::VideoSettings saved_video;     // OPTIONS > VIDEO as saved in CHOICE.DAT (not what the command line gave)
     bool back_to_menu = false;          // the race asks to return to the menu
@@ -1397,6 +1398,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     auto apply_group_volumes = [&]() {
         for (int g = 0; g < scr::kSoundGroups; ++g)
             mixer.set_group_volume(scr::SoundGroup(g), float(shared.volumes[size_t(g)]) / float(scr::kVolumeMax));
+        mixer.ambience_volume = float(shared.rain_volume) / float(scr::kVolumeMax);
     };
     apply_group_volumes();
     // The music: the CD's track, or the MIDI tune on the FM synth (OPTIONS > SOUND, ours; the
@@ -1852,6 +1854,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (auto orig = scr::resolve_game_file(*game_dir, "CONFIG/CHOICE.DAT")) choice.load(*orig);
             shared.menu->load_choice(choice);
             shared.menu->set_volumes(shared.volumes);  // as main read them (or --volumes)
+            shared.menu->set_rain_volume(shared.rain_volume);
             shared.menu->set_music_midi(shared.music_midi);
             if (kept) {
                 shared.menu->page = kept_page;
@@ -4131,9 +4134,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         start_music(scr::kCdTrackMenu, scr::kMusicMenu);
                         save_menu();
                     }
-                    if (menu->volumes() != shared.volumes) {
+                    if (menu->volumes() != shared.volumes || menu->rain_volume() != shared.rain_volume) {
                         // the SOUND page: heard (the menu's music and clicks) and saved straight away
                         shared.volumes = menu->volumes();
+                        shared.rain_volume = menu->rain_volume();
                         apply_group_volumes();
                         save_menu();
                     }
@@ -4595,6 +4599,7 @@ int main(int argc, char** argv) {
         scr::ChoiceFile choice;  // (without the file: the defaults, a NATIVE picture)
         if (choice.load(shared.choice_path)) {
             std::copy(choice.volume.begin(), choice.volume.end(), shared.volumes.begin());
+            shared.rain_volume = choice.rain_volume;
             shared.music_midi = choice.music_midi != 0;
         }
         shared.saved_video = choice.video;
@@ -4602,10 +4607,11 @@ int main(int argc, char** argv) {
     }
     if (!opt.volumes.empty()) {
         size_t i = 0;
-        for (const char* p = opt.volumes.c_str(); *p && i < shared.volumes.size(); ++i) {
+        for (const char* p = opt.volumes.c_str(); *p && i <= shared.volumes.size(); ++i) {
             char* end = nullptr;
-            shared.volumes[i] = std::clamp(int(std::strtol(p, &end, 10)), 0, scr::kVolumeMax);
+            const int v = std::clamp(int(std::strtol(p, &end, 10)), 0, scr::kVolumeMax);
             if (end == p) break;
+            (i < shared.volumes.size() ? shared.volumes[i] : shared.rain_volume) = v;
             p = *end == ',' ? end + 1 : end;
         }
     }

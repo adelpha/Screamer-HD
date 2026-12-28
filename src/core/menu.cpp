@@ -44,7 +44,8 @@ constexpr int kOwnText = 1000, kActionSound = 2000, kActionVolume = 2001, kActio
               kActionAdvanced = 2004, kActionControls = 2005, kActionKeyboard = 2006, kActionController = 2007,
               kActionBind = 2008, kActionDefaults = 2009;
 constexpr int kSoundPage = 7;
-constexpr size_t kMusicSourceLine = 4;  // the SOUND page's CD MUSIC / MIDI MUSIC
+constexpr size_t kVolumeLines[] = {0, 1, 2, 4};  // the SOUND page's announcer, engine, effects, music
+constexpr size_t kRainVolumeLine = 3, kMusicSourceLine = 5;  // the SOUND page's CD MUSIC / MIDI MUSIC
 
 // kOwnTexts (MENU.TXT has none for our pages)
 enum : int {
@@ -56,7 +57,7 @@ enum : int {
     kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure, kTxShadows, kTxShadowsSoft,
     kTxLighting, kTxLightingOn, kTxLightingLamps, kTxBloom, kTxBloomOn,
     kTxHeadShadows, kTxHeadShadowsOwn, kTxHeadShadows2, kTxHeadShadows4, kTxHeadShadowsAll,
-    kTxHeadQuality, kTxHeadQuality1, kTxHeadQuality2, kTxCollisions, kTxCollisionsWeighty, kTxRain, kTxRainOn,
+    kTxHeadQuality, kTxHeadQuality1, kTxHeadQuality2, kTxCollisions, kTxCollisionsWeighty, kTxRain, kTxRainOn, kTxRainVolume,
 };
 const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUSIC", "CD MUSIC", "MIDI MUSIC", "VIDEO",
                                  "FULLSCREEN OFF", "FULLSCREEN ON", "WIDESCREEN OFF", "WIDESCREEN ON", "RES",
@@ -74,7 +75,7 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "HEADLIGHT SHADOWS OFF", "HEADLIGHT SHADOWS OWN CAR", "HEADLIGHT SHADOWS NEAR 2",
                                  "HEADLIGHT SHADOWS NEAR 4", "HEADLIGHT SHADOWS ALL", "HEADLIGHT QUALITY LOW",
                                  "HEADLIGHT QUALITY MEDIUM", "HEADLIGHT QUALITY HIGH", "COLLISIONS ORIGINAL", "COLLISIONS WEIGHTY",
-                                 "RAIN OFF", "RAIN ON"};
+                                 "RAIN OFF", "RAIN ON", "RAIN"};
 
 // The VIDEO page's steps: view distance (times the original's far clip; 0: no limit) and the
 // frame limit (0: none).
@@ -96,9 +97,10 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
         {{28, 28, 0, 0}, {29, 29, 0, 0}, {30, 30, 0, 0}},
         {{26, 26, 0, 0}, {27, 27, 0, 0}},
         {{31, 31, 0, 0}, {32, 31, 0, 1}, {33, 31, 0, 2}, {34, 31, 0, 3}, {35, 31, 0, 4}, {36, 31, 0, 5}},
-        // 7 (ours) SOUND: the four volumes
+        // 7 (ours) SOUND: the volumes (kVolumeLines, kRainVolumeLine)
         {{kOwnText + 1, kActionVolume, kVolumeMax, kVolumeMax}, {kOwnText + 2, kActionVolume, kVolumeMax, kVolumeMax},
-         {kOwnText + 3, kActionVolume, kVolumeMax, kVolumeMax}, {kOwnText + 4, kActionVolume, kVolumeMax, kVolumeMax},
+         {kOwnText + 3, kActionVolume, kVolumeMax, kVolumeMax}, {kOwnText + kTxRainVolume, kActionVolume, kVolumeMax, kVolumeMax},
+         {kOwnText + 4, kActionVolume, kVolumeMax, kVolumeMax},
          {kOwnText + 5, 1234, 0, 1}},  // CD MUSIC / MIDI MUSIC
         // 8 (ours) VIDEO and 9 its ADVANCED page (the lines in the order of Menu::VideoLine)
         {{kOwnText + kTxFullscreen, 1234, 0, 1},
@@ -299,7 +301,7 @@ enum : int { kChampPos = 0, kChampTrack = 1, kChampTime = 2, kChampScore = 3, kC
 namespace {
 constexpr size_t kLapRecords = 0x6c, kTotalRecords = 0x24c, kRecordStride = 0x50;
 constexpr char kExtMagic[4] = {'S', 'C', 'R', 'X'};  // our settings after the original's 0x460 bytes
-constexpr size_t kExtValues = 22 + kPaintValues + 11;  // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror, the headlights' shadows and their quality, collisions, rain
+constexpr size_t kExtValues = 22 + kPaintValues + 12;  // the four volumes, music_midi, the VIDEO page (17), the paint, reflections, highlights, depth, shadows, lighting, bloom, mirror, the headlights' shadows and their quality, collisions, rain and its volume
 // (the paint of tint groups 1-3 (kPaintOld) first, after it the five settings that came next, then
 // the wheels' (group 4), so the files from before the wheels still read the same)
 constexpr size_t kPaintOld = size_t(kTintCars * kTintSchemes * 3);
@@ -309,6 +311,7 @@ constexpr size_t kBloomSlot = 22 + kPaintValues + 5;   // (ours) BLOOM: after th
 constexpr size_t kMirrorSlot = 22 + kPaintValues + 6;
 constexpr size_t kHeadShadowSlot = 22 + kPaintValues + 7;  // (each 1 more than its value; 0: not set)
 constexpr size_t kRainSlot = 22 + kPaintValues + 10;  // RAIN: 1 on, 2 off (0: a file from before it)
+constexpr size_t kRainVolumeSlot = 22 + kPaintValues + 11;  // (1 more than its value; 0: a file from before it)
 constexpr size_t kCollisionsSlot = 22 + kPaintValues + 9;  // OPTIONS > COLLISIONS: 1 original, 2 weighty (0: a file from before it)
 size_t paint_slot(size_t p) {
     const size_t cs = p / size_t(kTintGroups), g = p % size_t(kTintGroups);
@@ -383,6 +386,7 @@ bool ChoiceFile::load(const std::string& path) {
     raw = buf;
     // our settings after the original's bytes
     volume.fill(kVolumeMax);
+    rain_volume = kVolumeMax;
     music_midi = 0;
     mirror = 0;
     weighty = 0;
@@ -425,6 +429,7 @@ bool ChoiceFile::load(const std::string& path) {
                 if (i == kMirrorSlot) mirror = v ? 1 : 0;
                 if (i == kCollisionsSlot) weighty = v == 2 ? 1 : 0;
                 if (i == kRainSlot) video.rain = v != 2;
+                if (i == kRainVolumeSlot && v > 0) rain_volume = std::min(v - 1, kVolumeMax);
                 if (i == kBloomSlot) video.bloom = v != 2;  // (2 off; 0: a file from before it)
                 if (i == kHeadShadowSlot && v > 0) video.headlight_shadows = std::min(v - 1, 4);
                 if (i == kHeadShadowSlot + 1 && v > 0) video.headlight_quality = std::min(v - 1, 2);
@@ -471,6 +476,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[kCollisionsSlot] = weighty ? 2 : 1;
     ext[kBloomSlot] = video.bloom ? 1 : 2;
     ext[kRainSlot] = video.rain ? 1 : 2;
+    ext[kRainVolumeSlot] = rain_volume + 1;
     ext[kHeadShadowSlot] = video.headlight_shadows + 1;
     ext[kHeadShadowSlot + 1] = video.headlight_quality + 1;
     const int32_t count = int32_t(ext.size());
@@ -519,7 +525,8 @@ void Menu::load_choice(const ChoiceFile& c) {
     set_video(c.video);
     set_weighty(c.weighty != 0);
     paint = c.paint;
-    for (size_t i = 0; i < c.volume.size(); ++i) pages[kSoundPage][i].value = std::clamp(c.volume[i], 0, kVolumeMax);
+    for (size_t i = 0; i < c.volume.size(); ++i) pages[kSoundPage][kVolumeLines[i]].value = std::clamp(c.volume[i], 0, kVolumeMax);
+    set_rain_volume(c.rain_volume);
     pages[kSoundPage][kMusicSourceLine].value = c.music_midi ? 1 : 0;
     cars_unlocked = std::clamp(c.get(0x42c), 0, 2);
     tracks_unlocked = std::clamp(c.get(0x454), 0, 9);
@@ -548,6 +555,7 @@ ChoiceFile Menu::save_choice() const {
     c.paint = paint;
     const auto v = volumes();
     std::copy(v.begin(), v.end(), c.volume.begin());
+    c.rain_volume = rain_volume();
     c.music_midi = music_midi() ? 1 : 0;
     c.mirror = track >= kTracks ? 1 : 0;
     c.weighty = weighty() ? 1 : 0;
@@ -925,7 +933,7 @@ std::string Menu::entry_text(const Entry& e) const {
 
 std::array<int, 4> Menu::volumes() const {
     std::array<int, 4> v{};
-    for (size_t i = 0; i < v.size(); ++i) v[i] = pages[kSoundPage][i].value;
+    for (size_t i = 0; i < v.size(); ++i) v[i] = pages[kSoundPage][kVolumeLines[i]].value;
     return v;
 }
 
@@ -941,8 +949,11 @@ void Menu::set_pad_choice(int index, std::vector<std::string> names) {
 }
 
 void Menu::set_volumes(const std::array<int, 4>& v) {
-    for (size_t i = 0; i < v.size(); ++i) pages[kSoundPage][i].value = std::clamp(v[i], 0, kVolumeMax);
+    for (size_t i = 0; i < v.size(); ++i) pages[kSoundPage][kVolumeLines[i]].value = std::clamp(v[i], 0, kVolumeMax);
 }
+
+int Menu::rain_volume() const { return pages[kSoundPage][kRainVolumeLine].value; }
+void Menu::set_rain_volume(int v) { pages[kSoundPage][kRainVolumeLine].value = std::clamp(v, 0, kVolumeMax); }
 
 VideoSettings Menu::video() const {
     const auto p = [&](int line) -> const Entry& { return const_cast<Menu*>(this)->video_line(line); };

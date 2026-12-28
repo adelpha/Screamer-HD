@@ -135,7 +135,8 @@ public:
     // car, stay as they are. Changes over in a moment; false: the mix exactly as without it.
     std::atomic<bool> inside{false};
     void set_music(std::shared_ptr<AudioSource> music);
-    // (ours) A sound that goes on by itself with the effects (the rain); null: none.
+    // (ours) A sound that goes on by itself (the rain), at sfx_volume and a volume of its own; null: none.
+    std::atomic<float> ambience_volume{1.0f};
     void set_ambience(std::shared_ptr<AudioSource> sound);
     // Called on every play (sample index), for logging.
     std::function<void(int)> on_play;

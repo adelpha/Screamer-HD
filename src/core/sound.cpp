@@ -430,7 +430,7 @@ void Mixer::mix(float* const master, int frames, int rate) {
         if (mg > 0.0f) music_->mix(out, frames, rate, mg);
     }
     if (ambience_) {
-        const float g = sfx_gain * group_volume[size_t(SoundGroup::Effects)].load();
+        const float g = sfx_gain * std::clamp(ambience_volume.load(), 0.0f, 1.0f);
         if (g > 0.0f) ambience_->mix(out, frames, rate, g);
     }
     // A soft knee instead of hard clipping when many voices and the music add up.
