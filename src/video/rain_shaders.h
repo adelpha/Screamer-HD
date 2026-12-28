@@ -514,7 +514,7 @@ Drop still(vec2 at, vec2 from, float size, int layer, float many) {
     if (g.z > u_amount * many) return kNone;
     vec2 q = fract(p) - (0.3 + 0.4 * g.xy);
     float r = 0.07 + 0.16 * h.x * h.y, age = fract(t);
-    if (dot(q, q) > 0.09) return kNone;
+    if (dot(q, q) > 0.09 || dot(q, q) > 2.2 * r * r) return kNone;
     if (age > wiped(at - q / size) * kStill) return kNone;  // (it was there when the wiper came by)
     q.y *= 0.86;
     r *= 1.0 + 0.08 * sin(2.0 * atan(q.y, q.x) + h.z * 40.0) + 0.05 * sin(3.0 * atan(q.y, q.x) + h.x * 40.0);  // (not quite round)
@@ -539,14 +539,16 @@ Drop running(vec2 at, vec2 from, float size, int layer) {
         if (g.x > u_amount * 0.5) continue;
         float wander = 0.5 + (g.y - 0.5) * 0.4 + 0.07 * sin(p.y * 32.0 + h.z * 40.0);
         vec2 q = vec2(x - float(col) - wander, (fract(y) - 0.5) / kLong);
+        float trail = q.x + u_lean / fast * abs(q.y);
+        bool in_drop = dot(q, vec2(q.x, q.y * 0.64)) < 0.03;
+        if (!in_drop && abs(trail) >= 0.07) continue;
         float r = (0.09 + 0.08 * g.z) * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.8, 1.0, age)), back = -u_slide.z * q.y;
-        float since = wiped(at - q / size);
-        if (age <= since * kRun) over(d, drop_at(vec2(q.x, q.y * 0.8), max(r, 1e-4), 1.0, size));
+        if (in_drop && age <= wiped(at - q / size) * kRun) over(d, drop_at(vec2(q.x, q.y * 0.8), max(r, 1e-4), 1.0, size));
         // (beads left on the way it came, smaller the longer ago)
         float left = smoothstep(r, r + 0.1, back) * (1.0 - smoothstep(0.4, 1.4, back)) * abs(u_slide.z) * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.8, 1.0, age));
         if (left > 0.05) {
-            vec2 b = vec2(q.x + u_lean / fast * abs(q.y), (fract(p.y * size * 1.7 + h.x) - 0.5) / 1.7);
-            if (abs(b.x) < 0.07 && abs(q.y) * kLong < wiped(at) * u_slide.w * fast) over(d, drop_at(b, 0.06 * left, 1.0, size));
+            vec2 b = vec2(trail, (fract(p.y * size * 1.7 + h.x) - 0.5) / 1.7);
+            if (abs(trail) < 0.07 && abs(q.y) * kLong < wiped(at) * u_slide.w * fast) over(d, drop_at(b, 0.06 * left, 1.0, size));
         }
     }
     return d;
