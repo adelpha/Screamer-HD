@@ -3,11 +3,13 @@
 x and z, scaled to a height.
 
     py -3.14 tools/glb2obj.py model.glb OUT_DIR NAME_<key> --height 1788 --bottom -894
-        [--prefix lamp3_] [--color Glass=255,255,255] [--fullbright Glass]
+        [--prefix lamp3_] [--color Glass=255,255,255] [--fullbright Glass] [--edges Glass=0.15]
 
 Each material becomes <prefix><material>.png in OUT_DIR: its base colour texture, or a small
 picture of its base colour (--color sets it). --fullbright also writes <..>_fullbright.png
-(drawn at full brightness, unlit). Draco-compressed meshes need DracoPy (pip install DracoPy);
+(drawn at full brightness, unlit). --edges gives a material without a texture of its own a
+picture of its colour darkening towards its edges (by that much at the very edge), laid once
+across each separate piece of it (each pane of a lamp's glass). Draco-compressed meshes need DracoPy (pip install DracoPy);
 WebP pictures, Pillow.
 """
 import argparse
@@ -23,6 +25,47 @@ COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 TYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 
 
+def piece_uvs(xyz, tris):
+    # each separate piece (corners joined by triangles) mapped once across: u along its level
+    # way, v up it
+    parent = list(range(len(xyz)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for t in tris:
+        for k in (1, 2):
+            parent[find(int(t[k]))] = find(int(t[0]))
+    uv = np.full((len(xyz), 2), 0.5)
+    groups = {}
+    for i in range(len(xyz)):
+        groups.setdefault(find(i), []).append(i)
+    for g in groups.values():
+        q = xyz[g]
+        flat = q - q.mean(0)
+        _, _, vt = np.linalg.svd(flat)
+        normal = vt[2]
+        across = np.cross([0.0, 1.0, 0.0], normal)
+        if np.linalg.norm(across) < 1e-6:
+            across = vt[0]
+        across /= np.linalg.norm(across)
+        up = np.cross(normal, across)
+        if up[1] < 0:
+            up = -up
+        s, t = flat @ across, flat @ up
+        # (u across the piece at each corner's height: a tapering pane still runs edge to edge)
+        h = max(t.max() - t.min(), 1e-9)
+        for j in range(len(g)):
+            row = np.abs(t - t[j]) < 0.02 * h
+            lo, hi = s[row].min(), s[row].max()
+            uv[g[j], 0] = (s[j] - lo) / (hi - lo) if hi - lo > 1e-9 else (s[j] - s.min()) / max(s.max() - s.min(), 1e-9)
+        uv[g, 1] = 1.0 - (t - t.min()) / max(t.max() - t.min(), 1e-9)  # (as glTF's: v runs down)
+    return uv
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("glb")
@@ -33,6 +76,7 @@ def main():
     ap.add_argument("--prefix", default="")
     ap.add_argument("--color", action="append", default=[], help="Material=r,g,b")
     ap.add_argument("--fullbright", action="append", default=[])
+    ap.add_argument("--edges", action="append", default=[], help="Material=darkening at the edge (0-1)")
     a = ap.parse_args()
 
     data = open(a.glb, "rb").read()
@@ -60,6 +104,10 @@ def main():
         n = COMPONENTS[acc["type"]]
         return np.frombuffer(raw, dtype=TYPES[acc["componentType"]], count=acc["count"] * n).reshape(acc["count"], n)
 
+    edges = {}
+    for c in a.edges:
+        k, v = c.split("=")
+        edges[k] = float(v)
     colours = {}
     for c in a.color:
         k, v = c.split("=")
@@ -96,6 +144,9 @@ def main():
                 tris = accessor(p["indices"]).reshape(-1, 3).astype(np.int64) if "indices" in p else np.arange(len(xyz)).reshape(-1, 3)
                 uv = accessor(p["attributes"]["TEXCOORD_0"]).astype(np.float64) if "TEXCOORD_0" in p["attributes"] else None
             xyz = (np.c_[xyz, np.ones(len(xyz))] @ m.T)[:, :3]
+            mat_name = gltf.get("materials", [{}] * (p.get("material", 0) + 1))[p.get("material", 0)].get("name")
+            if uv is None and mat_name in edges:
+                uv = piece_uvs(xyz, tris)
             prims.append((xyz, uv, tris, p.get("material", 0)))
 
     allp = np.vstack([p[0] for p in prims])
@@ -115,7 +166,15 @@ def main():
             pic = Image.open(io.BytesIO(view(img["bufferView"]))).convert("RGBA")
         else:
             rgb = colours.get(mat.get("name"), tuple(int(round(c * 255)) for c in pbr.get("baseColorFactor", [1, 1, 1, 1])[:3]))
-            pic = Image.new("RGBA", (4, 4), rgb + (255,))
+            if mat.get("name") in edges:
+                n = 64
+                yy, xx = np.mgrid[0:n, 0:n]
+                d = np.maximum(np.abs(xx - (n - 1) / 2), np.abs(yy - (n - 1) / 2)) / ((n - 1) / 2)  # (0 middle, 1 edge)
+                k = 1.0 - edges[mat.get("name")] * np.clip((d - 0.4) / 0.6, 0, 1) ** 2
+                px = (np.array(rgb, dtype=np.float64)[None, None, :] * k[:, :, None]).round().astype(np.uint8)
+                pic = Image.fromarray(np.dstack([px, np.full((n, n), 255, np.uint8)]), "RGBA")
+            else:
+                pic = Image.new("RGBA", (4, 4), rgb + (255,))
         pic.save(os.path.join(a.out_dir, nm + ".png"))
         if mat.get("name") in a.fullbright:
             pic.save(os.path.join(a.out_dir, nm + "_fullbright.png"))
