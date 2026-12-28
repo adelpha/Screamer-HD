@@ -87,7 +87,7 @@ private:
     void taps(float* out, int frames, int rate, float gain);
     std::array<Tap, 24> taps_{};
     size_t next_tap_ = 0;
-    float in_ = 0, far_[4]{};
+    float in_ = 0, far_[4]{}, uneven_ = 0.5f, drum_[2][2]{};
     uint32_t seed_ = 0x2545f491u;
     float now_ = 0, dull_ = 0;
     float low_[2]{}, soft_[2]{}, tick_[2]{}, ring_[2]{};
@@ -168,7 +168,7 @@ private:
     // (inside) the engine and the effects each on their own, and their filters
     std::array<std::vector<float>, 2> outside_;
     float inside_now_ = 0;
-    float muffle_[2][4]{};
+    float muffle_[2][4]{}, boom_[2]{};
     void through_body(float* out, int frames, int rate);
 };
 

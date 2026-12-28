@@ -413,7 +413,7 @@ track's colours), and casts shadows; collisions keep the original. It is read wh
 
 #### Sound in the car
 
-In the driver's view the engine, the other cars and the rain are heard through the car's body: quieter
+In the cockpit view (F2) the engine, the other cars and the rain are heard through the car's body: quieter
 and duller, with the rain's drops on the roof and the windscreen. The music and the announcer stay as
 they are. `--cabin-sound off` leaves it out.
 

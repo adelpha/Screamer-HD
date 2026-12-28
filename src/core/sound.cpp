@@ -128,11 +128,13 @@ void RainSound::mix(float* out, int frames, int rate, float gain) {
         }
         in_ += (to_in - in_) * turn;
     }
-    if (in_ > 1e-3f) taps(out, frames, rate, gain * in_ * now_ * (1.0f - dull_));
+    if (in_ > 1e-3f) taps(out, frames, rate, 1.35f * gain * in_ * now_ * (1.0f - dull_));
 }
 
 void RainSound::taps(float* out, int frames, int rate, float gain) {
     const float fast = std::clamp(speed.load(), 0.0f, 1.0f), r = float(rate);
+    const auto pole = [&](float hz) { return 1.0f - std::exp(-6.2831853f * hz / r); };
+    const float high = pole(650.0f), low = pole(170.0f), flutter = pole(9.0f);
     const float on_roof = 38.0f / r, on_glass = (16.0f + 60.0f * fast) / r;
     const auto chance = [&] { return (white() + 1.0f) * 0.5f; };
     for (int i = 0; i < frames; ++i) {
@@ -150,7 +152,17 @@ void RainSound::taps(float* out, int frames, int rate, float gain) {
             t.left = std::sqrt(1.0f - pan);
             t.right = std::sqrt(pan);
         }
-        float left = 0, right = 0;
+        // the many too small to tell apart: the roof's drumming, never quite even
+        uneven_ += (chance() - uneven_) * flutter;
+        const float drum = 0.16f + 1.3f * std::fabs(uneven_ - 0.5f);
+        float side[2];
+        for (size_t k = 0; k < 2; ++k) {
+            const float n = white();
+            drum_[k][0] += (n - drum_[k][0]) * high;
+            drum_[k][1] += (drum_[k][0] - drum_[k][1]) * low;
+            side[k] = (drum_[k][0] - drum_[k][1]) * drum;
+        }
+        float left = side[0], right = side[1];
         for (Tap& t : taps_) {
             if (t.loud < 1e-4f) continue;
             const float s = std::sin(t.phase) * t.loud;
@@ -260,6 +272,7 @@ int Mixer::active_voices() const {
 // The engine and the effects (outside_) into the mix, as they come through the car's body.
 void Mixer::through_body(float* out, int frames, int rate) {
     const float to = inside.load() ? 1.0f : 0.0f, turn = 1.0f - std::exp(-1.0f / (0.06f * float(rate)));
+    const float deep = 1.0f - std::exp(-6.2831853f * 140.0f / float(rate));
     constexpr float kHz[2] = {1500.0f, 800.0f}, kGain[2] = {0.85f, 0.6f};  // (the engine, the effects)
     const float pole[2] = {1.0f - std::exp(-6.2831853f * kHz[0] / float(rate)), 1.0f - std::exp(-6.2831853f * kHz[1] / float(rate))};
     for (int i = 0; i < frames; ++i) {
@@ -270,12 +283,15 @@ void Mixer::through_body(float* out, int frames, int rate) {
                 float* m = muffle_[b] + c;
                 m[0] += (x - m[0]) * pole[b];
                 m[2] += (m[0] - m[2]) * pole[b];
-                out[size_t(i) * 2 + c] += x + (m[2] * kGain[b] - x) * inside_now_;
+                float heard = m[2] * kGain[b];
+                if (b == 0) boom_[c] += (x - boom_[c]) * deep, heard += boom_[c] * 0.35f;  // (the cabin hums along with the engine)
+                out[size_t(i) * 2 + c] += x + (heard - x) * inside_now_;
             }
     }
     if (to <= 0.0f && inside_now_ < 1e-4f) {
         inside_now_ = 0.0f;
         for (auto& bus : muffle_) std::fill(std::begin(bus), std::end(bus), 0.0f);
+        boom_[0] = boom_[1] = 0.0f;
     }
 }
 

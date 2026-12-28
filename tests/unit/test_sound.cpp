@@ -12,6 +12,7 @@
 #include "core/sound.h"
 #include "core/track.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -180,6 +181,23 @@ TEST_CASE("sound: from inside the car the engine and the effects are duller, the
     a.inside = false;
     for (int i = 0; i < 2; ++i) a.mix(x.data(), 44100, 44100), b.mix(y.data(), 44100, 44100);
     CHECK(x == y);
+    // no click as the view changes: no step from one sample to the next bigger than the sound's own
+    const auto steepest = [&](bool switching) {
+        scr::Mixer m;
+        m.set_bank(&bank);
+        m.play(1);
+        std::vector<float> all;
+        for (int i = 0; i < 100; ++i) {  // (a second, the view changed every tenth of it)
+            m.inside = switching && (i / 10) % 2 != 0;
+            std::vector<float> part(441 * 2);
+            m.mix(part.data(), 441, 44100);
+            all.insert(all.end(), part.begin(), part.end());
+        }
+        float most = 0;
+        for (size_t i = 2; i < all.size(); ++i) most = std::max(most, std::fabs(all[i] - all[i - 2]));
+        return most;
+    };
+    CHECK(steepest(true) <= steepest(false) * 1.01f);
 }
 
 TEST_CASE("sound: cue sheets of the CD image") {

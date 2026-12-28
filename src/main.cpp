@@ -3263,9 +3263,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality), hw_sink->set_flood_car_shadows(opt.flood_car_shadows);
                 renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{}, flood_frame ? flood_frame->color.width : 0, flood_frame ? flood_frame->color.height : 0);
                 if (hw_sink) hw_sink->set_flood_frame(floods_now.empty() ? nullptr : flood_frame);
-                // (ours) heard from where it is seen: in the car, or outside it
+                // (ours) heard from where it is seen: in the car (the cockpit view; the bumper is outside), or not
                 {
-                    const bool seat = opt.cabin_sound && player && !player->camera.car_visible && !freecam && !opt.attract && !(replaying && tv_camera.has_trackside());
+                    const bool seat = opt.cabin_sound && player && !player->camera.car_visible && player->camera.view == 1 && !freecam && !opt.attract;
                     mixer.inside = seat;
                     rain_sound->inside = seat;
                     if (player) rain_sound->speed = std::clamp(std::fabs(float(draw_player.speed)) / 15000.0f, 0.0f, 1.0f);
