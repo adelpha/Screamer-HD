@@ -109,7 +109,7 @@ void RainSound::mix(float* out, int frames, int rate, float gain) {
     const float ease = pole(0.6f), low = pole(350.0f), tick_off = std::exp(-1.0f / (0.004f * float(rate))), chance = 90.0f / float(rate);
     const float f0 = pole(90.0f), f1 = pole(420.0f), f2 = pole(2100.0f), f3 = pole(9500.0f), thud = pole(1500.0f), crisp = pole(2600.0f), air = pole(8000.0f);
     const float big_off = std::exp(-1.0f / (0.0018f * float(rate))), small_off = std::exp(-1.0f / (0.0006f * float(rate)));
-    const float bigs = 45.0f / float(rate), smalls = 170.0f / float(rate);
+    const float bigs = 45.0f / float(rate), smalls = 120.0f / float(rate);
     const auto dice = [&] { return (white() + 1.0f) * 0.5f; };
     for (int i = 0; i < frames; ++i) {
         now_ += (to - now_) * ease;
@@ -137,7 +137,7 @@ void RainSound::mix(float* out, int frames, int rate, float gain) {
             crisp_[c] += (tick - crisp_[c]) * crisp;
             big_[c] *= big_off;
             small_[c] *= small_off;
-            const float near_by = (thud_[c] * 0.75f + (tick - crisp_[c]) * 0.58f) * (1.0f - dull_);
+            const float near_by = (thud_[c] * 0.75f + (tick - crisp_[c]) * 0.40f) * (1.0f - dull_);
             wall_[c] += (bed + near_by - wall_[c]) * open_air;  // (a tunnel's mouth takes the top off)
             // what is heard of it in the car
             const float n = white();
