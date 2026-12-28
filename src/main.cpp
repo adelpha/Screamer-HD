@@ -1755,7 +1755,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     update_textures();
     // (ours) the pack's 3D models in place of the track's objects (core/model_replace.h)
     if (track && texture_pack) {
-        if (const int n = scr::replace_models(*track, *texture_pack)) SDL_Log("models: %d of the track's objects replaced", n);
+        if (const int n = scr::replace_models(*track, *texture_pack)) {
+            SDL_Log("models: %d of the track's objects replaced", n);
+            apply_edits();  // (the pieces the edits touch made again, from the models)
+        }
     }
     // the hardware renderer's textures for the track now, not as a stall at its first frame
     if (track && opt.hardware)
