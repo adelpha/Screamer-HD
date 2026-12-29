@@ -3911,12 +3911,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hud->draw(fb, hs, track->darken075, clock.frame_time(), clock.pow_table_row(), rear_view && player->camera.hud_view == 1 ? 2 : player->camera.hud_view,
                               radar, step);
                 }
-                if (freecam && wire) {
+                // (not on the steps that are not shown, up to 25 of them when behind: slow marks made themselves far slower)
+                if (freecam && wire && !catching_up) {
                     const scr::TrackEditor::Colors wc = scr::overlay_colors(track->palette);
                     if (wire >= 2) fb.clear(wc.shadow);
                     scr::draw_wireframe(*track, cam, fb, &renderer3d, wc, wire == 3);
                 }
-                if (freecam && editing && editor && edit_press && !edit_look && !opt.headless && window) {
+                if (freecam && editing && editor && !catching_up && edit_press && !edit_look && !opt.headless && window) {
                     // dragging what is picked: across the screen at its distance, Shift up and down,
                     // Ctrl along the ground; locked (Ctrl+R): only along the axis
                     float wx, wy, mx, my;
@@ -3953,7 +3954,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         editor->drag(dx, dy, dz);
                     }
                 }
-                if (freecam && editing && editor) {
+                if (freecam && editing && editor && !catching_up) {
                     // the edit mode's marks: what the mouse is over (Ctrl: edges), the picked, the gaps
                     float mouse_x = -1e9f, mouse_y = -1e9f;
                     if (!opt.headless && window) {

@@ -346,6 +346,7 @@ private:
     std::vector<std::array<float, 3>> auto_pos_;  // per corner: where the welding draws it
     std::vector<Mat3> rot_;                    // per placement (identity for those without corners)
     std::map<CornerKey, int> index_;           // corner by key
+    std::vector<std::vector<std::vector<int>>> corner_of_;  // per placement, part, vertex: its corner (-1: on no face)
     std::vector<std::vector<int>> selection_;
     std::vector<State> undo_, redo_;
     std::vector<FaceRef> faces_;  // picked

@@ -47,11 +47,16 @@ float dist2(const std::array<float, 3>& a, const std::array<float, 3>& b) {
     return dx * dx + dy * dy + dz * dz;
 }
 
+// std::lround for the marks' pixels, in line (a wireframe has millions).
+inline int to_pixel(float v) { return int(double(v) + (v < 0 ? -0.5 : 0.5)); }
+
 // Whether a point at 1/depth iz drawn at sx, sy is in sight: some pixel around it shows
 // something no nearer than it (with a little slack: it lies on the surfaces drawn there).
 bool in_sight(const Renderer* depth, float sx, float sy, float iz) {
     if (!depth) return true;
     const int x0 = int(std::floor(sx)), y0 = int(std::floor(sy));
+    // (mostly the pixel itself says)
+    if (depth->depth_at(x0, y0) <= iz * 1.03f) return true;
     for (int y = y0 - 1; y <= y0 + 1; ++y)
         for (int x = x0 - 1; x <= x0 + 1; ++x)
             if (depth->depth_at(x, y) <= iz * 1.03f) return true;
@@ -1130,6 +1135,7 @@ void TrackEditor::rebuild() {
     }
     corners_.clear();
     index_.clear();
+    corner_of_.assign(track_.placements.size(), {});
     rot_.resize(track_.placements.size());
     // the copies' slots: the ones they copy
     slot_.assign(track_.placements.size(), 1);
@@ -1149,6 +1155,8 @@ void TrackEditor::rebuild() {
         if (p.object < 0 || size_t(p.object) >= track_.objects.size()) continue;
         const Model& m = drawn_model(track_, pi);
         std::map<std::array<int, 3>, int> here;  // spot -> corner
+        corner_of_[pi].resize(m.parts.size());
+        for (size_t q = 0; q < m.parts.size(); ++q) corner_of_[pi][q].assign(m.parts[q].vertices.size(), -1);
         auto corner_at = [&](size_t part_index, uint16_t vi) {
             const Part& part = m.parts[part_index];
             const std::array<int, 3> spot = spot_of(part, part.vertices[vi]);
@@ -1162,6 +1170,7 @@ void TrackEditor::rebuild() {
                 corners_.push_back(c);
                 index_[{int(pi), spot}] = it->second;
             }
+            corner_of_[pi][part_index][vi] = it->second;
             auto& list = corners_[size_t(it->second)].vertices;
             const std::pair<uint16_t, uint16_t> ref{uint16_t(part_index), vi};
             if (std::find(list.begin(), list.end(), ref) == list.end()) list.push_back(ref);
@@ -1455,6 +1464,9 @@ FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float m
     float best_iz = 0;
     std::vector<std::array<float, 3>> scr;
     std::vector<char> ok;
+    std::vector<char> edited(track_.placements.size(), 0);  // (the others' corners are where the welding has them)
+    for (const auto& kv : edits_.corners)
+        if (size_t(kv.first.placement) < edited.size()) edited[size_t(kv.first.placement)] = 1;
     for (size_t pi = 0; pi < track_.placements.size(); ++pi) {
         const Placement& p = track_.placements[pi];
         if (p.object < 0 || size_t(p.object) >= track_.objects.size()) continue;
@@ -1466,12 +1478,19 @@ FaceRef TrackEditor::pick_face(const Camera& cam, const Framebuffer& fb, float m
             scr.assign(part.vertices.size(), {});
             ok.assign(part.vertices.size(), 0);
             std::vector<std::array<float, 3>> world(part.vertices.size());
+            if (pi >= corner_of_.size() || qi >= corner_of_[pi].size() || corner_of_[pi][qi].size() != part.vertices.size()) continue;
+            float left = 1e30f, right = -1e30f, top = 1e30f, bottom = -1e30f;
+            bool behind = false;
             for (size_t vi = 0; vi < part.vertices.size(); ++vi) {
-                const auto it = index_.find({int(pi), spot_of(part, part.vertices[vi])});
-                if (it == index_.end()) continue;
-                world[vi] = position(it->second);
+                const int corner = corner_of_[pi][qi][vi];
+                if (corner < 0) continue;
+                world[vi] = edited[pi] ? position(corner) : auto_pos_[size_t(corner)];
                 ok[vi] = 1 + char(project(world[vi][0], world[vi][1], world[vi][2], scr[vi][0], scr[vi][1], scr[vi][2]));
+                if (ok[vi] < 2) behind = true;
+                else left = std::min(left, scr[vi][0]), right = std::max(right, scr[vi][0]), top = std::min(top, scr[vi][1]), bottom = std::max(bottom, scr[vi][1]);
             }
+            // (all of it in front of the eye, and the mouse beside it)
+            if (!behind && (mx < left - 1 || mx > right + 1 || my < top - 1 || my > bottom + 1)) continue;
             for (size_t fi = 0; fi < part.faces.size(); ++fi) {
                 const Face& f = part.faces[fi];
                 for (size_t k = 1; k + 1 < f.count; ++k) {
@@ -2839,7 +2858,7 @@ void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Rendere
         if (steps > 8192) return;
         for (int i = 0; i <= steps; ++i) {
             const float t = float(i) / float(steps);
-            const int x = int(std::lround(x0 + (x1 - x0) * t)), y = int(std::lround(y0 + (y1 - y0) * t));
+            const int x = to_pixel(x0 + (x1 - x0) * t), y = to_pixel(y0 + (y1 - y0) * t);
             for (int k = 0; k < unit; ++k) plot(x + k, y, c);
         }
     };
@@ -2898,22 +2917,44 @@ void TrackEditor::draw_overlay(const Camera& cam, Framebuffer& fb, const Rendere
         for (const auto& [part, face] : faces_of(hover_corner)) shade(corners_[size_t(hover_corner)].placement, part, face, colors.hover);
     // the corners where pieces meet, near the eye and in sight; crowds fanned out, each with lines
     // to the corners next to it on its faces
+    std::vector<int> ends;
+    // the faces of each vertex, worked out once a part (a crowd is mostly of one piece)
+    std::map<std::pair<int, int>, std::vector<std::vector<int>>> faces_at;
+    const auto faces_of_vertex = [&](const Model& m, int placement, int part) -> const std::vector<std::vector<int>>& {
+        auto [it, fresh] = faces_at.try_emplace({placement, part});
+        if (fresh) {
+            const Part& q = m.parts[size_t(part)];
+            it->second.resize(q.vertices.size());
+            for (size_t fi = 0; fi < q.faces.size(); ++fi)
+                for (size_t i = 0; q.faces[fi].count >= 3 && i < q.faces[fi].count; ++i)
+                    if (q.faces[fi].vtx[i] < q.vertices.size()) it->second[q.faces[fi].vtx[i]].push_back(int(fi));
+        }
+        return it->second;
+    };
     for (const Mark& k : ms) {
         if (k.fanned >= 0) {
             const uint8_t c = colors.fan[size_t(k.fanned) % colors.fan.size()];
             const EditCorner& ec = corners_[size_t(k.corner)];
             const Model& m = drawn_model(track_, size_t(ec.placement));
-            for (const auto& [part_index, face] : faces_of(k.corner)) {
-                const Part& part = m.parts[size_t(part_index)];
-                const Face& f = part.faces[size_t(face)];
-                for (size_t i = 0; i < f.count; ++i) {
-                    if (spot_of(part, part.vertices[f.vtx[i]]) != ec.spot) continue;
-                    for (const size_t j : {(i + 1) % f.count, (i + f.count - 1) % f.count}) {
-                        const auto it = index_.find({ec.placement, spot_of(part, part.vertices[f.vtx[j]])});
-                        if (it == index_.end()) continue;
-                        const auto p = position(it->second);
-                        float sx, sy, iz;
-                        if (project(p[0], p[1], p[2], sx, sy, iz)) line(k.x, k.y, sx, sy, c);
+            ends.clear();
+            for (const auto& [part_index, vertex] : ec.vertices) {
+                if (part_index >= m.parts.size()) continue;
+                const Part& part = m.parts[part_index];
+                const auto& at_vertex = faces_of_vertex(m, ec.placement, part_index);
+                if (vertex >= at_vertex.size()) continue;
+                for (const int face : at_vertex[vertex]) {
+                    const Face& f = part.faces[size_t(face)];
+                    for (size_t i = 0; i < f.count; ++i) {
+                        if (spot_of(part, part.vertices[f.vtx[i]]) != ec.spot) continue;
+                        for (const size_t j : {(i + 1) % f.count, (i + f.count - 1) % f.count}) {
+                            const auto it = index_.find({ec.placement, spot_of(part, part.vertices[f.vtx[j]])});
+                            // (an edge is on two faces: once)
+                            if (it == index_.end() || std::find(ends.begin(), ends.end(), it->second) != ends.end()) continue;
+                            ends.push_back(it->second);
+                            const auto p = position(it->second);
+                            float sx, sy, iz;
+                            if (project(p[0], p[1], p[2], sx, sy, iz)) line(k.x, k.y, sx, sy, c);
+                        }
                     }
                 }
             }
@@ -2984,13 +3025,14 @@ void draw_wireframe(const Track& t, const Camera& cam, Framebuffer& fb, const Re
         const int steps = int(std::max(std::fabs(dx), std::fabs(dy)) * (t1 - t0)) + 1;
         for (int i = 0; i <= steps; ++i) {
             const float s = t0 + (t1 - t0) * float(i) / float(steps);
-            const int x = int(std::lround(ax + dx * s)), y = int(std::lround(ay + dy * s));
+            const int x = to_pixel(ax + dx * s), y = to_pixel(ay + dy * s);
             if (x < 0 || y < 0 || x >= w || y >= h) continue;
             if (!see_through && !in_sight(depth, float(x), float(y), az + (bz - az) * s)) continue;
             fb.at(x, y) = c;
         }
     };
     std::vector<std::array<float, 3>> pos;
+    std::vector<std::pair<uint32_t, uint32_t>> sides;
     for (size_t pi = 0; pi < t.placements.size(); ++pi) {
         const Placement& p = t.placements[pi];
         if (p.object < 0 || size_t(p.object) >= t.objects.size()) continue;
@@ -3017,20 +3059,24 @@ void draw_wireframe(const Track& t, const Camera& cam, Framebuffer& fb, const Re
                 q = turn(r, q[0], q[1], q[2]);
                 q = {q[0] + float(p.x), q[1] + float(p.y), q[2] + float(p.z)};
             }
-            std::set<std::pair<uint16_t, uint16_t>> done;
+            const uint8_t c = special ? colors.hover : colors.corner;
+            // each edge once: its corners, lower first, and as the first face has them
+            sides.clear();
             for (const Face& f : part.faces) {
                 if (f.count < 3) continue;
-                const uint8_t c = special ? colors.hover : colors.corner;
                 for (size_t i = 0; i < f.count; ++i) {
                     const uint16_t a = f.vtx[i], b = f.vtx[(i + 1) % f.count];
-                    if (a >= pos.size() || b >= pos.size() || !done.insert({std::min(a, b), std::max(a, b)}).second) continue;
-                    line(pos[a], pos[b], c);
+                    if (a >= pos.size() || b >= pos.size()) continue;
+                    sides.push_back({uint32_t(std::min(a, b)) << 16 | std::max(a, b), uint32_t(a) << 16 | b});
                 }
                 // (a bent face is drawn as triangles round its first corner)
                 if (f.folded)
                     for (size_t i = 2; i + 1 < f.count; ++i)
                         if (f.vtx[0] < pos.size() && f.vtx[i] < pos.size()) line(pos[f.vtx[0]], pos[f.vtx[i]], c);
             }
+            std::stable_sort(sides.begin(), sides.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (size_t i = 0; i < sides.size(); ++i)
+                if (i == 0 || sides[i].first != sides[i - 1].first) line(pos[sides[i].second >> 16], pos[sides[i].second & 0xffff], c);
         }
     }
 }
