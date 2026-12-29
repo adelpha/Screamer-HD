@@ -261,7 +261,7 @@ void Mixer::start(Voice& v, int sample) {
     v.segment = f.loop_leng != 0;
 }
 
-int Mixer::play(int sample, SoundGroup group) {
+int Mixer::play(int sample, SoundGroup group, bool on_body) {
     std::lock_guard lock(mutex_);
     if (!bank_ || sample < 0 || size_t(sample) >= bank_->fx.size() || bank_->fx[size_t(sample)].data.empty()) return -1;
     for (size_t i = 0; i < voices_.size(); ++i) {
@@ -269,6 +269,7 @@ int Mixer::play(int sample, SoundGroup group) {
         if (v.sample >= 0) continue;
         start(v, sample);
         v.group = group;
+        v.on_body = on_body;
         generation_ = (generation_ + 1) & 0x07ffffff;
         v.generation = generation_;
         if (on_play) on_play(sample);
@@ -332,18 +333,19 @@ int Mixer::active_voices() const {
 void Mixer::through_body(float* out, int frames, int rate) {
     const float to = inside.load() ? 1.0f : 0.0f, turn = 1.0f - std::exp(-1.0f / (0.06f * float(rate)));
     const float deep = 1.0f - std::exp(-6.2831853f * 140.0f / float(rate));
-    constexpr float kHz[2] = {1500.0f, 800.0f}, kGain[2] = {0.85f, 0.6f};  // (the engine, the effects)
-    const float pole[2] = {1.0f - std::exp(-6.2831853f * kHz[0] / float(rate)), 1.0f - std::exp(-6.2831853f * kHz[1] / float(rate))};
+    constexpr float kHz[3] = {1500.0f, 800.0f, 1500.0f}, kGain[3] = {1.2f, 0.6f, 1.15f};  // (the engine, the effects, the knocks)
+    float pole[3];
+    for (size_t b = 0; b < 3; ++b) pole[b] = 1.0f - std::exp(-6.2831853f * kHz[b] / float(rate));
     for (int i = 0; i < frames; ++i) {
         inside_now_ += (to - inside_now_) * turn;
-        for (size_t b = 0; b < 2; ++b)
+        for (size_t b = 0; b < 3; ++b)
             for (size_t c = 0; c < 2; ++c) {
                 const float x = outside_[b][size_t(i) * 2 + c];
                 float* m = muffle_[b] + c;
                 m[0] += (x - m[0]) * pole[b];
                 m[2] += (m[0] - m[2]) * pole[b];
                 float heard = m[2] * kGain[b];
-                if (b == 0) boom_[c] += (x - boom_[c]) * deep, heard += boom_[c] * 0.35f;  // (the cabin hums along with the engine)
+                if (b == 0) boom_[c] += (x - boom_[c]) * deep, heard += boom_[c] * 0.5f;  // (the cabin hums along with the engine)
                 out[size_t(i) * 2 + c] += x + (heard - x) * inside_now_;
             }
     }
@@ -367,7 +369,7 @@ void Mixer::mix(float* const master, int frames, int rate) {
     if (bank_ && sfx_gain > 0.0f) {
         for (Voice& v : voices_) {
             if (v.sample < 0) continue;
-            out = body && v.group == SoundGroup::Engine ? outside_[0].data() : body && v.group == SoundGroup::Effects ? outside_[1].data() : master;
+            out = body && v.group == SoundGroup::Engine ? outside_[0].data() : body && v.group == SoundGroup::Effects ? outside_[v.on_body ? 2 : 1].data() : master;
             const float gain = float(v.volume) / 32767.0f * sfx_gain * group_volume[size_t(v.group)].load();
             float gl = gain, gr = gain;
             if (v.use_pan) {

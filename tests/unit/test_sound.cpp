@@ -155,11 +155,11 @@ TEST_CASE("sound: volume groups scale their voices and leave the others alone") 
 
 TEST_CASE("sound: from inside the car the engine and the effects are duller, the announcer is not") {
     const scr::SoundBank bank = test_bank();
-    const auto loud = [&](scr::SoundGroup group, bool inside) {
+    const auto loud = [&](scr::SoundGroup group, bool inside, bool on_body = false) {
         scr::Mixer m;
         m.set_bank(&bank);
         m.inside = inside;
-        m.play(1, group);  // (a 1.1 kHz square wave)
+        m.play(1, group, on_body);  // (a 1.1 kHz square wave)
         std::vector<float> out(44100 * 2);
         m.mix(out.data(), 44100, 44100);
         double sum = 0;
@@ -169,7 +169,11 @@ TEST_CASE("sound: from inside the car the engine and the effects are duller, the
     const double open = loud(scr::SoundGroup::Effects, false);
     CHECK(open > 0.1);
     CHECK(loud(scr::SoundGroup::Announcer, true) == loud(scr::SoundGroup::Announcer, false));
-    CHECK(loud(scr::SoundGroup::Engine, true) < open * 0.7);
+    CHECK(loud(scr::SoundGroup::Engine, true) < open * 0.9);
+    // (what hits the car is carried in by its body: louder than what goes on around it)
+    CHECK(loud(scr::SoundGroup::Effects, false, true) == open);
+    CHECK(loud(scr::SoundGroup::Effects, true, true) > loud(scr::SoundGroup::Effects, true) * 1.4);
+    CHECK(loud(scr::SoundGroup::Effects, true, true) < open * 0.9);
     CHECK(loud(scr::SoundGroup::Effects, true) < loud(scr::SoundGroup::Engine, true));
     // and out of the car again it is the same mix as before
     scr::Mixer a, b;

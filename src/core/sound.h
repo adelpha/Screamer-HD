@@ -109,7 +109,8 @@ public:
 
     // sfx_play: starts a sample with its SOUND_FX settings; returns a handle, -1 if none free.
     // The group only picks the volume setting it is mixed at (sfx_play_continue keeps it).
-    int play(int sample, SoundGroup group = SoundGroup::Effects);
+    // on_body (ours): something hits the player's own car, which carries it to who sits in it (inside).
+    int play(int sample, SoundGroup group = SoundGroup::Effects, bool on_body = false);
     // sfx_stop: returns -1 (what the game stores back into its handle).
     int stop(int handle);
     void stop_all();
@@ -131,7 +132,7 @@ public:
     void set_group_volume(SoundGroup g, float v) { group_volume[size_t(g)] = std::clamp(v, 0.0f, 1.0f); }
     std::atomic<bool> smooth{true};
     // (ours) Heard from inside the car (the driver's view): the engine and the effects through its
-    // body, quieter and duller, the effects the most. The announcer and the music, which are in the
+    // body, duller, and quieter but for what hits the car itself; the other effects the most. The announcer and the music, which are in the
     // car, stay as they are. Changes over in a moment; false: the mix exactly as without it.
     std::atomic<bool> inside{false};
     void set_music(std::shared_ptr<AudioSource> music);
@@ -155,6 +156,7 @@ private:
         int loops_left = 0;    // -1 forever
         bool segment = false;  // loops the loop_start..loop_leng segment
         SoundGroup group = SoundGroup::Effects;
+        bool on_body = false;
     };
     Voice* voice(int handle);
     const Voice* voice(int handle) const;
@@ -165,10 +167,10 @@ private:
     std::array<Voice, kVoices> voices_{};
     uint32_t generation_ = 0;
     std::shared_ptr<AudioSource> music_, ambience_;
-    // (inside) the engine and the effects each on their own, and their filters
-    std::array<std::vector<float>, 2> outside_;
+    // (inside) the engine, the effects and the knocks on the car each on their own, and their filters
+    std::array<std::vector<float>, 3> outside_;
     float inside_now_ = 0;
-    float muffle_[2][4]{}, boom_[2]{};
+    float muffle_[3][4]{}, boom_[2]{};
     void through_body(float* out, int frames, int rate);
 };
 
