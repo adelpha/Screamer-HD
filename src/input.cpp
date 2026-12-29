@@ -35,8 +35,8 @@ const SDL_Scancode kDosToSdl[0x59] = {
 };
 
 const char* const kActionNames[kActionCount] = {"ACCELERATE", "BRAKE", "STEER LEFT", "STEER RIGHT",
-                                                "GEAR UP", "GEAR DOWN", "LOOK BACK"};
-const char* const kActionKeys[kActionCount] = {"accel", "brake", "left", "right", "gearup", "geardown", "lookback"};
+                                                "GEAR UP", "GEAR DOWN", "LOOK BACK", "HEADLIGHTS"};
+const char* const kActionKeys[kActionCount] = {"accel", "brake", "left", "right", "gearup", "geardown", "lookback", "headlights"};
 const char* const kKinds[] = {"none", "key", "padbutton", "padaxis", "joybutton", "joyaxis", "joyhat"};
 
 Bind key(SDL_Scancode sc) {
@@ -78,7 +78,7 @@ constexpr int kCaptureAxis = 16000;  // an axis moved this far from where it res
 
 const char* action_name(int a) { return a >= 0 && a < kActionCount ? kActionNames[a] : ""; }
 const char* action_short(int a) {
-    static const char* const kShort[kActionCount] = {"ACCEL", "BRAKE", "LEFT", "RIGHT", "GEAR UP", "GEAR DOWN", "LOOK BACK"};
+    static const char* const kShort[kActionCount] = {"ACCEL", "BRAKE", "LEFT", "RIGHT", "GEAR UP", "GEAR DOWN", "LOOK BACK", "LIGHTS"};
     return a >= 0 && a < kActionCount ? kShort[a] : "";
 }
 
@@ -156,6 +156,7 @@ Bindings Bindings::defaults() {
     b.keys[kGearUp] = {key(SDL_SCANCODE_PAGEUP), {}};
     b.keys[kGearDown] = {key(SDL_SCANCODE_PAGEDOWN), {}};
     b.keys[kLookBack] = {key(SDL_SCANCODE_B), {}};
+    b.keys[kHeadlights] = {key(SDL_SCANCODE_H), {}};
     b.pad[kAccel] = {pad_axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1), {}};
     b.pad[kBrake] = {pad_axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1), {}};
     b.pad[kSteerLeft] = {pad_axis(SDL_GAMEPAD_AXIS_LEFTX, -1), pad_button(SDL_GAMEPAD_BUTTON_DPAD_LEFT)};
@@ -186,6 +187,7 @@ void Bindings::import_original(const ControlsFile& f) {
 bool Bindings::load(const std::string& path) {
     std::ifstream f(path);
     if (!f) return false;
+    bool lights = false;
     std::string line;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -207,6 +209,7 @@ bool Bindings::load(const std::string& path) {
         for (int i = 0; i < kActionCount; ++i)
             if (act == kActionKeys[i]) a = i;
         if (a < 0) continue;
+        lights = lights || a == kHeadlights;
         Bind* b = nullptr;
         if (slot == "key1") b = &keys[size_t(a)][0];
         else if (slot == "key2") b = &keys[size_t(a)][1];
@@ -224,6 +227,11 @@ bool Bindings::load(const std::string& path) {
         nb.digital = digital != 0;
         *b = nb;
     }
+    // (a file from before the headlights: their default key only if nothing else has it)
+    if (!lights)
+        for (int a = 0; a < kActionCount; ++a)
+            for (const Bind& b : keys[size_t(a)])
+                if (a != kHeadlights && same_input(b, keys[kHeadlights][0])) keys[kHeadlights][0] = {};
     return true;
 }
 
@@ -543,13 +551,15 @@ ControlsFile Input::replay_controls() const {
     return f;
 }
 
-bool Input::look_back() const {
-    for (const Bind& b : bindings.keys[kLookBack])
+bool Input::action_held(Action a) const {
+    for (const Bind& b : bindings.keys[size_t(a)])
         if (bind_held(b)) return true;
-    for (const Bind& b : bindings.pad[kLookBack])
+    for (const Bind& b : bindings.pad[size_t(a)])
         if (bind_held(b)) return true;
     return false;
 }
+bool Input::look_back() const { return action_held(kLookBack); }
+bool Input::headlights() const { return action_held(kHeadlights); }
 
 Input::Nav Input::pad_nav() const {
     Nav n;

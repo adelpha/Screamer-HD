@@ -334,11 +334,11 @@ void RaceAudio::update(const Race& race, float frame_time) {
         skid_ = mixer_->stop(skid_);
     }
     if (car.crash_sound) {
-        mixer_->play(kDentOne);
+        mixer_->play(kDentOne, SoundGroup::Effects, true);
         queue_add(9, 3, 0.5f);
     }
-    if (car.wall_sound && mixer_->sample_of(wall_) != kWall) wall_ = mixer_->play(kWall);
-    if (race.cpu_hit_sound) mixer_->play(kCrash);
+    if (car.wall_sound && mixer_->sample_of(wall_) != kWall) wall_ = mixer_->play(kWall, SoundGroup::Effects, true);
+    if (race.cpu_hit_sound) mixer_->play(kCrash, SoundGroup::Effects, true);
     // The CPU cars, heard from where the player was at the end of the last frame.
     cpu_engines(race);
     if (!race.started) {

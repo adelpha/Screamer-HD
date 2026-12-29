@@ -87,6 +87,9 @@ struct Options {
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
     float sun_disc = 1.0f;          // --sun <strength>|on|off: the sun drawn in the sky (hardware renderer)
     float brake_glow = 0.5f;        // --brake-glow <strength>|off: a glow about the cars' lit brake lights (hardware renderer)
+    bool cabin_sound = true;        // --cabin-sound on|off: in the driver's view the sounds outside are muffled (Mixer::inside)
+    bool rain_on = true;            // OPTIONS > VIDEO > ADVANCED > RAIN: on the tracks that have it (hardware renderer)
+    float rain = -1.0f;             // --rain on|off|S: how hard, on any track (-1: as the track has it, SUNS.TXT)
     float headlight_flares = 1.0f;  // --headlight-flares <strength>|on|off: lens flares about headlights facing the camera (hardware renderer)
     bool bake_all = false;          // --bake-all: bake every track's light (both details, mirrored too) and quit
     std::string bake_dir;           // --bake-dir DIR: where the baked light is kept (headless runs too; default: the user's LIGHTMAPS)
@@ -177,7 +180,7 @@ struct Options {
     int view = 2;                   // --scene drive: starting view 0..3 (F1..F4)
     bool mute = false;              // no audio device
     int sfx_volume = 100, music_volume = 70;  // 0..100
-    std::string volumes;            // --volumes A,E,F,M: the SOUND page's settings for this run
+    std::string volumes;            // --volumes A,E,F,M[,R]: the SOUND page's settings for this run
     bool music = true, speech = true;
     std::string music_source = "auto";  // cd | midi | auto (CD audio when the image is there)
     bool audio_smooth = true;       // linear interpolation (false: the driver's nearest sample)
@@ -286,6 +289,9 @@ void print_usage() {
         "  --headlight-reach N  how far the headlights reach, in track units (default 18000)\n"
         "  --flood-car-shadows off|N  the cars' shadows from the floodlights (LIGHTS.TXT), from at most N of the\n"
         "                       rows of lights on each car, one shadow a row (hardware renderer, default 3)\n"
+        "  --cabin-sound on|off  in the driver's view, the sounds outside the car muffled (default on)\n"
+        "  --rain on|off|S      rain on any track, S times as hard up to 2 (hardware renderer; default: on MAP3 alone, or as\n"
+        "                       SUNS.TXT has it)\n"
         "  --headlight-flares on|off|S  lens flares about the headlights that face you, S times as strong (default on)\n"
         "  --bloom on|off|S     the glow about the textures' glow maps (_bloom), S times as strong (hardware renderer, default on)\n"
         "  --lighting on|off|lamps|S  lit by the sun (with the track's own shadows), the sky and lamps where\n"
@@ -306,7 +312,7 @@ void print_usage() {
         "  --mute               no sound\n"
         "  --sfx-volume N       sound effects volume 0..100 (default 100)\n"
         "  --music-volume N     CD music volume 0..100 (default 70)\n"
-        "  --volumes A,E,F,M    the SOUND options (0..10 each): announcer, your engine, other effects, music\n"
+        "  --volumes A,E,F,M[,R] the SOUND options (0..10 each): announcer, your engine, other effects, music, rain\n"
         "                       (default: as saved, else 10)\n"
         "  --no-music           no CD music (from the CD image: SCREAM.cue/.bin, or SCREAM.DAT/.gog as Steam and GOG ship it)\n"
         "  --no-speech          no announcer\n"
@@ -533,6 +539,12 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--bloom") {
             const std::string v = next("--bloom");
             o.bloom = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
+        } else if (a == "--cabin-sound") {
+            o.cabin_sound = std::string(next("--cabin-sound")) != "off";
+        } else if (a == "--rain") {
+            const std::string v = next("--rain");
+            o.rain = v == "off" ? 0.0f : v == "on" ? 1.0f : std::clamp(float(std::atof(v.c_str())), 0.0f, 2.0f);
+            o.rain_on = o.rain > 0.0f;
         } else if (a == "--headlight-flares") {
             const std::string v = next("--headlight-flares");
             o.headlight_flares = v == "off" ? 0.0f : v == "on" ? 1.0f : std::max(0.0f, float(std::atof(v.c_str())));
@@ -785,6 +797,7 @@ scr::VideoSettings video_from(const Options& o) {
     v.shadows = o.quality.shadows;
     v.lighting = o.lighting <= 0.0f ? 0 : o.lamps_only ? 2 : 1;
     v.bloom = o.bloom > 0.0f;
+    v.rain = o.rain_on;
     v.headlight_shadows = o.headlight_shadows;
     v.headlight_quality = o.headlight_quality;
     v.pure_depth = o.pure_depth;
@@ -826,6 +839,7 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
         o.lamps_only = v.lighting == 2;
     }
     if (take("--depth")) o.pure_depth = v.pure_depth;
+    if (take("--rain")) o.rain_on = v.rain;
     if (take("--bloom")) o.bloom = v.bloom ? 1.0f : 0.0f;
     if (take("--headlight-shadows")) o.headlight_shadows = v.headlight_shadows;
     if (take("--headlight-shadow-quality")) o.headlight_quality = v.headlight_quality;
@@ -994,6 +1008,7 @@ struct Shared {
     std::string controls_path;          // CONTROLS.INI next to CHOICE.DAT ("": not saved)
     // the SOUND page: announcer, the player's engine, other effects, music (0..kVolumeMax)
     std::array<int, 4> volumes{scr::kVolumeMax, scr::kVolumeMax, scr::kVolumeMax, scr::kVolumeMax};
+    int rain_volume = scr::kVolumeMax;  // and the rain's
     bool music_midi = false;            // and its CD MUSIC / MIDI MUSIC line
     scr::VideoSettings saved_video;     // OPTIONS > VIDEO as saved in CHOICE.DAT (not what the command line gave)
     bool back_to_menu = false;          // the race asks to return to the menu
@@ -1383,6 +1398,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     auto apply_group_volumes = [&]() {
         for (int g = 0; g < scr::kSoundGroups; ++g)
             mixer.set_group_volume(scr::SoundGroup(g), float(shared.volumes[size_t(g)]) / float(scr::kVolumeMax));
+        mixer.ambience_volume = float(shared.rain_volume) / float(scr::kVolumeMax);
     };
     apply_group_volumes();
     // The music: the CD's track, or the MIDI tune on the FM synth (OPTIONS > SOUND, ours; the
@@ -1499,8 +1515,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             }
             player->race.start(*track, setup, cpu_setups);
             if (replaying) {
-                // replay_start_playback: the trackside cameras of MAPnRPL.SPL (view 3)
-                if (auto a = scr::Archive::open(*data))
+                // replay_start_playback: the trackside cameras of MAPnRPL.SPL (view 3); with --view (ours) that view instead
+                if (auto a = opt.was_given("--view") ? std::nullopt : scr::Archive::open(*data))
                     if (auto spl = a->read(opt.track + "RPL.SPL")) tv_camera.load_trackside(scr::parse_splines(*spl));
             }
             if (opt.attract) {
@@ -1607,19 +1623,22 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // mode's N puts it where the camera looks, kept in SUNS.TXT beside CHOICE.DAT. A line of it:
     // the track, towards the sun (x y z), how strong, then its colour (red green blue, 0-255) if wanted,
     // then "moon" or "sun" if wanted (what the sky shows there; the night track's is a moon), then
-    // "ambient" and a colour (red green blue, 1 1 1 as it is) for the light from all round if wanted.
+    // "ambient" and a colour (red green blue, 1 1 1 as it is) for the light from all round if wanted,
+    // then "rain" and how hard it rains there (0 none, 1 the usual, up to 2) if not as here below.
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
         float rgb[3] = {255.0f, 245.0f, 224.0f};  // (the usual warm white)
         bool moon = false;
         float ambient[3] = {1.0f, 1.0f, 1.0f};  // (the hardware renderer's lighting: sky and ground light times this)
+        float rain = 0.0f;
     };
     std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
                                     {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
-                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f}},
+                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f, {255.0f, 245.0f, 224.0f}, false, {1.0f, 1.0f, 1.0f}, 1.0f}},
                                     {"MAP4", {-0.836097f, 0.52213f, -0.168293f, 0.25f, {255.0f, 245.0f, 224.0f}, true, {0.5f, 0.55f, 0.7f}}},  // (the night track: a moon, about 31 degrees up, where StOo put it)
                                     {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f}},
                                     {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f}}};
+    const std::map<std::string, Sun> usual_suns = suns;
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
@@ -1630,6 +1649,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (!(words >> name >> s.x >> s.y >> s.z >> s.strength)) continue;
             if (const auto known = suns.find(name); known != suns.end()) {
                 s.moon = known->second.moon;
+                s.rain = known->second.rain;
                 std::copy(std::begin(known->second.ambient), std::end(known->second.ambient), s.ambient);
             }
             float rgb[3];
@@ -1637,6 +1657,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 for (int i = 0; i < 3; ++i) s.rgb[i] = std::clamp(rgb[i], 0.0f, 1000.0f);
             for (std::string kind; words >> kind;) {
                 if (kind == "moon" || kind == "sun") s.moon = kind == "moon";
+                if (float r; kind == "rain" && words >> r) s.rain = std::clamp(r, 0.0f, 2.0f);
                 float a[3];
                 if (kind == "ambient" && words >> a[0] >> a[1] >> a[2])
                     for (int i = 0; i < 3; ++i) s.ambient[i] = std::clamp(a[i], 0.0f, 4.0f);
@@ -1644,12 +1665,18 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             suns[name] = s;
         }
     }
+    // (ours) how hard it rains on this track, and its sound (in the mix with the effects)
+    const auto rain_here = [&]() { return !opt.hardware || !opt.rain_on ? 0.0f : opt.rain >= 0.0f ? opt.rain : suns[opt.track].rain; };
+    const auto rain_sound = std::make_shared<scr::RainSound>();
+    mixer.set_ambience(rain_sound);
     const auto save_suns = [&]() {
         if (suns_path.empty()) return;
         std::ofstream out(suns_path);
         for (const auto& [name, s] : suns) {
             out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << ' ' << s.rgb[0] << ' ' << s.rgb[1] << ' ' << s.rgb[2] << (s.moon ? " moon" : "");
             if (s.ambient[0] != 1.0f || s.ambient[1] != 1.0f || s.ambient[2] != 1.0f) out << " ambient " << s.ambient[0] << ' ' << s.ambient[1] << ' ' << s.ambient[2];
+            const auto usual = usual_suns.find(name);
+            if (s.rain != (usual != usual_suns.end() ? usual->second.rain : 0.0f)) out << " rain " << s.rain;
             out << '\n';
         }
     };
@@ -1827,6 +1854,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (auto orig = scr::resolve_game_file(*game_dir, "CONFIG/CHOICE.DAT")) choice.load(*orig);
             shared.menu->load_choice(choice);
             shared.menu->set_volumes(shared.volumes);  // as main read them (or --volumes)
+            shared.menu->set_rain_volume(shared.rain_volume);
             shared.menu->set_music_midi(shared.music_midi);
             if (kept) {
                 shared.menu->page = kept_page;
@@ -2067,6 +2095,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // camera flies about (WASD, Q/E or Space/C up and down, mouse or arrow keys to look,
     // Shift faster, Ctrl slower). F8 or Esc puts everything back.
     bool freecam = false;
+    // (ours) the player's headlights: on to begin with on the night track, then as the HEADLIGHTS key has
+    // them, on any track (the picture only). --hold headlights: the other way round from the start
+    bool head_on = (opt.track == "MAP4") != (opt.hold.find("headlights") != std::string::npos), head_key = false;
     bool rear_view = false;  // B (or the pad's right shoulder) held in a race: looking back (ours)
     float fc_x = 0, fc_y = 0, fc_z = 0, fc_yaw = 0, fc_pitch = 0;  // angles in 2048 units
     float fc_saved_sfx = 0, fc_saved_music = 0;
@@ -3209,6 +3240,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 // pad's right shoulder, or their bindings) is held the camera faces the other way. In the chase
                 // views it also goes to the other side of the car, so the car is seen from the
                 // front with what follows it behind.
+                {
+                    const bool held = input.headlights();
+                    if (held && !head_key && player && !freecam && !paused && !menu && prompt < 0 && !opt.attract) head_on = !head_on;
+                    head_key = held;
+                }
                 rear_view = false;
                 if (player && !freecam && !opt.attract && !(replaying && tv_camera.has_trackside())) {
                     rear_view = input.look_back() || opt.hold.find("rear") != std::string::npos;
@@ -3238,6 +3274,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 if (hw_sink) hw_sink->set_headlight_reach(opt.headlight_reach), hw_sink->set_headlight_shadows(opt.headlight_shadows, opt.headlight_quality), hw_sink->set_flood_car_shadows(opt.flood_car_shadows);
                 renderer3d.set_flood_lights(hw_sink ? floods_now : std::vector<scr::FloodLight>{}, flood_frame ? flood_frame->color.width : 0, flood_frame ? flood_frame->color.height : 0);
                 if (hw_sink) hw_sink->set_flood_frame(floods_now.empty() ? nullptr : flood_frame);
+                // (ours) heard from where it is seen: in the car (the cockpit view; the bumper is outside), or not
+                {
+                    const bool seat = opt.cabin_sound && player && !player->camera.car_visible && player->camera.view == 1 && !freecam && !opt.attract;
+                    mixer.inside = seat;
+                    rain_sound->inside = seat;
+                    if (player) rain_sound->speed = std::clamp(std::fabs(float(draw_player.speed)) / 15000.0f, 0.0f, 1.0f);
+                }
                 // (soft shadows take the place of the original's)
                 const bool soft_shadows = hw_sink && opt.quality.shadows && hw_sink->casts_shadows();
                 if (hw_sink) {
@@ -3247,6 +3290,21 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hw_sink->set_road_sheen(opt.road_sheen);
                     hw_sink->set_sun_disc(opt.sun_disc);
                     hw_sink->set_moon(s.moon);
+                    {
+                        // the rain: on the driver's own glass where the car is not in the picture
+                        std::vector<std::array<float, 3>> wet_cars;
+                        bool in_car = false, sheltered = false;
+                        if (player) {
+                            wet_cars.push_back({float(draw_player.pos_x), float(draw_player.ground_y), float(draw_player.pos_z)});
+                            for (const scr::Opponent& o : draw_opps) wet_cars.push_back({float(o.pos_x), float(o.ground_y), float(o.pos_z)});
+                            in_car = !player->camera.car_visible && !freecam && !opt.attract;
+                            sheltered = draw_player.surface_render_flag != 0;
+                        }
+                        const float rain = rain_here();
+                        hw_sink->set_rain(rain, in_car, in_car && player->camera.hud_view == 1 && !rear_view, sheltered, wet_cars);
+                        rain_sound->sheltered = sheltered;
+                        rain_sound->level = std::min(rain, 1.0f);
+                    }
                     hw_sink->set_ambient(s.ambient);
                     hw_sink->set_brake_glow(opt.brake_glow);
                     hw_sink->set_headlight_flares(opt.headlight_flares);
@@ -3369,6 +3427,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     pose.az = angle_units((c.roll + c.body_roll_ofs));
                     pose.animation = int32_t(c.render_animation());
                     pose.reflection = c.surface_render_flag;
+                    pose.headlights = head_on ? scr::Pose::Headlights::On : scr::Pose::Headlights::Off;
                     pose.paint = true;  // (the player's car: its tinted paint, where there is one)
                     // car_apply_surface sets the (global) scroll rate from the player's surface.
                     const float env_rate = c.marker_flags == 0 ? 0.002f : 0.03f;
@@ -3420,6 +3479,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     } else if (soft_shadows && !opt.attract) {
                         // (from the driver's seat: the car's shadow only)
                         pose.shadow_only = true;
+                        renderer3d.draw_model(player->model, pose);
+                    } else if (head_on && !opt.attract) {
+                        pose.lights_only = true;
                         renderer3d.draw_model(player->model, pose);
                     }
                     // ghost_sync_render_object: where the ghost was at this lap time
@@ -4084,9 +4146,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         start_music(scr::kCdTrackMenu, scr::kMusicMenu);
                         save_menu();
                     }
-                    if (menu->volumes() != shared.volumes) {
+                    if (menu->volumes() != shared.volumes || menu->rain_volume() != shared.rain_volume) {
                         // the SOUND page: heard (the menu's music and clicks) and saved straight away
                         shared.volumes = menu->volumes();
+                        shared.rain_volume = menu->rain_volume();
                         apply_group_volumes();
                         save_menu();
                     }
@@ -4121,6 +4184,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.shadows = mv.shadows;
                         now.lighting = mv.lighting;
                         now.bloom = mv.bloom;
+                        now.rain = mv.rain;
                         now.headlight_shadows = mv.headlight_shadows;
                         now.headlight_quality = mv.headlight_quality;
                         now.pure_depth = mv.pure_depth;
@@ -4436,6 +4500,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     if (audio_stream) SDL_DestroyAudioStream(audio_stream);
     race_audio.stop();
     mixer.set_music(nullptr);
+    mixer.set_ambience(nullptr);
     presenter().set_backdrop(nullptr, 0, 0);
     return exit_code;
 }
@@ -4546,6 +4611,7 @@ int main(int argc, char** argv) {
         scr::ChoiceFile choice;  // (without the file: the defaults, a NATIVE picture)
         if (choice.load(shared.choice_path)) {
             std::copy(choice.volume.begin(), choice.volume.end(), shared.volumes.begin());
+            shared.rain_volume = choice.rain_volume;
             shared.music_midi = choice.music_midi != 0;
         }
         shared.saved_video = choice.video;
@@ -4553,10 +4619,11 @@ int main(int argc, char** argv) {
     }
     if (!opt.volumes.empty()) {
         size_t i = 0;
-        for (const char* p = opt.volumes.c_str(); *p && i < shared.volumes.size(); ++i) {
+        for (const char* p = opt.volumes.c_str(); *p && i <= shared.volumes.size(); ++i) {
             char* end = nullptr;
-            shared.volumes[i] = std::clamp(int(std::strtol(p, &end, 10)), 0, scr::kVolumeMax);
+            const int v = std::clamp(int(std::strtol(p, &end, 10)), 0, scr::kVolumeMax);
             if (end == p) break;
+            (i < shared.volumes.size() ? shared.volumes[i] : shared.rain_volume) = v;
             p = *end == ',' ? end + 1 : end;
         }
     }

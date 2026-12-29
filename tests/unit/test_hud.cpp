@@ -150,6 +150,34 @@ TEST_CASE("views: bumper to cockpit switches at once while driving") {
     CHECK(v.viewport == 132);
 }
 
+TEST_CASE("views: from the chase views the cockpit is there at once, dashboard and all") {
+    scr::Car car;
+    car.setup.maxspd = 21000;
+    for (const int from : {2, 3}) {
+        scr::ViewCamera v, there;
+        v.set(from);
+        there.set(1);
+        for (int i = 0; i < 50; ++i) v.update(car, 300, 0.02f, 49);
+        v.select(1);
+        CHECK(v.hud_view == 2);  // (not before the camera is there)
+        v.update(car, 300, 0.02f, 49);
+        there.update(car, 300, 0.02f, 49);
+        CHECK(v.hud_view == 1);
+        CHECK(v.viewport == 132);
+        CHECK(!v.car_visible);
+        CHECK(v.z == there.z);
+        CHECK(v.y == there.y);
+        CHECK(v.pitch == there.pitch);
+        // changed again before that: only the last choice counts
+        v.select(from);
+        v.select(1);
+        v.select(from);
+        v.update(car, 300, 0.02f, 49);
+        CHECK(v.hud_view == 2);
+        CHECK(v.car_visible);
+    }
+}
+
 TEST_CASE("hud surface: on a wide picture the 320 columns keep their shape and their edge") {
     auto columns = [](const scr::Framebuffer& fb) {
         std::vector<int> c;

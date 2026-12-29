@@ -73,7 +73,7 @@ Version **1.1** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 - **Fast multi-core software renderer** with SSE2 and AVX2 builds of its pixel filler.
 - **Sound**: the original's sound effects and announcer, CD music played straight from the CD
   image or from the CD's tracks ripped to MP3/FLAC/OGG/WAV, or the original's MIDI music through an emulated OPL3 (Sound Blaster 16) chip and a
-  port of HMI's own MIDI driver. Separate volumes for announcer, engine, effects and music.
+  port of HMI's own MIDI driver. Separate volumes for announcer, engine, effects, rain and music.
 - **Controllers**: gamepads, wheels, pedals and joysticks, hot-plugging, rumble, analog or
   digital axes, and a rebinding screen for keyboard and controller. Your old `CONTROLS.CFG`
   keys are imported.
@@ -172,6 +172,7 @@ To uninstall, delete the folder and `%APPDATA%\ScreamerHD`.
 | Steer | Left / Right | Left stick or D-pad |
 | Gear up / down (manual gearbox) | Page Up / Page Down | Y / X |
 | Look back (hold) | B | Right shoulder (RB) |
+| Headlights on / off | H | (none; can be bound) |
 | Car stereo panel (pause) | P | Start |
 | End the race | Esc | Back / View |
 
@@ -411,6 +412,22 @@ and nothing that moves) can be replaced by a 3D model in a `models` folder of th
 The model is drawn wherever the track places the object, by both renderers (the software one in the
 track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
 
+#### Sound in the car
+
+In the cockpit view (F2) the engine, the other cars and the rain are heard through the car's body: quieter
+and duller, with the rain's drops on the roof and the windscreen. The music and the announcer stay as
+they are. `--cabin-sound off` leaves it out.
+
+#### Rain
+
+It rains on MAP3 with the hardware renderer: falling drops, a grey sky with the sun behind it, a wet
+road with rough reflections and puddles, splashes, haze, spray behind the cars, wet cars (drops that sit
+on paint and glass or run down the sides, back along the car at speed), drops on the glass in
+the driver's view (blown up it at speed, to the outside of a bend), wipers in the cockpit, and its sound (OPTIONS > SOUND > RAIN is its volume). It is only seen and heard: the cars drive
+as in the dry. OPTIONS > VIDEO > ADVANCED > RAIN turns it off. A track's line in `SUNS.TXT` beside
+`CHOICE.DAT` can say `rain` and how hard (0 none, 1 the usual, up to 2); on the command line,
+`--rain on|off|S` for any track.
+
 #### Ambient occlusion (SSAO)
 
 The hardware renderer can darken the track where what is round it hides it: the ground under
@@ -479,6 +496,8 @@ headlights has its flares where the game finds its lamps.
 With the lighting on,
 MAP4's street lamps light the road with a beam each in place of their see-through light cones,
 and its cars' headlights light the road and the cars ahead in place of their beams
+(H switches yours off and on, on any track: they start on only on MAP4; on the other tracks they
+need the lighting on, and daylight outshines much of them)
 (`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000
 track units). Your own headlights cast shadows; OPTIONS > VIDEO > ADVANCED has HEADLIGHT SHADOWS
 (off, own car, also the nearest 2 or 4 cars, or all) and HEADLIGHT QUALITY (low, medium, high;
@@ -591,7 +610,7 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
   `DATA\MUSIC.DAT`, played on an emulated Yamaha OPL3 (the Sound Blaster 16's FM chip,
   [Nuked-OPL3](https://github.com/tgies/Nuked-OPL3-fast)) driven by a register-for-register
   port of HMI's original OPL3 MIDI driver, so it sounds as the DOS game did on a Sound Blaster.
-- OPTIONS > SOUND: separate **ANNOUNCER, ENGINE (yours), EFFECTS and MUSIC** volumes (0-10),
+- OPTIONS > SOUND: separate **ANNOUNCER, ENGINE (yours), EFFECTS, RAIN and MUSIC** volumes (0-10),
   and **CD MUSIC / MIDI MUSIC**. Without a CD image or `MUSIC` folder the MIDI music plays
   automatically.
 - The P panel in a race works in both modes: track buttons, the volumes, and EJECT switches
@@ -601,8 +620,8 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 
 - **Keyboard, gamepads and joysticks** (wheels, pedals, sticks) all work at once and can be
   plugged in and out at any time. Any controller drives, or OPTIONS > CONTROLS > PAD picks one.
-- **Rebinding**: OPTIONS > CONTROLS > KEYBOARD and CONTROLLER list the seven driving actions
-  (accelerate, brake, steer left, steer right, gear up, gear down, look back). Each takes two
+- **Rebinding**: OPTIONS > CONTROLS > KEYBOARD and CONTROLLER list the eight driving actions
+  (accelerate, brake, steer left, steer right, gear up, gear down, look back, headlights). Each takes two
   keys and two controller inputs: a button, a hat direction or an axis direction. Enter on a
   line waits for the new key or input (Esc or the pad's Back cancels); the new one becomes the
   first and the old first moves to second. The race's own keys (P, M, F1-F12) cannot be taken.
@@ -634,7 +653,7 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 
 The menus are the original's 3D menus, rebuilt. New pages:
 
-- **OPTIONS > SOUND**: ANNOUNCER, ENGINE, EFFECTS, MUSIC volumes; CD MUSIC / MIDI MUSIC.
+- **OPTIONS > SOUND**: ANNOUNCER, ENGINE, EFFECTS, RAIN, MUSIC volumes; CD MUSIC / MIDI MUSIC.
 - **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, DETAIL, RENDER (SOFTWARE/HARDWARE:
   the 3D view drawn by the CPU or on the graphics card with OpenGL); ADVANCED: VSYNC,
   FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, API (DIRECT3D/OPENGL: how the picture reaches
@@ -690,7 +709,7 @@ settings for that run.
 | `--textures on\|off\|DIR` | Replacement textures from the `textures` folder beside the program, or from DIR (hardware renderer; OPTIONS > VIDEO > ADVANCED > TEXTURES). |
 | `--threads N` | Threads drawing the 3D view (default: all CPU threads). |
 | `--mute` | No sound at all. |
-| `--volumes A,E,F,M` | Announcer, engine, effects, music volumes 0-10. |
+| `--volumes A,E,F,M[,R]` | Announcer, engine, effects, music and rain volumes 0-10. |
 | `--sfx-volume N`, `--music-volume N` | Overall effects / CD music volume 0-100. |
 | `--no-music`, `--no-speech` | No music / no announcer. |
 | `--music-source cd\|midi\|auto` | CD audio (image or `MUSIC` folder), MIDI on the OPL3, or CD when there is CD audio. |

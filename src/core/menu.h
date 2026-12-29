@@ -20,7 +20,7 @@
 //   1 options: detail, difficulty, laps, speech, music, VIEW RECORDS (ours: difficulty, laps, VIDEO,
 //     SOUND, CONTROLS, VIEW RECORDS; the detail is on VIDEO, speech and music are volumes on SOUND)
 //   2 network, 3 championship (new/resume), 4 special modes, 5 network (new/resume),
-//   6 records (the six tracks), 7 (ours) SOUND: the four volumes (Enter / left / right) and
+//   6 records (the six tracks), 7 (ours) SOUND: the volumes (Enter / left / right) and
 //   CD MUSIC / MIDI MUSIC, 8 (ours) VIDEO: fullscreen, widescreen, resolution, view distance,
 //   detail, vsync, frame limit, far models, mipmaps
 
@@ -87,7 +87,7 @@ private:
 // view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
 // texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
 // (after the paint) reflections, highlights, depth, shadows, lighting, bloom, whether the chosen track is mirrored, and the headlights' shadows and their quality;
-// then OPTIONS > COLLISIONS (1 original, 2 weighty).
+// then OPTIONS > COLLISIONS (1 original, 2 weighty), then the rain (1 on, 2 off).
 constexpr int kVolumeMax = 10;
 
 // The VIDEO page's settings (main applies them; the detail stays in CHOICE.DAT's own bytes).
@@ -116,6 +116,7 @@ struct VideoSettings {
     bool shadows = true;         // soft shadows from the sun (hardware renderer); off: the original's
     int lighting = 1;            // lit by the sun, the sky and lamps, with the track's own shadows (hardware renderer); 2: only the lamps' light, on grey
     bool bloom = true;           // the glow about the textures' glow maps (_bloom; hardware renderer)
+    bool rain = true;            // rain on the tracks that have it (hardware renderer)
     int headlight_shadows = 1;   // whose headlights cast shadows (hardware renderer): none's, the player's car's, also the nearest 2 or 4 cars', all
     int headlight_quality = 1;   // low, medium, high
     bool operator==(const VideoSettings&) const = default;
@@ -129,6 +130,7 @@ constexpr size_t kPaintValues = size_t(kTintCars * kTintSchemes * kTintGroups);
 struct ChoiceFile {
     std::array<uint8_t, 0x460> raw{};
     std::array<int32_t, 4> volume{kVolumeMax, kVolumeMax, kVolumeMax, kVolumeMax};
+    int32_t rain_volume = kVolumeMax;  // the SOUND page's RAIN
     int32_t music_midi = 0;  // 1: the MIDI tunes on the FM synth even with the CD image there
     int32_t mirror = 0;      // 1: the chosen track (+0x004) mirrored (Menu::track 12 on)
     int32_t weighty = 0;     // 1: OPTIONS > COLLISIONS WEIGHTY (core/impacts.h)
@@ -260,6 +262,8 @@ public:
     // music volumes, 0..kVolumeMax (saved after CHOICE.DAT's own bytes).
     std::array<int, 4> volumes() const;
     void set_volumes(const std::array<int, 4>& v);
+    int rain_volume() const;  // and the rain's own
+    void set_rain_volume(int v);
     // and its CD MUSIC / MIDI MUSIC line: true plays the MIDI tunes even with the CD image there
     bool music_midi() const;
     void set_music_midi(bool midi);
@@ -268,7 +272,7 @@ public:
     enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,
                            kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
                            kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine, kLightingLine,
-                           kBloomLine, kHeadShadowsLine, kHeadQualityLine };
+                           kBloomLine, kHeadShadowsLine, kHeadQualityLine, kRainLine };
     VideoSettings video() const;
     void set_video(const VideoSettings& v);
     // Set when Esc leaves the VIDEO page (main applies every change at once and clears it).
@@ -278,7 +282,7 @@ public:
     // pad_names, the first "ANY") and DEFAULTS. Main takes the requests and clears them.
     static constexpr int kControlsPage = 10, kKeyboardPage = 11, kControllerPage = 12;
     enum ControlsLine : int { kKeyboardLine, kControllerLine, kRumbleLine, kPadLine, kDefaultsLine };
-    std::array<std::string, 7> key_text, pad_text;
+    std::array<std::string, 8> key_text, pad_text;
     std::vector<std::string> pad_names{"ANY"};
     struct BindRequest {
         bool pad = false;

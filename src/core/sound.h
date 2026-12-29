@@ -67,6 +67,31 @@ public:
     virtual void mix(float* out, int frames, int rate, float gain) = 0;
 };
 
+// (ours) The rain's sound, made here: a soft hiss, duller under a roof, and the patter of single drops.
+// In the car the hiss is far off, and the drops patter on the roof and, brighter, on the windscreen, more
+// of them on the glass the faster it goes.
+class RainSound final : public AudioSource {
+public:
+    std::atomic<float> level{0.0f};      // 0 .. 1: how loud it should be (it gets there in a moment)
+    std::atomic<bool> sheltered{false};  // in a tunnel: quieter and duller
+    std::atomic<bool> inside{false};     // heard from the driver's seat
+    std::atomic<float> speed{0.0f};      // the car's, 0 standing .. 1
+    void mix(float* out, int frames, int rate, float gain) override;
+
+private:
+    float white();
+    void taps(float* out, int frames, int rate, float gain);
+    float in_ = 0, far_[4]{};
+    static constexpr size_t kNotes = 20;
+    // (inside, left and right) the drops landing, the roof and the glass ringing from them, the patter behind
+    float hit_[2]{}, panel_[2][kNotes][2]{}, bed_[2][6]{};
+    uint32_t seed_ = 0x2545f491u;
+    float now_ = 0, dull_ = 0;
+    float low_[2]{}, soft_[2]{}, tick_[2]{}, ring_[2]{};
+    // (outside, left and right) the rain all round, the drops landing near by: the big ones, the small ones
+    float fall_[2][4]{}, big_[2]{}, small_[2]{}, thud_[2]{}, crisp_[2]{}, wall_[2]{};
+};
+
 // The volume groups of the options menu (ours): every voice belongs to one, the music to the last.
 enum class SoundGroup : uint8_t {
     Announcer,  // the SPFX lines
@@ -84,7 +109,8 @@ public:
 
     // sfx_play: starts a sample with its SOUND_FX settings; returns a handle, -1 if none free.
     // The group only picks the volume setting it is mixed at (sfx_play_continue keeps it).
-    int play(int sample, SoundGroup group = SoundGroup::Effects);
+    // on_body (ours): something hits the player's own car, which carries it to who sits in it (inside).
+    int play(int sample, SoundGroup group = SoundGroup::Effects, bool on_body = false);
     // sfx_stop: returns -1 (what the game stores back into its handle).
     int stop(int handle);
     void stop_all();
@@ -105,7 +131,14 @@ public:
     std::array<std::atomic<float>, kSoundGroups> group_volume{1.0f, 1.0f, 1.0f, 1.0f};
     void set_group_volume(SoundGroup g, float v) { group_volume[size_t(g)] = std::clamp(v, 0.0f, 1.0f); }
     std::atomic<bool> smooth{true};
+    // (ours) Heard from inside the car (the driver's view): the engine and the effects through its
+    // body, duller, and quieter but for what hits the car itself; the other effects the most. The announcer and the music, which are in the
+    // car, stay as they are. Changes over in a moment; false: the mix exactly as without it.
+    std::atomic<bool> inside{false};
     void set_music(std::shared_ptr<AudioSource> music);
+    // (ours) A sound that goes on by itself (the rain), at sfx_volume and a volume of its own; null: none.
+    std::atomic<float> ambience_volume{1.0f};
+    void set_ambience(std::shared_ptr<AudioSource> sound);
     // Called on every play (sample index), for logging.
     std::function<void(int)> on_play;
 
@@ -123,6 +156,7 @@ private:
         int loops_left = 0;    // -1 forever
         bool segment = false;  // loops the loop_start..loop_leng segment
         SoundGroup group = SoundGroup::Effects;
+        bool on_body = false;
     };
     Voice* voice(int handle);
     const Voice* voice(int handle) const;
@@ -132,7 +166,12 @@ private:
     const SoundBank* bank_ = nullptr;
     std::array<Voice, kVoices> voices_{};
     uint32_t generation_ = 0;
-    std::shared_ptr<AudioSource> music_;
+    std::shared_ptr<AudioSource> music_, ambience_;
+    // (inside) the engine, the effects and the knocks on the car each on their own, and their filters
+    std::array<std::vector<float>, 3> outside_;
+    float inside_now_ = 0;
+    float muffle_[3][4]{}, boom_[2]{};
+    void through_body(float* out, int frames, int rate);
 };
 
 } // namespace scr

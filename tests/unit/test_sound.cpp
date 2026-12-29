@@ -12,6 +12,7 @@
 #include "core/sound.h"
 #include "core/track.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -150,6 +151,57 @@ TEST_CASE("sound: volume groups scale their voices and leave the others alone") 
     CHECK(buf[0] == 0.0f);
     m.set_group_volume(scr::SoundGroup::Music, 2.0f);  // clamped to 0..1
     CHECK(m.group_volume[size_t(scr::SoundGroup::Music)].load() == 1.0f);
+}
+
+TEST_CASE("sound: from inside the car the engine and the effects are duller, the announcer is not") {
+    const scr::SoundBank bank = test_bank();
+    const auto loud = [&](scr::SoundGroup group, bool inside, bool on_body = false) {
+        scr::Mixer m;
+        m.set_bank(&bank);
+        m.inside = inside;
+        m.play(1, group, on_body);  // (a 1.1 kHz square wave)
+        std::vector<float> out(44100 * 2);
+        m.mix(out.data(), 44100, 44100);
+        double sum = 0;
+        for (size_t i = out.size() / 2; i < out.size(); ++i) sum += double(out[i]) * double(out[i]);
+        return std::sqrt(sum / double(out.size() / 2));
+    };
+    const double open = loud(scr::SoundGroup::Effects, false);
+    CHECK(open > 0.1);
+    CHECK(loud(scr::SoundGroup::Announcer, true) == loud(scr::SoundGroup::Announcer, false));
+    CHECK(loud(scr::SoundGroup::Engine, true) < open * 0.9);
+    // (what hits the car is carried in by its body: louder than what goes on around it)
+    CHECK(loud(scr::SoundGroup::Effects, false, true) == open);
+    CHECK(loud(scr::SoundGroup::Effects, true, true) > loud(scr::SoundGroup::Effects, true) * 1.4);
+    CHECK(loud(scr::SoundGroup::Effects, true, true) < open * 0.9);
+    CHECK(loud(scr::SoundGroup::Effects, true) < loud(scr::SoundGroup::Engine, true));
+    // and out of the car again it is the same mix as before
+    scr::Mixer a, b;
+    for (scr::Mixer* m : {&a, &b}) m->set_bank(&bank), m->play(1);
+    std::vector<float> x(44100 * 2), y(44100 * 2);
+    a.inside = true;
+    a.mix(x.data(), 44100, 44100), b.mix(y.data(), 44100, 44100);
+    CHECK(x != y);
+    a.inside = false;
+    for (int i = 0; i < 2; ++i) a.mix(x.data(), 44100, 44100), b.mix(y.data(), 44100, 44100);
+    CHECK(x == y);
+    // no click as the view changes: no step from one sample to the next bigger than the sound's own
+    const auto steepest = [&](bool switching) {
+        scr::Mixer m;
+        m.set_bank(&bank);
+        m.play(1);
+        std::vector<float> all;
+        for (int i = 0; i < 100; ++i) {  // (a second, the view changed every tenth of it)
+            m.inside = switching && (i / 10) % 2 != 0;
+            std::vector<float> part(441 * 2);
+            m.mix(part.data(), 441, 44100);
+            all.insert(all.end(), part.begin(), part.end());
+        }
+        float most = 0;
+        for (size_t i = 2; i < all.size(); ++i) most = std::max(most, std::fabs(all[i] - all[i - 2]));
+        return most;
+    };
+    CHECK(steepest(true) <= steepest(false) * 1.01f);
 }
 
 TEST_CASE("sound: cue sheets of the CD image") {

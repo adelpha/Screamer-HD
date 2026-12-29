@@ -47,6 +47,7 @@ public:
     void set_motion_blur(float strength, double time) override;
     void set_road_sheen(float strength) override;
     void set_sun_disc(float strength) override;
+    void set_rain(float strength, bool lens, bool wipers, bool sheltered, const std::vector<std::array<float, 3>>& cars) override;
     void set_moon(bool on) override;
     void set_brake_glow(float strength) override;
     void set_headlight_flares(float strength) override;
