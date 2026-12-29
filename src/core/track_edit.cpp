@@ -2589,14 +2589,14 @@ std::array<float, 3> TrackEditor::axis(int which, bool own) const {
     return a;
 }
 
-void TrackEditor::draw_axis(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& axis, uint8_t color, uint8_t shadow) const {
+void TrackEditor::draw_axis(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& axis, uint8_t color, uint8_t shadow, bool bold) const {
     std::array<float, 3> mid{};
     if (!selected_middle(mid)) return;
     // (as long as it looks: a fifth of the way to the eye)
     const float dx = mid[0] - cam.x, dy = mid[1] - cam.y, dz = mid[2] - cam.z;
     const float len = std::max(100.0f, std::sqrt(dx * dx + dy * dy + dz * dz) * 0.4f);
     const ScreenProjection project(cam, fb);
-    const int r = std::max(1, fb.height() / 540);
+    const int r = std::max(1, fb.height() / 540) * (bold ? 2 : 1);
     for (int pass = 0; pass < 2; ++pass)
         for (int i = -500; i <= 500; ++i) {
             const float t = len * float(i) / 500.0f;
@@ -2609,6 +2609,33 @@ void TrackEditor::draw_axis(const Camera& cam, Framebuffer& fb, const std::array
                     if (px >= 0 && py >= 0 && px < fb.width() && py < fb.height()) fb.at(px, py) = pass ? color : shadow;
                 }
         }
+}
+
+float TrackEditor::drag_along(const Camera& cam, const std::array<float, 3>& from, const std::array<float, 3>& axis, float right, float up) {
+    const Mat3 vm = view_matrix(cam);
+    const std::array<float, 3> eye{from[0] - cam.x, from[1] - cam.y, from[2] - cam.z};
+    const auto row = [&](int i, const std::array<float, 3>& v) { return vm.m[i][0] * v[0] + vm.m[i][1] * v[1] + vm.m[i][2] * v[2]; };
+    const float depth = std::max(128.0f - row(2, eye), 200.0f), away = -row(2, axis);
+    // how the axis runs across the screen there, per unit
+    const float px = row(0, axis) - away * row(0, eye) / depth, py = row(1, axis) - away * row(1, eye) / depth;
+    // (an axis pointing nearly at the eye: slower, not wild)
+    const float t = (right * px + up * py) / std::max(px * px + py * py, 0.01f);
+    // it looks smaller the farther it goes (and never reaches the vanishing point)
+    return t / std::max(1.0f - t * away / depth, 0.1f);
+}
+
+float TrackEditor::nudge_way(const std::array<float, 3>& axis, const std::array<float, 3>& key, const std::array<float, 3>& ahead,
+                             const std::array<float, 3>& right) {
+    const auto dot = [&](const std::array<float, 3>& v) { return axis[0] * v[0] + axis[1] * v[1] + axis[2] * v[2]; };
+    const float along = dot(key);
+    if (std::abs(along) > 0.2f) return along > 0 ? 1.0f : -1.0f;
+    float best = axis[1];
+    for (const float d : {dot(ahead), dot(right)})
+        if (std::abs(d) > std::abs(best)) best = d;
+    // (up, right and page up go one way, their opposites the other)
+    const auto key_dot = [&](const std::array<float, 3>& v) { return key[0] * v[0] + key[1] * v[1] + key[2] * v[2]; };
+    const bool back = key_dot(ahead) + key_dot(right) + key[1] < 0;
+    return (best > 0) != back ? 1.0f : -1.0f;
 }
 
 bool TrackEditor::reset_selected() {

@@ -274,7 +274,15 @@ public:
     // Axis 0..2 (x, y: up, z): the world's, or (own) those of the first picked piece as it stands now.
     std::array<float, 3> axis(int which, bool own) const;
     // A line along the axis through the middle of what is picked.
-    void draw_axis(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& axis, uint8_t color, uint8_t shadow) const;
+    // (bold: thicker, for the axis moves are locked to)
+    void draw_axis(const Camera& cam, Framebuffer& fb, const std::array<float, 3>& axis, uint8_t color, uint8_t shadow, bool bold = false) const;
+    // How far along the axis (unit length) something at `from` goes to keep up with the mouse, the mouse
+    // having gone right, up across the view (world units at its distance; along the view matrix's rows).
+    static float drag_along(const Camera& cam, const std::array<float, 3>& from, const std::array<float, 3>& axis, float right, float up);
+    // Which way (1, -1) along the axis a nudge key goes that points along `key`; keys square to the
+    // axis go the way the key does that points along it best. ahead, right: on the ground, as the camera looks.
+    static float nudge_way(const std::array<float, 3>& axis, const std::array<float, 3>& key, const std::array<float, 3>& ahead,
+                           const std::array<float, 3>& right);
     bool reset_selected();                     // back to the file's (or the weld's) position
     bool undo();
     bool redo();

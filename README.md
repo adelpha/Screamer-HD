@@ -219,6 +219,7 @@ The mouse points (hold the right button to look around); WASD and the rest still
 | Mouse wheel, [ / ] | Turn what is picked about the axis shown, 1 degree (Shift: 15, Ctrl: a tenth; K first for the whole piece) |
 | O | The wheel (and [ / ]) scales instead: 5% a step (Shift: 50%, Ctrl: 1%); again: turns |
 | R / Shift+R | The next axis (x red, y - up - green, z yellow; scaling: or every way) / the world's axes or the piece's own |
+| Ctrl+R | Lock moves to the axis shown (drawn thicker): dragging, the arrows and Page Up / Down, and N's copies then only go along it, and R / Shift+R change which it is. To move copies of a group along one axis: Shift+click a corner of each object, K, Ctrl+R, N, then drag. Ctrl+R again: free |
 | P | Swap DEPTH ORIGINAL and PURE, which have edits of their own |
 | X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |
 | M | Two corners (or two edges, end to end) meet half way; more than two: all meet in their middle |
