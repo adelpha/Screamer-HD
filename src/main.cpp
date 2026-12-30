@@ -2122,6 +2122,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     std::array<float, 3> edit_drag_mid{};
     int edit_axis = 1;  // what the wheel (or [ and ]) turns about
     bool edit_own_axes = false;
+    bool edit_lock = false;  // Ctrl+R: dragging, nudging and N's copies only go along the axis shown
     bool edit_scale = false;  // O: the wheel scales instead,
     int edit_scale_axis = 3;  // along this axis (3: every way)
     bool edit_scale_own = true;
@@ -2184,6 +2185,24 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                       op.tiles == std::array<int, 2>{1, 1} ? "STRETCHED TO FIT" : (std::to_string(op.tiles[0]) + " ACROSS X " + std::to_string(op.tiles[1]) + " ALONG").c_str(),
                       op.quarters * 90, flats.size());
         return std::string(buf);
+    };
+    // the axis Shift+N copies along and the lock keeps moves to: the one shown (scaling every way: the turning one)
+    struct MoveAxis {
+        int k;
+        bool own;
+        std::array<float, 3> dir;
+        std::string name;
+    };
+    auto move_axis = [&]() {
+        const bool scaling = edit_scale && edit_scale_axis < 3;
+        const int k = scaling ? edit_scale_axis : edit_axis;
+        const bool own = scaling ? edit_scale_own : edit_own_axes;
+        return MoveAxis{k, own, editor->axis(k, own), std::string(1, "XYZ"[k]) + (own ? " (THE PIECE'S OWN)" : k == 1 ? " (UP)" : " (THE WORLD'S)")};
+    };
+    // which way along the locked axis a key goes that points along `key`
+    auto locked_way = [&](const std::array<float, 3>& key) {
+        const float a = fc_yaw * 3.1415927f / 1024.0f;
+        return scr::TrackEditor::nudge_way(move_axis().dir, key, {std::sin(a), 0, -std::cos(a)}, {-std::cos(a), 0, -std::sin(a)});
     };
     // what is picked turned about the axis, so many steps ([ and ], the mouse wheel)
     auto edit_turn = [&](float steps, bool shift, bool ctrl) {
@@ -2494,20 +2513,27 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         else edit_note = "ONLY IN DEPTH PURE (P)";
                     } else if (k == SDLK_N && (shift || ctrl) && !ev.key.repeat) {
                         // Shift+N / Ctrl+N: the copy next to it along the axis shown, its edge on the piece's
-                        const bool scaling = edit_scale && edit_scale_axis < 3;
-                        const int ax = scaling ? edit_scale_axis : edit_axis;
-                        const bool own = scaling ? edit_scale_own : edit_own_axes;
+                        const auto [ax, own, dir, name] = move_axis();
                         if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
                         else if (!editor->pure()) edit_note = "ONLY IN DEPTH PURE (P)";
-                        else if (editor->copy_along(editor->axis(ax, own), ctrl ? -1 : 1))
+                        else if (editor->copy_along(dir, ctrl ? -1 : 1))
                             edit_changed((std::string("COPIED ALONG ") + (ctrl ? "-" : "+") + "XYZ"[ax] + (own ? " (THE PIECE'S OWN)" : "")).c_str());
                         else edit_note = std::string("IT HAS NO LENGTH ALONG ") + "XYZ"[ax] + ": R FOR ANOTHER AXIS";
                     } else if (k == SDLK_N && !ev.key.repeat) {
-                        // the copy a little to the right of the screen
+                        // the copy a little to the right of the screen (locked: along the axis)
                         const float a = fc_yaw * 3.1415927f / 1024.0f;
+                        std::array<float, 3> to{-std::cos(a), 0, -std::sin(a)};
+                        if (edit_lock) {
+                            const float way = locked_way(to);
+                            to = move_axis().dir;
+                            for (float& v : to) v *= way;
+                        }
                         if (editor->selection().empty()) edit_note = "PICK SOMETHING OF THE PIECE FIRST";
-                        else if (editor->copy_pieces(-std::cos(a) * 300.0f, 0, -std::sin(a) * 300.0f)) edit_changed("COPIED");
+                        else if (editor->copy_pieces(to[0] * 300.0f, to[1] * 300.0f, to[2] * 300.0f)) edit_changed("COPIED");
                         else edit_note = "ONLY IN DEPTH PURE (P)";
+                    } else if (k == SDLK_R && ctrl && !ev.key.repeat) {
+                        edit_lock = !edit_lock;
+                        edit_note = edit_lock ? "MOVES ONLY ALONG " + move_axis().name : "MOVES FREELY";
                     } else if (k == SDLK_R && !ev.key.repeat) {
                         // R: the axis the wheel turns about or scales along; Shift+R: the world's axes or the piece's own
                         if (edit_scale) {
@@ -2628,7 +2654,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         if (k == SDLK_LEFT) { dx = -right_x; dz = -right_z; }
                         if (k == SDLK_PAGEUP) dy = 1;
                         if (k == SDLK_PAGEDOWN) dy = -1;
-                        if (editor->nudge(dx * step, dy * step, dz * step)) edit_changed("NUDGED");
+                        if (edit_lock) {
+                            // only along the locked axis, the way the key points
+                            const float way = locked_way({dx, dy, dz});
+                            const auto to = move_axis().dir;
+                            dx = to[0] * way, dy = to[1] * way, dz = to[2] * way;
+                        }
+                        if (editor->nudge(dx * step, dy * step, dz * step)) edit_changed(edit_lock ? ("NUDGED ALONG " + move_axis().name).c_str() : "NUDGED");
                     } else {
                         used = false;
                     }
@@ -3017,6 +3049,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         std::sscanf(opt.camera.c_str(), "%f,%f,%f,%f,%f", &fc_x, &fc_y, &fc_z, &fc_yaw, &fc_pitch);
                         if (fc_pitch > 1024) fc_pitch -= 2048;
                     }
+                    // --hold editaxis: moves locked to an axis (Ctrl+R)
+                    if (opt.hold.find("editaxis") != std::string::npos) edit_lock = true, edit_axis = 0;
                     if (editor && opt.hold.find("editlock") != std::string::npos) {
                         // (and the road locked: what of it was picked let go)
                         edit_road_lock = true;
@@ -3592,9 +3626,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         const char* track;
                         uint64_t texture;  // texture_hash of the screen's material
                         float x, y, z, yaw, pitch, zoom;
+                        float shift_x = 0.0f, center_y = 100.0f;  // the projection centre (Camera)
                     };
                     static constexpr LiveScreen kScreens[] = {
                         {"MAP1", 0xe0d87cd4d81bull, 3834.0f, 405.0f, -27462.0f, 1948.0f, 1992.0f, 1.6f},  // Megaco's, at the start
+                        // the big monitor's, by the grandstand at the start: a part of a view (a photo mode picture's
+                        // box from 389,326 to 1331,885 of 1920x1080) as large as the screen
+                        {"MAP4", 0x5097d95c8ca9ull, -1815.0f, 508.0f, -18787.0f, 173.0f, 1918.0f, 1.931f, 42.9f, 134.5f},
                     };
                     static const scr::MaterialLibrary* screen_of = nullptr;
                     static std::string screen_track;
@@ -3627,7 +3665,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         sc.pitch = screen->pitch;
                         sc.roll = 0;
                         sc.focal = 128.0f * screen->zoom;
-                        sc.center_y = 100.0f;
+                        sc.center_y = screen->center_y;
+                        sc.shift_x = screen->shift_x;
                         screen_renderer.copy_settings(renderer3d);
                         screen_renderer.set_sink(hw_sink);
                         hw_sink->set_live_screen(screen_mat, true);
@@ -3877,14 +3916,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hud->draw(fb, hs, track->darken075, clock.frame_time(), clock.pow_table_row(), rear_view && player->camera.hud_view == 1 ? 2 : player->camera.hud_view,
                               radar, step);
                 }
-                if (freecam && wire) {
+                // (not on the steps that are not shown, up to 25 of them when behind: slow marks made themselves far slower)
+                if (freecam && wire && !catching_up) {
                     const scr::TrackEditor::Colors wc = scr::overlay_colors(track->palette);
                     if (wire >= 2) fb.clear(wc.shadow);
                     scr::draw_wireframe(*track, cam, fb, &renderer3d, wc, wire == 3);
                 }
-                if (freecam && editing && editor && edit_press && !edit_look && !opt.headless && window) {
+                if (freecam && editing && editor && !catching_up && edit_press && !edit_look && !opt.headless && window) {
                     // dragging what is picked: across the screen at its distance, Shift up and down,
-                    // Ctrl along the ground
+                    // Ctrl along the ground; locked (Ctrl+R): only along the axis
                     float wx, wy, mx, my;
                     SDL_GetMouseState(&wx, &wy);
                     mouse_to_fb(wx, wy, mx, my);
@@ -3902,7 +3942,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         const float ux = -px * d / (cam.focal * fb.unit_x()), uy = -py * d / (cam.focal * float(fb.height()) / 200.0f);
                         float dx = vm.m[0][0] * ux + vm.m[1][0] * uy, dy = vm.m[0][1] * ux + vm.m[1][1] * uy, dz = vm.m[0][2] * ux + vm.m[1][2] * uy;
                         const SDL_Keymod mod = SDL_GetModState();
-                        if (mod & SDL_KMOD_SHIFT) {
+                        if (edit_lock) {
+                            const auto to = move_axis().dir;
+                            const float by = scr::TrackEditor::drag_along(cam, m, to, ux, uy);
+                            dx = to[0] * by, dy = to[1] * by, dz = to[2] * by;
+                        } else if (mod & SDL_KMOD_SHIFT) {
                             dx = dz = 0;
                             dy = uy;
                         } else if (mod & SDL_KMOD_CTRL) {
@@ -3915,7 +3959,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         editor->drag(dx, dy, dz);
                     }
                 }
-                if (freecam && editing && editor) {
+                if (freecam && editing && editor && !catching_up) {
                     // the edit mode's marks: what the mouse is over (Ctrl: edges), the picked, the gaps
                     float mouse_x = -1e9f, mouse_y = -1e9f;
                     if (!opt.headless && window) {
@@ -3932,9 +3976,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         mouse_x = opt.edit_mouse[0], mouse_y = opt.edit_mouse[1];
                         edit_hover = editor->pick_corner(cam, fb, &renderer3d, mouse_x, mouse_y, float(fb.height()) / 40.0f);
                     }
+                    const MoveAxis locked = move_axis();
                     if (!editor->selection().empty())
                         for (int k = 0; k < 3; ++k)
-                            if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
+                            if (edit_lock && locked.k == k)
+                                editor->draw_axis(cam, fb, locked.dir, k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow, true);
+                            else if (edit_scale ? edit_scale_axis == 3 || edit_scale_axis == k : edit_axis == k)
                                 editor->draw_axis(cam, fb, editor->axis(k, edit_scale ? edit_scale_own : edit_own_axes),
                                                   k == 0 ? edit_colors.gap : k == 1 ? edit_colors.selected : edit_colors.hover, edit_colors.shadow);
                     // the face under the mouse pulsing lighter (about once a second)
@@ -3955,11 +4002,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         }
                         editor->draw_ball(cam, fb, edit_ball_at, edit_ball_radius, edit_colors);
                     }
+                    const std::string lock_help = "DRAG AND ARROWS MOVE ONLY ALONG " + locked.name + ": CTRL+R UNLOCKS   R NEXT AXIS   X WIREFRAME";
                     const char* const kHelp[] = {
                         opt.pure_depth ? "EDIT MODE: DEPTH PURE (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK"
                                        : "EDIT MODE: DEPTH ORIGINAL (P SWAPS)   TAB LEAVES   HOLD RIGHT MOUSE TO LOOK",
                         "CLICK PICKS A CORNER   SHIFT ADDS   CTRL AN EDGE   F A FACE (SHIFT ADDS)   K THE WHOLE PIECE",
-                        "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   X WIREFRAME",
+                        edit_lock ? lock_help.c_str() : "DRAG MOVES (SHIFT UP AND DOWN, CTRL ALONG THE GROUND)   CTRL+R ONLY ALONG THE AXIS SHOWN   X WIREFRAME",
                         "B CUT FACES UP (CTRL: CLOSE THAT TEXTURE BEHIND)   V ADD A CORNER HERE   H HIDE FACES   N COPY PIECE   T TILE/STRETCH   (DEPTH PURE ONLY)",
                         edit_scale ? "WHEEL OR [ ] SCALES (SHIFT 50, CTRL 1 PERCENT)   O TURN INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES"
                                    : "WHEEL OR [ ] TURNS (SHIFT 15, CTRL 1/10 DEGREE)   O SCALE INSTEAD   R NEXT AXIS   SHIFT+R WORLD OR OWN AXES",

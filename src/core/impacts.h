@@ -48,6 +48,14 @@ constexpr double kWallScrub = 0.7;          // and the speed scrubbed off on top
 constexpr double kWallMinBounce = 900.0;    // units/s at least away from a wall after a hit (times the steepness)
 constexpr double kWallAlign = 6.0;          // yaw rate a radian off the track's way, on a steep hit (at least)
 constexpr double kWallTurnMax = 5.0;        // and at most that (the original's sharpest is about 4.7)
+// A car held in a bend or corner of the road's edge (Car::weighty_unstick):
+constexpr float kStuckApart = 0.5f;         // s without a contact: not held
+constexpr float kStuckSpeed = 2500.0f;      // faster than this: neither
+constexpr float kStuckTime = 0.4f;          // s held, with the throttle open, before it is turned to the way out
+constexpr int kEscapeLook = 1800, kEscapeStep = 150;  // units of road wanted ahead, looked at this often
+constexpr int kEscapeTurns = 18;            // half a turn in so many steps
+constexpr double kEscapeTurnMax = 2.5;      // rad/s
+constexpr double kEscapeAside = 30.0;       // units off the edge beside it, a frame
 constexpr double kInertiaScale = 1.3;       // times a uniform box's (a car's mass is towards its ends)
 constexpr double kBodyMargin = 40.0;        // the body past the wheel centres, each side
 // Car against car the tyres hold the yaw far more than a free box would: a touch on a rear

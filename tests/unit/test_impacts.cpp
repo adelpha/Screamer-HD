@@ -221,6 +221,51 @@ TEST_CASE("impacts: a wheel swung past the road's edge takes the road's height b
         }
 }
 
+TEST_CASE("impacts: a car steered into a bend of the road's edge gets away from it") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto map = scr::resolve_game_file(*dir, "GFX/MAP2H.DAT");
+    auto gen = scr::resolve_game_file(*dir, "DATA/GEN.DAT");
+    REQUIRE(map.has_value());
+    REQUIRE(gen.has_value());
+    auto track = scr::load_track(*map, "MAP2");
+    auto model = scr::load_object(*map, "AUTO00.3DX");
+    auto a = scr::Archive::open(*gen);
+    auto text = a ? a->read("CARS.DTR") : std::nullopt;
+    REQUIRE(track.has_value());
+    REQUIRE(model.has_value());
+    REQUIRE(text.has_value());
+    auto cars = scr::DtrFile(std::string(text->begin(), text->end())).pack_section("CARS_DATA", 0x40, 0x40);
+    REQUIRE(cars.has_value());
+    const scr::CarSetup setup = scr::car_setup(cars->data(), *model);
+    // places where it stayed for good: held along a curved edge (steering into it), and nose-on
+    // where the track's way leads into the edge (hands off)
+    struct Case { size_t point; float turn, speed; int gear; bool steer; };
+    for (const Case& c : {Case{200, 0.8f, 9000.0f, 2, true}, Case{200, 1.3f, 9000.0f, 2, true}, Case{12, -0.15f, 2000.0f, 1, false}, Case{12, -0.15f, 9000.0f, 2, false}}) {
+        REQUIRE(c.point < track->points.size());
+        const scr::TrackPoint& p = track->points[c.point];
+        scr::Car car;
+        car.reset(setup, *track, p.x, p.z);
+        car.weighty = true;
+        car.yaw = p.heading + c.turn;
+        car.speed = c.speed;
+        car.gear = c.gear;
+        scr::CarInput in;
+        in.accel = 1023;
+        if (c.steer) in.steer_right = 1023;
+        scr::SimClock clock;
+        int x = 0, z = 0;
+        for (int i = 0; i < 500; ++i) {
+            if (i == 300) x = car.pos_x, z = car.pos_z;
+            clock.add_ticks(2);
+            clock.begin_frame();
+            car.update(*track, in, clock.frame_time(), clock.pow_table_row());
+            car.camera_update();
+        }
+        CHECK(std::hypot(double(car.pos_x - x), double(car.pos_z - z)) > 4000.0);  // (in 4 s; it was under 1200)
+    }
+}
+
 TEST_CASE("race: WEIGHTY collisions on MAP1 stay on the road and repeat exactly") {
     auto dir = scr::find_game_dir();
     if (!dir) SKIP("original game data not present");

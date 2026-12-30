@@ -37,6 +37,8 @@ struct Camera {
     float focal = 128.0f;                 // at 200 lines; scaled with the output height
     float center_y = 130.0f;              // projection centre row at 200 lines (g_render_camera:
                                           // x 160, y 130 for the 320x200 race view)
+    float shift_x = 0.0f;                 // (ours) the projection centre this far right of the middle, in the units of
+                                          // focal across (a view cut out of a larger one: the live screens)
     float far_distance = 300000.0f;
     float far_depth = 1e30f;  // view distance: nothing further away (camera depth) is drawn
     float fade_depth = 1e30f; // from here to far_depth, pixels fade out in an ordered dither (ours)

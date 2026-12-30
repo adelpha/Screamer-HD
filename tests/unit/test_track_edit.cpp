@@ -514,6 +514,41 @@ TEST_CASE("track edits: corners lined up between the first and the last picked")
     CHECK(e.position(a) == e.corners()[size_t(a)].file);  // the ends stay
 }
 
+TEST_CASE("track edits: a drag locked to an axis keeps up with the mouse") {
+    scr::Camera cam;
+    cam.x = 300, cam.y = 500, cam.z = -200, cam.yaw = 130, cam.pitch = 40;
+    const scr::Mat3 vm = scr::view_matrix(cam);
+    const std::array<float, 3> cam_at{cam.x, cam.y, cam.z};
+    const auto row = [&](int i, const std::array<float, 3>& p) {
+        return vm.m[i][0] * (p[0] - cam_at[0]) + vm.m[i][1] * (p[1] - cam_at[1]) + vm.m[i][2] * (p[2] - cam_at[2]);
+    };
+    // a point 3000 ahead and a little to the side
+    std::array<float, 3> from{};
+    for (size_t k = 0; k < 3; ++k) from[k] = cam_at[k] - 3000.0f * vm.m[2][k] + 400.0f * vm.m[0][k];
+    for (const std::array<float, 3> axis : {std::array<float, 3>{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.6f, 0, 0.8f}})
+        for (const float t : {-700.0f, 250.0f, 900.0f}) {
+            const std::array<float, 3> to{from[0] + axis[0] * t, from[1] + axis[1] * t, from[2] + axis[2] * t};
+            // where the mouse goes to be on it there, at the depth it began at
+            const float d0 = 128.0f - row(2, from), d1 = 128.0f - row(2, to);
+            const float right = row(0, to) * d0 / d1 - row(0, from), up = row(1, to) * d0 / d1 - row(1, from);
+            CHECK(std::abs(scr::TrackEditor::drag_along(cam, from, axis, right, up) - t) < 1.0f);
+        }
+    CHECK(scr::TrackEditor::drag_along(cam, from, {1, 0, 0}, 0, 0) == 0.0f);
+}
+
+TEST_CASE("track edits: the nudge keys along a locked axis") {
+    const std::array<float, 3> ahead{0, 0, -1}, right{-1, 0, 0}, up{0, 1, 0};
+    const auto way = [&](const std::array<float, 3>& axis, const std::array<float, 3>& key) { return scr::TrackEditor::nudge_way(axis, key, ahead, right); };
+    CHECK(way({0, 0, 1}, ahead) == -1.0f);  // the way the key points
+    CHECK(way({0, 0, 1}, {0, 0, 1}) == 1.0f);
+    CHECK(way({1, 0, 0}, right) == -1.0f);
+    CHECK(way({0, 1, 0}, up) == 1.0f);
+    CHECK(way({0, 1, 0}, ahead) == 1.0f);  // square to it: up the screen is up
+    CHECK(way({0, 1, 0}, {0, 0, 1}) == -1.0f);
+    CHECK(way({0, 0, 1}, right) == -1.0f);  // and right goes as ahead does
+    CHECK(way({0, 0, 1}, {0, -1, 0}) == 1.0f);
+}
+
 TEST_CASE("track edits: a piece copied next to itself along an axis, edge on edge") {
     scr::Track t = two_pieces(5000);
     const auto base = t.welds;
