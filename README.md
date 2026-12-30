@@ -3,11 +3,19 @@
 A native Windows version of **Screamer**, the 1995 DOS arcade racer by Graffiti / Virgin
 Interactive, rebuilt from a full reverse engineering of the original program. It runs the
 original game's data at any resolution, in widescreen, with gamepads and modern sound, and
-drives exactly like the original. Car physics, collisions, CPU cars and input timing are
+drives exactly like the original. A new hardware renderer adds real-time lighting, soft shadows,
+reflections, rain and more, and the original look is one menu line away. Car physics, collisions, CPU cars and input timing are
 reproduced bit for bit, so the original's replay files play back identically.
 
-> **The game itself is not included.** You need your own copy of Screamer (the DOS CD, or the GOG
-> or Steam release). This is an unofficial fan project, not affiliated with or endorsed by the
+> **You need your own copy of Screamer. The original game data is absolutely required**, and it is
+> not included: no tracks, cars, sound, music or program from the game. Use the files of the DOS CD,
+> or of the GOG or Steam release.
+>
+> The only textures in the download are the edited ones that the port's enhanced graphics need (for
+> its lighting, reflections, glowing signs and repaintable cars), with our own 3D models. They go on
+> top of the game's data, cannot replace it, and nothing can be played without it.
+>
+> This is an unofficial fan project, not affiliated with or endorsed by the
 > owners of Screamer. No licence is granted; see the [disclaimer](#disclaimer).
 
 Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
@@ -16,29 +24,49 @@ Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 <p align="center">
 <img src="screenshots/screamer_20261127_162319.png" alt="Screenshot1" width="300"> <img src="screenshots/screamer_20261127_162531.png" alt="Screenshot2" width="300"> <img src="screenshots/screamer_20261127_162611.png" alt="Screenshot3" width="300">
 <img src="screenshots/screamer_20261127_162751.png" alt="Screenshot4" width="300"> <img src="screenshots/screamer_20261127_162822.png" alt="Screenshot5" width="300"> <img src="screenshots/screamer_20261127_162955.png" alt="Screenshot6" width="300">
-<br>If you happen to be watching this project, here's a sneak preview of what's coming up....
+<br>The hardware renderer, new in 1.2:
 <br>
-<img src="screenshots/screamer_20261220_085702.png" alt="Sneak Preview!" width="300">
+<img src="screenshots/screamer_20261220_085702.png" alt="The hardware renderer" width="300">
 </p>
 
 ---
 
 ## Contents
 
+- [What's new in 1.2](#whats-new-in-12)
 - [Features](#features)
 - [System requirements](#system-requirements)
 - [Installing](#installing)
 - [Default controls](#default-controls)
 - [The game](#the-game)
+- [The hardware renderer](#the-hardware-renderer)
+  - [Lighting](#lighting)
+  - [Shadows](#shadows)
+  - [Reflections and highlights](#reflections-and-highlights)
+  - [Rain](#rain)
+  - [Lamps, headlights and floodlights](#lamps-headlights-and-floodlights)
+  - [Ambient occlusion (SSAO)](#ambient-occlusion-ssao)
+  - [Track geometry](#track-geometry)
+  - [Repainting the cars](#repainting-the-cars)
 - [Systems in detail](#systems-in-detail)
   - [Simulation and timing](#simulation-and-timing)
-  - [Renderer](#renderer)
+  - [Collisions](#collisions)
+  - [Software renderer](#software-renderer)
   - [Display, resolution and widescreen](#display-resolution-and-widescreen)
   - [Sound and music](#sound-and-music)
   - [Controls and controllers](#controls-and-controllers)
   - [Replays, ghosts and records](#replays-ghosts-and-records)
   - [Menus and options](#menus-and-options)
   - [Saved files](#saved-files)
+- [Making your own textures, models and lights](#making-your-own-textures-models-and-lights)
+  - [Replacement textures](#replacement-textures)
+  - [Lighting and glow maps](#lighting-and-glow-maps)
+  - [Paint layers](#paint-layers)
+  - [Menu and HUD graphics](#menu-and-hud-graphics)
+  - [3D models](#3d-models)
+  - [Suns, moon and weather](#suns-moon-and-weather)
+  - [Floodlights](#floodlights)
+  - [Track edit mode](#track-edit-mode)
 - [Command-line switches](#command-line-switches)
 - [Untested and known limitations](#untested-and-known-limitations)
 - [Troubleshooting](#troubleshooting)
@@ -49,6 +77,49 @@ Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 
 ---
 
+## What's new in 1.2
+
+**A hardware renderer**, on by default, that draws the 3D view on the graphics card (OpenGL 3.3):
+
+- **Real-time lighting**: sun, sky, lamps and floodlights light the tracks and the cars. The lamps'
+  light is baked once per track, with shadows and a bounce.
+- **Soft shadows** from the sun for the track, its scenery and everything that moves, and shadows from
+  headlights and floodlights.
+- **Reflections** of the surroundings in the cars and in the scenery's windows, and the sun's
+  highlights on the cars.
+- **Rain** on track 3: wet road, puddles, spray, drops on the cars and the windscreen, wipers, and
+  sound.
+- **A real night** on track 4: a moon, street lamps, floodlights, and headlights that light the road
+  and cast shadows.
+- **Bloom**, brake light glow, headlight and sun lens flares, a sun in the sky, a sheen on the road,
+  motion blur of the road and ambient occlusion.
+- **Live screens**: the big screens at the start of tracks 1 and 4 show the race as it happens.
+- **Picture quality**: trilinear and 16x anisotropic filtering, up to 8x anti-aliasing, smoothly
+  shaded cars.
+- **Reworked tracks**: geometry repaired by hand on tracks 1 to 5, so a normal depth buffer works.
+
+**In the game**
+
+- **Repaint your car** on the car select: up to three paint colours and the wheels.
+- **Mirrored tracks**: every track also as its mirror image.
+- **WEIGHTY collisions** (optional): walls and cars with mass. The original's are the default.
+- **Headlights** on a key (H), on any track.
+- In the cockpit view the world outside is muffled, and the rain drums on the roof.
+- Menus move at the display's rate, and a race fades in from its loading screen.
+- Holding B quits from the main page on pads without a Back button.
+- The announcer calls a new lap record as the original does, and drops news that is out of date.
+
+**For tinkerers**
+
+- **Custom textures** in full colour at any whole multiple of the original size, with maps for gloss,
+  glow, light and paint; replacement menu and HUD graphics; and 3D models in place of scenery.
+- `texextract.exe`, which writes out the game's textures to work on.
+- A **track editor** and a floodlight placer in photo mode, and a profiler (F11).
+
+**Changed defaults**: fullscreen, widescreen, native resolution, the hardware renderer and its highest
+quality settings. The DETAIL option is gone, because the tracks are always in high detail. If you
+played 1.1, its saved FULLSCREEN, WIDESCREEN and RES stay as you had them.
+
 ## Features
 
 - **The whole game**: every track forwards and reversed (12), all cars including the secret
@@ -57,7 +128,11 @@ Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
   "car stereo" panel and the announcer.
 - **Identical driving**: physics, collisions, CPU cars and the original's 100 Hz frame clock
   are reproduced bit for bit and checked against recordings of the DOS game. Original `.RPL`
-  replays play back exactly.
+  replays play back exactly. Heavier collisions are there as an option.
+- **Hardware renderer** (OpenGL, the default): real-time lighting and soft shadows, reflections, rain,
+  bloom, night driving by headlights, custom textures and 3D models. See
+  [The hardware renderer](#the-hardware-renderer).
+- **Repaintable cars** and **mirrored tracks**.
 - **Any resolution**: from the original 320x200 up to 8K, or the window's own size, with the
   original's high-resolution (640x400) menus and HUD from 400 lines up.
 - **Widescreen**: 16:10, 16:9, 21:9, 32:9 and anything in between. Races show more to the
@@ -70,18 +145,18 @@ Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
   joints, no cracks between road pieces, the sky follows the camera's roll, obstacles stand on
   the road, smooth turning at high resolutions. Each one can be switched back to the original
   look.
-- **Hardware renderer** (OpenGL, the default): real-time lighting and soft shadows, reflections,
-  rain, bloom, and custom textures and models, which come with the release.
 - **Fast multi-core software renderer** with SSE2 and AVX2 builds of its pixel filler, for the
   original's look (OPTIONS > VIDEO > RENDER SOFTWARE).
 - **Sound**: the original's sound effects and announcer, CD music played straight from the CD
-  image or from the CD's tracks ripped to MP3/FLAC/OGG/WAV, or the original's MIDI music through an emulated OPL3 (Sound Blaster 16) chip and a
-  port of HMI's own MIDI driver. Separate volumes for announcer, engine, effects, rain and music.
+  image or from the CD's tracks ripped to MP3/FLAC/OGG/WAV, or the original's MIDI music through
+  an emulated OPL3 (Sound Blaster 16) chip and a port of HMI's own MIDI driver. Separate
+  volumes for announcer, engine, effects, rain and music.
 - **Controllers**: gamepads, wheels, pedals and joysticks, hot-plugging, rumble, analog or
   digital axes, and a rebinding screen for keyboard and controller. Your old `CONTROLS.CFG`
   keys are imported.
 - **Fullscreen or windowed**, vsync, frame limiter, all switchable live from OPTIONS > VIDEO.
-- **Screenshots** (F12) and a **photo mode** with a free camera (F8).
+- **Screenshots** (F12) and a **photo mode** with a free camera (F8), which also holds the track
+  editor.
 
 ## System requirements
 
@@ -90,11 +165,11 @@ Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 | OS | **Windows 10 or 11, 64-bit** | Windows 7 SP1 and 8.1 (64-bit) should work (SDL3 and the runtime support them) but are untested; Windows 7 needs its Platform Update for Direct3D 11, or `--renderer opengl`. No Visual C++ redistributable is needed. |
 | CPU | **Any x86-64 (64-bit) processor** | Every 64-bit x86 CPU has **SSE2**, which is all the game needs. |
 | CPU extensions | **AVX2 optional** | With AVX2 (Intel Haswell / 2013 and later, AMD Excavator / Zen and later) the renderer's pixel filler processes 8 pixels at a time instead of 4, which makes high resolutions noticeably faster. The picture is exactly the same either way; AVX2 is detected at start-up. |
-| Cores | 2 or more recommended | The software renderer draws on every CPU thread. The game logic itself is tiny. |
+| Cores | 2 or more recommended | The software renderer draws on every CPU thread, and so does working out a track's lamp light. The game logic itself is tiny. |
 | Graphics | A GPU with OpenGL 3.3 for the hardware renderer | The defaults are the highest quality: on a modest GPU lower AA, REFLECTIONS, HEADLIGHT SHADOWS or RES first. RENDER SOFTWARE draws the 3D scene on the CPU, and any GPU with Direct3D 11, Vulkan or OpenGL shows it. |
 | Sound | Any sound device | Optional (`--mute`). |
-| Disk | About 10 MB for the program | Plus your Screamer install, and its CD image or ripped music tracks if you want CD music. |
-| Game | **Your own copy of Screamer** | DOS CD (full install), GOG or Steam. |
+| Disk | About 25 MB for the program and its textures | The hardware renderer also keeps each track's baked light in `%APPDATA%\ScreamerHD\LIGHTMAPS` (3 GB at most). Plus your Screamer install, and its CD image or ripped music tracks if you want CD music. |
+| Game | **Your own copy of Screamer, always** | DOS CD (full install), GOG or Steam. Nothing can be played without its data. |
 
 As a rough guide for the software renderer, 1080p at 60+ fps works on any recent quad-core CPU; 4K at high refresh rates
 wants a modern 6- to 8-core CPU with AVX2. Lower the resolution or view distance in
@@ -105,7 +180,7 @@ game always steps at its own fixed rate.
 
 1. **Download** `ScreamerHD-1.2-win64.zip` from the release page and unzip it anywhere, for
    example `C:\Games\ScreamerHD`.
-2. **Copy your Screamer files** into the `SCREAMER` folder inside it, so that it looks like
+2. **Copy your own Screamer files** (required) into the `SCREAMER` folder inside it, so that it looks like
    this:
 
    ```
@@ -113,6 +188,8 @@ game always steps at its own fixed rate.
      screamer.exe
      SDL3.dll
      opl3.dll
+     texextract.exe   (writes out the game's textures, to make your own)
+     textures\        (comes with the port: its edited textures and models)
      SCREAMER\
        GFX\        <- from your Screamer install
        DATA\
@@ -148,13 +225,14 @@ game always steps at its own fixed rate.
      `SCREAM.gog`) is used for the CD music automatically.
 
    Instead of copying you can also:
-   - put `screamer.exe`, `SDL3.dll` and `opl3.dll` straight into the game's own folder, or
+   - put `screamer.exe`, `SDL3.dll`, `opl3.dll` and the `textures` folder straight into the game's own folder, or
    - start `screamer.exe --data "D:\path\to\Screamer"`, or
    - set the environment variable `SCREAMER_DATA` to the game's folder.
 
    File and folder names are matched without regard to case.
 3. **Run `screamer.exe`.** The intro demo plays, then the main menu. If the game files cannot
-   be found, a message says where they go.
+   be found, a message says where they go. The first race on a track with lamps waits while their
+   light is worked out (see [Lighting](#lighting)).
 
 Nothing is written into the game's folder: settings, controls and replays go to
 `%APPDATA%\ScreamerHD\` (see [Saved files](#saved-files)). Saves from test builds made before
@@ -192,6 +270,7 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 | M | Radar: cycle off and three sizes |
 | P | Car stereo panel: pauses the race; pick a CD/MIDI track, change volumes, EJECT switches between CD and MIDI music |
 | F8 | Photo mode: freeze the race, hide the HUD and fly a free camera (see below) |
+| F7 | The ambient occlusion's settings (hardware renderer; see [SSAO](#ambient-occlusion-ssao)) |
 | F9 / Shift+F9 | Next / previous view distance |
 | F10 | Mipmaps on/off |
 | F11 | The profiler: frame graph, frames a second and what takes the time |
@@ -200,51 +279,16 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 
 Photo mode (F8): W/S forward and back, A/D sideways, E or Space up, Q or C down, arrow keys
 to look around, Shift moves 5x faster, Ctrl 5x slower. F12 takes the picture; F8 or Esc goes
-back to the race. N puts the track's sun where the camera looks; K adds a floodlight there
-(Shift+K on a new row), J takes away the nearest (see Floodlights).
+back to the race. With the hardware renderer it has a few tools as well:
 
-**Track edit mode** (Tab in photo mode): fix gaps and misaligned corners of the track by hand.
-The mouse points (hold the right button to look around); WASD and the rest still fly.
-
-| Key | Action |
-| --- | --- |
-| Click / Shift+click | Pick a corner / add one to the picked (click it again to take it out) |
-| Ctrl+click | Pick an edge (both its corners); Ctrl+Shift+click adds one |
-| F / Shift+F | Pick the face under the mouse (all its corners) / add one |
-| K | Pick all of the piece (its corners and faces) something is picked of |
-| N | Copy the piece something is picked of (only to look at: the car does not drive on it); the copy is picked, to be dragged (DEPTH PURE only) |
-| Shift+N / Ctrl+N | Copy it next to itself along the axis shown (R picks it, Shift+R the piece's own), the way the axis points / the other way: the copy's edge on the piece's, as for a grid of ground pieces. Again to go on (the copy is picked) (DEPTH PURE only) |
-| Drag | Move what is picked across the screen (Shift: up and down; Ctrl: along the ground) |
-| B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
-| V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
-| H | Hide the picked faces (DEPTH PURE only) |
-| T | The piece's texture tiles where you move its corners, or stretches with them; ground sheets and cliffs tile to begin with (DEPTH PURE only) |
-| Mouse wheel, [ / ] | Turn what is picked about the axis shown, 1 degree (Shift: 15, Ctrl: a tenth; K first for the whole piece) |
-| O | The wheel (and [ / ]) scales instead: 5% a step (Shift: 50%, Ctrl: 1%); again: turns |
-| R / Shift+R | The next axis (x red, y - up - green, z yellow; scaling: or every way) / the world's axes or the piece's own |
-| Ctrl+R | Lock moves to the axis shown (drawn thicker): dragging, the arrows and Page Up / Down, and N's copies then only go along it, and R / Shift+R change which it is. To move copies of a group along one axis: Shift+click a corner of each object, K, Ctrl+R, N, then drag. Ctrl+R again: free |
-| P | Swap DEPTH ORIGINAL and PURE, which have edits of their own |
-| X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |
-| M | Two corners (or two edges, end to end) meet half way; more than two: all meet in their middle |
-| J | The second corner (or edge) is moved onto the first |
-| L | A ball at the mouse (on the corner it points at, else on what is there): the wheel sizes it (Shift faster, Ctrl finer), Enter or M puts every corner inside it, hidden ones too, together in their middle; L or Esc puts it away |
-| Arrows, Page Up / Down | Nudge the picked corners 1 unit (Shift: 8, Ctrl: a quarter) away from you, sideways, up or down |
-| Del / Backspace | Put the picked corners back where they were |
-| Ctrl+C | Copy what is picked as text (every corner and face of the picked pieces and of those touching them) to the clipboard and to `TRACKS\MAPnH_PICKED.TXT` beside the edits, to work on outside the game |
-| Alt+arrows | (Depth pure) Slide the texture on the picked faces (F), or at the picked corners on every face there: left and right across it, up and down along it (Shift: 8 steps; 256 steps is once across the texture). Neighbouring faces that share those corners stretch to follow |
-| Ctrl+T | (Depth pure) Make the picked faces one flat wall: their corners move straight onto one plane (closing the small depth steps the shading darkens), and each material's texture is laid evenly over them, fitted to how it lies now in steps finer than the original's, so it runs straight across the quads. Works across pieces. Ctrl+Shift+T instead puts the picked faces (one texture, filling one shape without notches) away for a single new face over them, the texture laid on it the same way: no seams between them at all |
-| Ctrl+B | (Depth pure) Close the picked face's texture behind, all over the track: every face of that texture standing on the edge of another face whose far edge has nothing on it (a kerb's side along the road, its top behind it) gets a copy on that far edge, facing the other way, so the skybox no longer shows through from behind. Once per texture (MAP3's kerbs use two); Ctrl+B again on it takes the backs away |
-| Ctrl+Z, Ctrl+Y | Undo, redo |
-| G / Shift+G | Fly to the next / previous gap the automatic welding left open (red) |
-| Esc | Drop the picked corners (with none picked: leave photo mode) |
-| Tab | Leave the edit mode |
-
-Every change is saved at once to `TRACKS\MAPnH.TXT` (with DEPTH PURE: `MAPnH_PURE.TXT`, which is
-only used with it, on top of the other) next to your saves
-(`%APPDATA%\ScreamerHD`; one file per track and detail level) and used every time the track is
-drawn. The game's files are not changed, and the edits only change the picture: the car drives on
-the track's own surface whatever you move, so races stay exactly as in the original. Delete the
-file to undo everything; `--track-edits off` leaves the edits out.
+| Key (photo mode) | Action |
+|---|---|
+| Tab | [Track edit mode](#track-edit-mode) |
+| N | Put the track's sun (or moon) where the camera looks |
+| K / Shift+K | Add a [floodlight](#floodlights) here, shining where the camera looks / on a new row |
+| J | Take away the nearest floodlight |
+| X | Wireframe: over the textures, alone, through everything, off |
+| G, V, L | Switch, to compare: the track's depth ORIGINAL / PURE, the cars' depth, the windows' reflections |
 
 ### Menus
 
@@ -268,9 +312,8 @@ Everything from the DOS game's menus works as it did:
 - **Records**: the five best laps and total times per track, with the replays of record
   races. Your original records come over from `CHOICE.DAT`.
 - **Replays**: every race is recorded; an instant replay is offered after a single race.
-- **Options**: detail (LOW / MID / HI), the original's options, plus new SOUND, VIDEO and
-  CONTROLS pages.
-- **Mirrored tracks** (new): every track also comes as its mirror image, so there are four
+- **Options**: the original's, plus COLLISIONS and new SOUND, VIDEO and CONTROLS pages.
+- **Mirrored tracks** (new in 1.2): every track also comes as its mirror image, so there are four
   versions of each (normal, reversed, mirrored, mirrored and reversed). On the track page they
   follow the unlocked tracks, with their models and names shown as in a mirror. It is the
   original's hidden MIRRO cheat made part of the game: the 3D view is flipped left to right and
@@ -281,6 +324,127 @@ Everything from the DOS game's menus works as it did:
 - **Network game** shows a "not supported" notice; multiplayer is not supported yet.
 - **Cheats** typed in the menus work as in the original (unlock the secret car, all tracks,
   other obstacles, stop the clock, mirror and upside-down worlds).
+
+## The hardware renderer
+
+OPTIONS > VIDEO > RENDER HARDWARE (the default) draws the 3D view on the graphics card with OpenGL 3.3.
+RENDER SOFTWARE is the [software renderer](#software-renderer), which keeps the original's look.
+Everything in this chapter needs RENDER HARDWARE. It is only seen and heard: races, records and replays
+are the same with either renderer.
+
+The settings are in OPTIONS > VIDEO > ADVANCED and need no restart:
+
+| Line | Choices (default first) | What it does |
+|---|---|---|
+| FILTER | TRILINEAR, NEAREST, BILINEAR | How textures are smoothed; NEAREST keeps the original's hard pixels |
+| ANISO | 16X, OFF, 2X, 4X, 8X | Keeps the road sharp in the distance |
+| AA | 8X, OFF, 2X, 4X | Smooth edges |
+| FADE | DITHER, FOG | How the view distance ends |
+| SCALE | SHARP, PIXEL, SMOOTH | How a picture smaller than the window is enlarged |
+| TEXTURES | CUSTOM, ORIGINAL | The `textures` folder's pictures and models, or the game's own |
+| REFLECTIONS | HIGH, OFF, LOW | Reflections in the cars, with the sun's highlights |
+| SHADOWS | SOFT, ORIGINAL | Cast by the sun, or the original's dark patch under each car |
+| LIGHTING | REALTIME, ORIGINAL, LAMPS DEBUG | The lighting below, or the textures as painted; LAMPS DEBUG shows only the lamps' light, on grey, for making tracks |
+| BLOOM | ON, OFF | The glow about signs, lamps and neon |
+| HEADLIGHT SHADOWS | ALL, OFF, OWN CAR, NEAR 2, NEAR 4 | Whose headlights cast shadows |
+| HEADLIGHT QUALITY | HIGH, LOW, MEDIUM | How fine those shadows are |
+| RAIN | ON, OFF | Rain on the tracks that have it |
+
+If it runs slowly, lower AA, RES, REFLECTIONS or HEADLIGHT SHADOWS first. F11 shows what takes the time.
+
+These have no menu line. They are on, and [switches](#hardware-renderer-switches) turn them off or set
+how strong they are:
+
+- **The sun** in the sky, with a glow and a lens flare when nothing hides it. The night track has a moon.
+- **A soft sheen** of the sun on the road and its painted lines.
+- **Motion blur** of the road as the camera moves.
+- **Brake lights** that glow, and **lens flares** on headlights that face you.
+- **Live screens**: the big screens at the start of tracks 1 and 4 show the race from a camera beside
+  the track.
+- **Smoother motion**: the tracks' animated pieces, planes and trams move between their steps as the
+  cars do.
+- **Rounder cars**: their shading is smoothed across small edges, and they are drawn by depth, so
+  body parts no longer show through each other.
+
+### Lighting
+
+With LIGHTING REALTIME the sun lights each surface by its angle, with shadows from the track itself. The
+sky lights what it can reach, less under bridges and in tunnels. Lamps, lit signs and floodlights light
+what is near them. The release's edited textures have the shadows that were painted into the originals
+taken out, so that the two do not add up.
+
+The lamps' light, with its shadows and one bounce, is worked out once per track and kept in `LIGHTMAPS`
+beside your saves (the 64 used last, at most 3 GB). It is made again when the track or its light maps
+change. The first race on such a track waits on its loading screen (LIGHTING TRACK, with a bar; about 20
+seconds) and uses all but one of the computer's processors at a low priority. Esc, Enter, Space or a
+pad's button starts the race at once: the light is then finished behind it, with the lamps casting no
+shadows until it is done. `screamer --bake-all` does every track ahead, mirrored ones too, with the
+settings and textures of OPTIONS > VIDEO, and quits.
+
+### Shadows
+
+SHADOWS SOFT has the sun cast the shadows of cars, planes, helicopters, trams, obstacles and the
+scenery's moving parts, softer the further they fall. The cars also shade themselves
+(`--self-shadow off` stops it). Headlights and floodlights cast shadows of their own, below.
+
+### Reflections and highlights
+
+The cars reflect the track around them, all six ways: strongest in the glass, less in
+the paint and least in the wheels, and more at a glancing angle. The sun's highlights come with it. On the
+car select they reflect a studio instead. The scenery's windows reflect too, where a texture says which
+parts are glass, each group of windows from a picture taken in front of it.
+
+### Rain
+
+It rains on track 3 (MAP3): falling drops, a grey sky with the sun behind it, a wet road with rough
+reflections and puddles, splashes, haze and spray behind the cars. Drops sit on the cars' paint and glass,
+run down their sides and are blown back at speed. In the driver's view there are drops on the glass,
+which move to the outside of a bend, and wipers in the cockpit. OPTIONS > SOUND > RAIN is its volume. The
+cars drive as in the dry. OPTIONS > VIDEO > ADVANCED > RAIN turns it off, and `--rain on|off|S` sets it for
+any track, S being how hard, up to 2.
+
+### Lamps, headlights and floodlights
+
+- **Street lamps** on track 4 light the road with a beam each, in place of their see-through cones.
+- **Headlights** light the road and the cars ahead in place of the original's painted beams, and cast
+  shadows. They start on only on track 4. **H** switches yours on any track, though daylight outshines
+  much of them. `--headlights off` brings the painted beams back; `--headlight-reach N` sets how far they
+  reach.
+- **Floodlights** light parts of tracks 3 and 4, with shadows sharp enough for a fence's bars. Cars near
+  the camera cast shadows from the 3 brightest rows of lights on them (`--flood-car-shadows off|N`). You
+  can [place your own](#floodlights).
+
+### Ambient occlusion (SSAO)
+
+The track is a little darker where what is round it hides it: the ground under trees, the foot of
+walls and kerbs. **F7** (in a race or in photo
+mode) shows its settings over the picture: `[` and `]` pick a line, `-` and `=` change it
+(Shift more, Ctrl less). The lines: SSAO on or off; RADIUS, how far round each point is looked
+at (in the track's units: the road is about 2000 to 4000 across); STRENGTH, how much it darkens;
+CONTRAST, darker in the tight corners; BIAS, what is less than this nearer does not count;
+DISTANCE, none past this far away; SPARE BRIGHT, lamps and lit windows darkened less; SAMPLES
+per pixel (more: smoother, slower); SHOW ONLY THE SSAO, the occlusion alone in grey for tuning;
+and BACK TO THE DEFAULTS. They are kept in `SSAO.TXT` beside `CHOICE.DAT`. On the command line:
+`--ssao on|off|show` and `--ssao-settings radius,strength,contrast,bias,distance,spare,samples`
+(then `SSAO.TXT` is neither read nor written). It covers the track and its scenery, not the cars.
+
+### Track geometry
+
+The original has no depth buffer. It draws in a fixed order with some clever tricks, which leave things
+showing through each other at high resolutions. The hardware renderer decides by depth alone, and for that
+tracks 1 to 5 had some of their geometry repaired by hand: seams closed, faces that relied on the
+drawing order moved, and backs added to kerbs. The repairs come with the program and are only drawn: the
+car drives on the track's own surface.
+
+`--depth original` goes back to the original's order, which is also what RENDER SOFTWARE uses. You can
+change the geometry yourself in [track edit mode](#track-edit-mode).
+
+### Repainting the cars
+
+On the car select, **Up** opens the selected car's paint: TINT 1 to 3 and WHEELS, as many as the car's
+textures have. Up/Down picks a line, Left/Right steps through 26 colours and STOCK, and Esc or Enter
+closes and saves. The car on the screen changes as you go. In a race only your car wears it; the others
+keep their stock paint. Each paint scheme keeps its own colours. It needs TEXTURES CUSTOM.
 
 ## Systems in detail
 
@@ -298,9 +462,23 @@ recordings of the original running in DOSBox and compare every frame.
 Rendering and sound do not feed back into the simulation, so every graphics and sound option
 is free to differ from the original without changing how the car drives.
 
-### Renderer
+### Collisions
 
-The 3D view is drawn by a new software renderer, not a copy of the original's column fillers:
+OPTIONS > COLLISIONS (or `--collisions original|weighty`) chooses what happens when cars touch walls and
+each other:
+
+- **ORIGINAL** (default): exactly the DOS game's, bit for bit. A hit is a fixed shunt, whatever the angle.
+- **WEIGHTY** (new in 1.2): walls and cars are bodies with mass. A straight hit stops the car and a
+  glancing one hardly slows it, cars rub along a wall or each other instead of bouncing off, a car hit from
+  behind is pushed on, and cars collide by the outline of their bodywork.
+
+Engine, grip and steering are the same in both. A replay remembers which one its race was driven with.
+
+### Software renderer
+
+RENDER SOFTWARE draws the 3D view on the CPU, in the original's colours. It is a new renderer, not a copy
+of the original's column fillers. View distance, mipmaps, full detail far away, smooth motion and the fixes
+below are the same with the hardware renderer:
 
 - **Perspective-correct textured polygons with a depth buffer**, in the original's 256-colour
   palette, at any resolution. The projection matches the original's at 320x200 and scales
@@ -336,259 +514,21 @@ The 3D view is drawn by a new software renderer, not a copy of the original's co
 - **HUD and menus**: the original's 320x200 graphics, or the 640x400 set of the original's
   high-resolution `STARTH.EXE` when the picture has 400 lines or more (`--ui`).
 
-### Replacement textures
-
-With the hardware renderer, any texture of the game can be replaced by a full-colour PNG, at
-the original size or any whole multiple of it (4x, 8x ...):
-
-1. Run `texextract.exe` once. It writes every texture of the game to `textures_original`
-   beside the program, sorted into `cars\AUTO00` ... (named after the model part and face using them: `MV_mauto` is the body, `fauto` / `rauto` the front and back, the short ones the wheels; `_paint1` / `_paint2`: the car's first or second paint scheme, as the two cars of each model wear them), `objects\...` (smoke, shadows, the
-   moving scenery) and `tracks\MAP1` ... with `road`, `scenery`, `sky`, `other` and `unused`
-   folders (`low` holds what the low-detail tracks have of their own), plus `textures.csv`
-   listing each texture's size, type and what uses it.
-2. Copy the ones you want to change into a `textures` folder beside the program (any
-   subfolders) and edit them. Keep the `_<12 hex digits>` part of the file name: it names the
-   texture, and `_f<N>` right after it a frame of an animated one and every frame showing the same picture (a car's 8 frames are mostly two pictures, one per paint scheme; a file without `_f` serves every frame). Anything before or after is free: `MAP1_sky_<hash>_edit.png` works.
-3. OPTIONS > VIDEO > ADVANCED > TEXTURES CUSTOM uses them (the default); TEXTURES ORIGINAL
-   turns them off. Turning them on again reads the folder again, so edits show without a
-   restart.
-
-A car's or object's texture is named after the part of the model that uses it, so one file
-changes it on every track (each track's copy differs by a stray texel or so). Where a track has
-another picture of it (the night track's hoods of `AUTO00` and `AUTO05`, with their headlights
-open), that is written too, with the track in its name (`MV_mauto_02_paint1_MAP4_<hash>_f0.png`):
-it is replaced by a file of that name on that track, else by the one for every track.
-
-A track's name as a word of its own before the hash makes any file one for that track alone, also
-where the texture is the same on every track: `MV_mauto_01_paint1_MAP4_fadd85043b53_f0_fullbright.png`
-lights `AUTO01`'s lamps on MAP4 only. It works for pictures and for every layer (`_fullbright`,
-`_glow`, `_emit`, `_light`, `_bloom`, `_gloss`, `_tint<N>`, ...). On its track it wins over the file
-of that kind and frame for every track; what it has no file for comes from those. (As the first word
-it means nothing: `MAP4_m40_<hash>` serves every track with that texture.)
-
-A track's
-texture is named after its colours, which are the track's own. Transparent textures take their holes from the PNG's alpha, and
-so do solid ones whose PNG has transparent pixels (the hardware renderer; the name stays the same). The
-translucent and darkening materials (glass, shadows, smoke) work through the palette's
-tables and cannot be replaced. The software renderer always draws the originals.
-`--textures DIR` reads another folder, `--textures off` none.
-
-The menus', logos' and HUD's graphics work the same way. `texextract` writes them, from the
-640x400 set, to the `ui` folder:
-
-| Folder | Holds |
-|---|---|
-| `ui\backdrops` | The menu pages' backdrops, the title and the loading picture |
-| `ui\sprites\MENU`, `GAME`, `LOGO` | Menu graphics; start lights, gauges and other race graphics; logos |
-| `ui\fonts\<sheet>_font<N>_mode<M>` | One picture per character. The mode is the colouring the game draws that font in, so each colouring has files of its own |
-| `ui\overlays` | The dashboards of the cockpit view and the other full-screen overlays |
-| `ui\models\ALETTER` | The faces of the 3D block letters that spell the menu lines |
-
-- One file serves both the 320x200 and the 640x400 graphics, and these pictures can be any size, not
-  only whole multiples: they are fitted to the space of the original, so keep its shape.
-- A picture of the original size keeps its hard pixels; any other size is drawn smoothly.
-- Alpha is used in full (half-transparent works), except in backdrops, which are opaque.
-- Lines and needles (the radar, the gauges' hands, the radio's level meter) are drawn by the game, not
-  from pictures, and stay as they are. Three championship pages colour a font slightly
-  differently in the original; a replacement has the same colours on all pages.
-
-#### 3D models in place of the track's objects
-
-A track's scenery object (a street lamp, a sign; not the road, walls or anything else the cars touch,
-and nothing that moves) can be replaced by a 3D model in a `models` folder of the textures folder:
-
-1. Find the object: `objexport.exe MAP4 --near X,Z` lists the objects placed near a spot (photo
-   mode, F8, shows where you are), each with its key. `objexport.exe MAP4 --object 260 --out DIR`
-   writes it as `MAP4_object260_<key>.obj`, to model on.
-2. Save the model as a Wavefront `.obj` whose name ends in `_<key>.obj` (as the textures' hash:
-   `MAP4_streetlamp_7830290e356b.obj`). Game units, y up, as the exported object is; faces turning
-   anticlockwise seen from their front (Blender's export does that with Y up, forward -Z).
-   A `.glb` (glTF) model becomes one with `py -3.14 tools/glb2obj.py model.glb DIR NAME_<key> --height H
-   --bottom B` (H and B from the exported object), its materials' pictures beside it (`--edges Glass=0.15`:
-   a material without a texture darkening a little towards each piece's edges); Draco-compressed
-   ones need `pip install DracoPy`.
-3. Each `usemtl` names a picture beside it in the `models` folder, `usemtl lamp_pole` being
-   `lamp_pole.png`, with its maps as `lamp_pole_emit.png`, `_fullbright`, `_bloom`, `_light` and
-   `_gloss`; or one of the track's own materials by the name the export gives it
-   (`213_7db0a217b6aa_58x100_t14`: MAP4's light cones, which also says where the lamp's light is).
-   Transparent texels in a picture are holes.
-
-The model is drawn wherever the track places the object, by both renderers (the software one in the
-track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
-
-#### Sound in the car
-
-In the cockpit view (F2) the engine, the other cars and the rain are heard through the car's body: quieter
-and duller, with the rain's drops on the roof and the windscreen. The music and the announcer stay as
-they are. `--cabin-sound off` leaves it out.
-
-#### Rain
-
-It rains on MAP3 with the hardware renderer: falling drops, a grey sky with the sun behind it, a wet
-road with rough reflections and puddles, splashes, haze, spray behind the cars, wet cars (drops that sit
-on paint and glass or run down the sides, back along the car at speed), drops on the glass in
-the driver's view (blown up it at speed, to the outside of a bend), wipers in the cockpit, and its sound (OPTIONS > SOUND > RAIN is its volume). It is only seen and heard: the cars drive
-as in the dry. OPTIONS > VIDEO > ADVANCED > RAIN turns it off. A track's line in `SUNS.TXT` beside
-`CHOICE.DAT` can say `rain` and how hard (0 none, 1 the usual, up to 2); on the command line,
-`--rain on|off|S` for any track.
-
-#### Ambient occlusion (SSAO)
-
-The hardware renderer can darken the track where what is round it hides it: the ground under
-trees, the foot of walls and kerbs. It is on to begin with. **F7** (in a race or in photo
-mode) shows its settings over the picture: `[` and `]` pick a line, `-` and `=` change it
-(Shift more, Ctrl less). The lines: SSAO on or off; RADIUS, how far round each point is looked
-at (in the track's units: the road is about 2000 to 4000 across); STRENGTH, how much it darkens;
-CONTRAST, darker in the tight corners; BIAS, what is less than this nearer does not count;
-DISTANCE, none past this far away; SPARE BRIGHT, lamps and lit windows darkened less; SAMPLES
-per pixel (more: smoother, slower); SHOW ONLY THE SSAO, the occlusion alone in grey for tuning;
-and BACK TO THE DEFAULTS. They are kept in `SSAO.TXT` beside `CHOICE.DAT`. On the command line:
-`--ssao on|off|show` and `--ssao-settings radius,strength,contrast,bias,distance,spare,samples`
-(then `SSAO.TXT` is neither read nor written). It covers the track and its scenery, not the cars.
-
-#### Reflections and highlights
-
-With the hardware renderer the cars reflect the world: a cube of the track around the player's
-car is drawn on the graphics card (all six faces every picture; larger with HIGH) and every
-car samples it, strongest in the glass, less in the paint and least in the wheels; the car select
-shows a studio instead (a `studio.png` in the textures folder replaces it: all round in one picture twice as wide as high, straight up along its top edge). The sun's highlights come on top. No sky shows where its sun is:
-in photo mode (F8) **N** puts it where the camera looks (so it can be matched to the shadows
-painted on the buildings); it is kept per track in SUNS.TXT beside CHOICE.DAT.
-
-A car's texture may come with a gloss map, a greyscale picture named like it with `_gloss` after the
-frame (`MV_mauto_21_paint1_<hash>_f0_gloss.png`): white reflects the most, mid grey about what
-paint does without one, black not at all. It replaces nothing by itself.
-
-With the lighting on, any texture (track, scenery, objects, moving ones too) may also come with:
-`_emit` (`MAP1_m10_<hash>_emit.png`): its opaque texels glow in their own colour and light what is
-near; `_light` (`MAP4_m82_<hash>_light.png`, the same kind of picture, per frame or one for all):
-its texels light what is near in their colour as `_emit`'s do (baked, with shadows; one that changes
-between frames switching its lamps as they show), but the texture is drawn as it is (with both, their
-light adds up and only `_emit` glows). Neither lights anything from a moving object; `_fullbright` (`MAP4_m40_<hash>_f0_fullbright.png`, per frame or one for all): a mask of the
-texels that show the texture's own colour at full brightness, whatever the light, and light nothing
-else: its alpha says how much (or, in a picture without transparent texels, its brightness: white
-fully, black not at all); `_bloom` (`MAP4_m129_<hash>_bloom.png`, per frame or one for all): a
-soft halo about the texels, as on a neon or lit sign, in the picture's colour (black: none), its
-alpha (if it has transparent texels) saying how strong. Only what can be seen glows, and the halo
-is as wide, in parts of the picture, at any resolution (OPTIONS > VIDEO > ADVANCED > BLOOM,
-`--bloom off|on|<strength>`).
-
-Where an animated texture has both a map for one frame and one for all frames (`MAP4_m169_<hash>_f3_fullbright.png`
-and `MAP4_m169_<hash>_fullbright.png`), that frame gets the two together: `_fullbright` and `_bloom` where
-either is, `_emit` and `_light` the frame's where it glows and the other's elsewhere, `_gloss` the frame's
-over the other's. The frames without one of their own get the one for all frames as it is.
-
-On a car `_bloom` is for what always glows, on every track, such as the thruster at the back of
-`AUTO06`: one map for each of its pictures (`MV_mauto_37_<hash>_f0_bloom.png`: braking, `_f2`: not
-braking, `_f3`: not braking and slow), each in its picture's colours, and the halo changes with them. In
-a race a car's texture with `_bloom` maps fades from one picture to the next over half a second, its
-`_fullbright` and its halo with it; a car's textures without them (the brake lights) change at once.
-
-A car's `_glow` (`rauto_16_paint1_<hash>_f0_glow.png`, on any of its textures) marks its lamps: each
-patch of opaque texels is one, with a halo in the patch's average colour:
-
-| Lamp | What it is |
-|---|---|
-| on the car's front, white, yellow, blue, ... (anything but red and orange) | a headlight: its halo, with a white middle, shows whenever the car's headlights are on (MAP4 with the lighting on), and its lens flare sits there |
-| on the back, or red or orange | a brake light: shows while the car brakes. White or grey there means the usual red |
-
-Only the hue counts, not how light it is painted, and all of a texture's frames' maps count
-together. A texture with a `_glow` shows only the lamps marked in it; without one its brake lights are
-found by themselves (an empty, fully transparent `_glow` turns them off), and a car without marked
-headlights has its flares where the game finds its lamps.
-
-With the lighting on,
-MAP4's street lamps light the road with a beam each in place of their see-through light cones,
-and its cars' headlights light the road and the cars ahead in place of their beams
-(H switches yours off and on, on any track: they start on only on MAP4; on the other tracks they
-need the lighting on, and daylight outshines much of them)
-(`--headlights off`: the beams; `--headlight-reach N`: how far they light, default 18000
-track units). Your own headlights cast shadows; OPTIONS > VIDEO > ADVANCED has HEADLIGHT SHADOWS
-(off, own car, also the nearest 2 or 4 cars, or all) and HEADLIGHT QUALITY (low, medium, high;
-`--headlight-shadows off|own|2|4|all`, `--headlight-shadow-quality low|medium|high`). An `_emit` that changes between a texture's frames lights what is
-round it as it shows: each picture's glow its own lamps, on only in the frames showing it, with
-their shadows.
-
-The lamps' light (with their shadows and a bounce) is baked once per track and kept in
-`LIGHTMAPS` beside CHOICE.DAT (the 64 used last, at most 3 GB); made again when the track or its
-`_emit` maps change. The first time a track is raced that way the race waits on its loading
-screen (LIGHTING TRACK, a bar; about 20 seconds, on all the computer's processors but one, at a
-lower priority); Esc, Enter, Space or a pad's button races at once, the light baking on behind
-it (the lamps without shadows until it is done).
-
-A race loads behind its loading screen, a bar under LOADING saying what it is doing (track, cars,
-sounds, textures, preparing the track, then lighting it if need be); once all is ready the
-loading screen fades into the starting line over 0.8 s, and only then do the countdown and the
-sounds start.
-`screamer --bake-all` bakes every track (both details, mirrored too) ahead, with OPTIONS >
-VIDEO's settings and textures, and quits.
-
-**Floodlights**: spotlights placed by hand, with the lighting on, from a `LIGHTS.TXT` in the
-textures folder (it goes with the textures) and one beside CHOICE.DAT (your own; where it has a
-track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
-shadows sharp enough for a fence's bars (a shadow map for each of a track's first 32; further
-ones are baked with the other lamps), and the cars as they pass. The cars cast shadows from them
-too, onto the track and onto each other: each car near the camera from the 3 brightest rows of lights
-on it, each row casting one shadow as if from a light in its middle (a light of no row: from itself;
-`--flood-car-shadows N` for another number, `off` for none). A line a light, `#` for a comment:
-
-    TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
-
-where it is (y up), the way it shines, its colour (0-255), how bright (1: about one of MAP4's
-street lamps; across a track takes a hundred or so), the cone's width in degrees; lights of one
-`row` hang under a dark bar drawn along them (without: a disc alone); `size` is the glowing
-disc's width (140); `to` makes COUNT lights evenly from the first place to the second. In photo
-mode (F8) **K** puts a light where the camera is, shining where it looks, on the row of the last
-one (**Shift+K**: a new row), and **J** takes away the nearest; both are saved at once to your own
-LIGHTS.TXT. A picture of your own takes the place of the bars and discs: `MAP4_floodframe.png`
-(the track's name first; anywhere in the textures folder), drawn once for each light, its middle
-where the light is and facing where it shines, level along the row; clear texels are cut out. It is 4
-times `size` wide, but no wider than from one light of its row to the next, so a row's pictures
-meet end to end. `MAP4_floodframe_bloom.png` is its glow, as the other textures' `_bloom`, and where
-it glows the picture shows at full brightness (or where a `_fullbright` map says). The
-light itself still comes from LIGHTS.TXT: without lights there, no picture is drawn. For
-example, over the grandstands left of MAP4's start straight:
-
-    MAP4 -9000 5830 -30200 aim 0.86 -0.5 0 255 245 220 120 45 row 1 size 360 to -9000 5830 -23000 6
-    MAP4 -9000 5830 -14200 aim 0.86 -0.5 0 255 245 220 120 45 row 2 size 360 to -9000 5830 -7000 6
-
-#### Paint: tintable cars
-
-A car texture can also come as layers, so that the player's car can be repainted:
-greyscale `_tint1`, `_tint2`, `_tint3` layers and an optional `_notint` layer, named like the
-texture with the layer after the frame (`MV_mauto_21_paint2_<hash>_f4_tint3.png`). Each layer
-covers its own texels (the rest transparent); tint layers take their group's colour, the
-`_notint` layer stays as it is. Layers win over a plain file for the same frame. A group's
-average grey shows exactly the chosen colour; darker greys come out darker, lighter ones
-towards white, so the shading and highlights stay.
-
-An area with more than one colour of its own (a number running from yellow to dark orange) can be a
-`_hue1`, `_hue2` or `_hue3` layer instead, in its full colours. It goes on the same paint line as
-the tint layer with its number; its colours are turned round the colour wheel by as much as the
-chosen colour is from their average, with their saturation and brightness scaled the same way, so
-they keep their differences. On STOCK it shows as it is.
-
-On the car select (RENDER HARDWARE), **Up** opens the selected car's paint (shown for a car and
-paint scheme with tint layers, one line per tint group they have): Up/Down picks a TINT, Left/Right steps through the colours (STOCK, then RED ... BLACK), Esc or Enter
-closes and saves. The car on the screen shows it as you go, and in a race only your car wears
-it; the other cars keep the stock paint. STOCK is the texture as it is under the layers, or the colour a
-`tints.txt` in the `textures` folder gives, e.g. `AUTO00 1=#1040e0 2=#ffd000` (first paint
-scheme) and `AUTO00/2 3=#c81010` (second).
-
 ### Display, resolution and widescreen
 
 The 3D scene is drawn at the **render size** (OPTIONS > VIDEO > RES, or `--render-size`) and
-then scaled to the window by the graphics card through SDL3 (Direct3D 11 by default;
-`--renderer` picks another). NATIVE draws at the window's own size. Pictures larger than the
-window are averaged down in 2x2 steps (supersampling).
+then scaled to the window by the graphics card: through the game's own OpenGL (API OPENGL, the
+default, which RENDER HARDWARE needs) or through SDL3 (API DIRECT3D; `--renderer` picks another of its
+drivers). NATIVE, the default, draws at the window's own size. Pictures larger than the window are
+averaged down (supersampling).
 
-- **4:3** (default): the original's picture shape, letterboxed in any window.
-- **WIDESCREEN ON** (`--aspect wide`): the picture takes the window's shape with square pixels.
+- **WIDESCREEN ON** (the default; `--aspect wide`): the picture takes the window's shape with square pixels.
   Races show more to the sides; the HUD keeps to the screen's edges; the menus stay 4:3 in the
   middle with a blurred copy of their backdrop in the side bars.
+- **WIDESCREEN OFF** (`--aspect 4:3`): the original's picture shape, letterboxed in any window.
 - Resolutions offered: NATIVE, the 4:3 sizes (including 320x200 and 640x400) and, with
   widescreen, 16:10, 16:9, 21:9 and 32:9 sizes up to 8K, each labelled with its shape.
-- **Fullscreen** is borderless at the desktop's resolution.
+- **Fullscreen** (the default) is borderless at the desktop's resolution.
 - **Vsync** (default on) and a **frame limiter** (30, 60, 75, 120, 144, 165, 240 or off).
 
 Every VIDEO setting applies immediately, without a restart.
@@ -617,6 +557,9 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 - OPTIONS > SOUND: separate **ANNOUNCER, ENGINE (yours), EFFECTS, RAIN and MUSIC** volumes (0-10),
   and **CD MUSIC / MIDI MUSIC**. Without a CD image or `MUSIC` folder the MIDI music plays
   automatically.
+- **In the cockpit view** (F2) the other cars, the track and the rain are heard through the car's body:
+  quieter and duller, with the rain's drops on the roof and the windscreen, while your own engine and what
+  hits your car are louder. The music and the announcer stay as they are. `--cabin-sound off` leaves it out.
 - The P panel in a race works in both modes: track buttons, the volumes, and EJECT switches
   between CD and MIDI music.
 
@@ -655,23 +598,19 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 
 ### Menus and options
 
-The menus are the original's 3D menus, rebuilt. New pages:
+The menus are the original's 3D menus, rebuilt. Pages with more than six lines scroll. New ones:
 
+- **OPTIONS > COLLISIONS**: ORIGINAL or WEIGHTY (see [Collisions](#collisions)).
 - **OPTIONS > SOUND**: ANNOUNCER, ENGINE, EFFECTS, RAIN, MUSIC volumes; CD MUSIC / MIDI MUSIC.
-- **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, RENDER (SOFTWARE/HARDWARE:
-  the 3D view drawn by the CPU or on the graphics card with OpenGL); ADVANCED: VSYNC,
-  FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, API (DIRECT3D/OPENGL: how the picture reaches
-  the screen; switching makes the window again), and for the hardware renderer FILTER
-  (NEAREST/BILINEAR/TRILINEAR), ANISO (OFF to 16X), AA (OFF/2X/4X/8X), FADE (DITHER/FOG), and
-  SCALE (SHARP/PIXEL/SMOOTH: how a picture smaller than the window is enlarged) and TEXTURES
-  (ORIGINAL/CUSTOM: replacement textures, see above), REFLECTIONS (OFF/LOW/HIGH: the scene round
-  the player's car reflected in the cars' paint, glass and wheels, with the
-  sun's highlights), HEADLIGHT SHADOWS (OFF/OWN CAR/NEAR 2/NEAR 4/ALL: your own, also the nearest 2 or 4 cars', or all) and HEADLIGHT QUALITY
-  (LOW/MEDIUM/HIGH; both MAP4 only). Pages with more than six lines scroll.
+- **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, RENDER (SOFTWARE/HARDWARE) and ADVANCED.
+- **OPTIONS > VIDEO > ADVANCED**: VSYNC, FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, API
+  (OPENGL/DIRECT3D: how the picture reaches the screen; switching makes the window again), and the
+  hardware renderer's settings, listed in [its chapter](#the-hardware-renderer).
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
+- **The car select**: Up opens the car's paint (see [Repainting the cars](#repainting-the-cars)).
 
-The original's DETAIL option is gone: the tracks are always the high-detail ones, with their
-moving scenery. WIDESCREEN OFF keeps the picture 4:3, and RES then offers only 4:3 sizes.
+The original's DETAIL option is gone: the tracks are always the high-detail ones, with their moving
+scenery. With WIDESCREEN OFF, RES offers only 4:3 sizes.
 
 ### Saved files
 
@@ -679,10 +618,11 @@ Everything is kept in `%APPDATA%\ScreamerHD\`:
 
 | File | Contents |
 |---|---|
-| `CHOICE.DAT` | The original's settings file (car, track, name, records, unlocks, options), with our SOUND and VIDEO settings appended. The DOS game can still read the original part. |
+| `CHOICE.DAT` | The original's settings file (car, track, name, records, unlocks, options), with our SOUND, VIDEO, collision and paint settings appended. The DOS game can still read the original part. |
 | `CONTROLS.INI` | Key and controller bindings, rumble, chosen pad (plain text). |
 | `SUNS.TXT`, `LIGHTS.TXT`, `SSAO.TXT` | Each track's sun and light, the floodlights, and the ambient occlusion's settings (see above). |
 | `TRACKS\` | The tracks' reworked geometry, and your own edits of it. |
+| `LIGHTMAPS\` | The tracks' baked lamp light (at most 3 GB). Safe to delete: it is made again. |
 | `REPLAYS\` | Replays of record races (`REPLAY<track><n>.RPL`). |
 | `MAPn.ATK` | Time Attack ghosts, in the original's format. |
 
@@ -691,6 +631,256 @@ are missing, and never touched where they are there: delete one to have the orig
 
 Screenshots (F12) go to `Pictures\Screamer\`. Command-line options override the saved settings
 for that run only.
+
+## Making your own textures, models and lights
+
+All of this needs the hardware renderer, except that 3D models also show in the software one. The release's own textures and models are in the `textures` folder
+beside the program; your files go there too, or in a folder of your own given with `--textures DIR`.
+
+### Replacement textures
+
+Any texture of the game can be replaced by a full-colour PNG, at the original size or any whole
+multiple of it (4x, 8x ...):
+
+1. Run `texextract.exe` once. It writes every texture of the game to `textures_original`
+   beside the program, sorted into `cars\AUTO00` ... (named after the model part and face using them:
+   `MV_mauto` is the body, `fauto` / `rauto` the front and back, the short ones the wheels; `_paint1` /
+   `_paint2`: the car's first or second paint scheme, as the two cars of each model wear them),
+   `objects\...` (smoke, shadows, the moving scenery) and `tracks\MAP1` ... with `road`, `scenery`, `sky`, `other` and `unused`
+   folders (`low` holds what the low-detail tracks have of their own), plus `textures.csv`
+   listing each texture's size, type and what uses it.
+2. Copy the ones you want to change into a `textures` folder beside the program (any
+   subfolders) and edit them. Keep the `_<12 hex digits>` part of the file name: it names the
+   texture, and `_f<N>` right after it a frame of an animated one and every frame showing the same
+   picture (a car's 8 frames are mostly two pictures, one per paint scheme; a file without `_f` serves
+   every frame). Anything before or after is free: `MAP1_sky_<hash>_edit.png` works. Only the words of
+   the maps and layers below mean something there. Copy only what you change: if two files name the same
+   texture, the first by name is used.
+3. OPTIONS > VIDEO > ADVANCED > TEXTURES CUSTOM uses them (the default); TEXTURES ORIGINAL
+   turns them off. Turning them on again reads the folder again, so edits show without a
+   restart.
+
+A car's or object's texture is named after the part of the model that uses it, so one file
+changes it on every track (each track's copy differs by a stray texel or so). Where a track has
+another picture of it (the night track's hoods of `AUTO00` and `AUTO05`, with their headlights
+open), that is written too, with the track in its name (`MV_mauto_02_paint1_MAP4_<hash>_f0.png`):
+it is replaced by a file of that name on that track, else by the one for every track.
+
+A track's name as a word of its own before the hash makes any file one for that track alone, also
+where the texture is the same on every track: `MV_mauto_01_paint1_MAP4_fadd85043b53_f0_fullbright.png`
+lights `AUTO01`'s lamps on MAP4 only. It works for pictures and for every layer (`_fullbright`,
+`_glow`, `_emit`, `_light`, `_bloom`, `_gloss`, `_tint<N>`, ...). On its track it wins over the file
+of that kind and frame for every track; what it has no file for comes from those. (As the first word
+it means nothing: `MAP4_m40_<hash>` serves every track with that texture.)
+
+A track's texture is named after its colours, which are the track's own. Transparent textures take
+their holes from the PNG's alpha, and so do solid ones whose PNG has transparent pixels. The
+translucent and darkening materials (glass, shadows, smoke) work through the palette's
+tables and cannot be replaced. The software renderer always draws the originals.
+`--textures DIR` reads another folder, `--textures off` none.
+
+### Lighting and glow maps
+
+A texture may come with maps: pictures named like it with one more word right after the hash (or after
+the frame). They need LIGHTING REALTIME, except `_gloss` and `_bloom`. They replace nothing by themselves.
+
+| Map | On | What it does |
+|---|---|---|
+| `_gloss` | cars, the scenery's glass | A greyscale picture: white reflects the most, mid grey about what paint does without one, black not at all. A car with some gloss maps is matte wherever it has none. Other moving objects do not use it |
+| `_emit` | track and scenery | Its opaque texels glow in their own colour and light what is near |
+| `_light` | track and scenery | Lights what is near as `_emit` does, but the texture is drawn as it is |
+| `_fullbright` | everything | A mask of the texels that show the texture's own colour at full brightness, whatever the light, and light nothing else. Its alpha says how much, or its brightness in a picture without transparent texels |
+| `_bloom` | everything | A soft halo about the texels, as on a neon sign, in the picture's colour (black: none); its alpha says how strong |
+| `_glow` | cars | Marks the headlights and brake lights (below) |
+
+For example `MAP1_m10_<hash>_emit.png`, or `MAP4_m40_<hash>_f0_fullbright.png` for one frame. With both
+`_emit` and `_light` their light adds up and only `_emit` glows; neither lights anything from a moving
+object. Where they change between a texture's frames, the lamps switch as they show, with their shadows.
+
+Where an animated texture has both a map for one frame and one for all frames (`MAP4_m169_<hash>_f3_fullbright.png`
+and `MAP4_m169_<hash>_fullbright.png`), that frame gets the two together: `_fullbright` and `_bloom` where
+either is, `_emit` and `_light` the frame's where it glows and the other's elsewhere, `_gloss` the frame's
+over the other's. The frames without one of their own get the one for all frames as it is.
+
+On a car `_bloom` is for what always glows, on every track, such as the thruster at the back of
+`AUTO06`: one map for each of its pictures (`MV_mauto_37_<hash>_f0_bloom.png`: braking, `_f2`: not
+braking, `_f3`: not braking and slow), each in its picture's colours, and the halo changes with them. In
+a race a car's texture with `_bloom` maps fades from one picture to the next over half a second, its
+`_fullbright` and its halo with it; a car's textures without them (the brake lights) change at once.
+
+A car's `_glow` (`rauto_16_paint1_<hash>_f0_glow.png`, on any of its textures) marks its lamps: each
+patch of opaque texels is one, with a halo in the patch's average colour:
+
+| Lamp | What it is |
+|---|---|
+| on the car's front, white, yellow, blue, ... (anything but red and orange) | a headlight: its halo, with a white middle, shows whenever the car's headlights are on (MAP4 with the lighting on), and its lens flare sits there |
+| on the back, or red or orange | a brake light: shows while the car brakes. White or grey there means the usual red |
+
+Only the hue counts, not how light it is painted, and all of a texture's frames' maps count
+together. A texture with a `_glow` shows only the lamps marked in it; without one its brake lights are
+found by themselves (an empty, fully transparent `_glow` turns them off), and a car without marked
+headlights has its flares where the game finds its lamps.
+
+### Paint layers
+
+A car texture can also come as layers, so that the player's car can be repainted:
+greyscale `_tint1`, `_tint2`, `_tint3` layers, a `_tintwheel` layer for the wheels' colour and an
+optional `_notint` layer, named like the
+texture with the layer after the frame (`MV_mauto_21_paint2_<hash>_f4_tint3.png`). Each layer
+covers its own texels (the rest transparent); tint layers take their group's colour, the
+`_notint` layer stays as it is. Layers win over a plain file for the same frame. A group's
+average grey shows exactly the chosen colour; darker greys come out darker, lighter ones
+towards white, so the shading and highlights stay.
+
+An area with more than one colour of its own (a number running from yellow to dark orange) can be a
+`_hue1`, `_hue2` or `_hue3` layer instead, in its full colours. It goes on the same paint line as
+the tint layer with its number; its colours are turned round the colour wheel by as much as the
+chosen colour is from their average, with their saturation and brightness scaled the same way, so
+they keep their differences. On STOCK it shows as it is.
+
+Layers can have a part of the gloss map each (`_tint1_gloss`, `_notint_gloss`), put together into the
+frame's. STOCK is the texture as it is under the layers, or the colour a `tints.txt` in the `textures`
+folder gives, e.g. `AUTO00 1=#1040e0 2=#ffd000` (first paint scheme) and `AUTO00/2 3=#c81010` (second);
+`W=` is the wheels'.
+
+### Menu and HUD graphics
+
+The menus', logos' and HUD's graphics work the same way. `texextract` writes them, from the
+640x400 set, to the `ui` folder:
+
+| Folder | Holds |
+|---|---|
+| `ui\backdrops` | The menu pages' backdrops, the title and the loading picture |
+| `ui\sprites\MENU`, `GAME`, `LOGO` | Menu graphics; start lights, gauges and other race graphics; logos |
+| `ui\fonts\<sheet>_font<N>_mode<M>` | One picture per character. The mode is the colouring the game draws that font in, so each colouring has files of its own |
+| `ui\overlays` | The dashboards of the cockpit view and the other full-screen overlays |
+| `ui\models\ALETTER` | The faces of the 3D block letters that spell the menu lines |
+
+- One file serves both the 320x200 and the 640x400 graphics, and these pictures can be any size, not
+  only whole multiples: they are fitted to the space of the original, so keep its shape.
+- A picture of the original size keeps its hard pixels; any other size is drawn smoothly.
+- Alpha is used in full (half-transparent works), except in backdrops, which are opaque.
+- Lines and needles (the radar, the gauges' hands, the radio's level meter) are drawn by the game, not
+  from pictures, and stay as they are. Three championship pages colour a font slightly
+  differently in the original; a replacement has the same colours on all pages.
+
+### 3D models
+
+A track's scenery object (a street lamp, a sign; not the road, walls or anything else the cars touch,
+and nothing that moves) can be replaced by a 3D model in a `models` folder of the textures folder:
+
+1. Find the object, with a tool that is [built from the source](#building-from-source):
+   `objexport.exe MAP4 --near X,Z` lists the objects placed near a spot (photo
+   mode, F8, shows where you are), each with its key. `objexport.exe MAP4 --object 260 --out DIR`
+   writes it as `MAP4_object260_<key>.obj`, to model on.
+2. Save the model as a Wavefront `.obj` whose name ends in `_<key>.obj` (as the textures' hash:
+   `MAP4_streetlamp_7830290e356b.obj`). Game units, y up, as the exported object is; faces turning
+   anticlockwise seen from their front (Blender's export does that with Y up, forward -Z).
+   A `.glb` (glTF) model becomes one with the source's `py -3.14 tools/glb2obj.py model.glb DIR NAME_<key> --height H
+   --bottom B` (H and B from the exported object), its materials' pictures beside it (`--edges Glass=0.15`:
+   a material without a texture darkening a little towards each piece's edges); Draco-compressed
+   ones need `pip install DracoPy`.
+3. Each `usemtl` names a picture beside it in the `models` folder, `usemtl lamp_pole` being
+   `lamp_pole.png`, with its maps as `lamp_pole_emit.png`, `_fullbright`, `_bloom`, `_light` and
+   `_gloss`; or one of the track's own materials by the name the export gives it
+   (`213_7db0a217b6aa_58x100_t14`: MAP4's light cones, which also says where the lamp's light is).
+   Transparent texels in a picture are holes.
+
+The model is drawn wherever the track places the object, by both renderers (the software one in the
+track's colours), and casts shadows; collisions keep the original. It is read when the track loads.
+
+### Suns, moon and weather
+
+`SUNS.TXT` beside `CHOICE.DAT` has a line for each track. **N** in photo mode puts the sun where the camera
+looks and saves it there. A line is the track, the direction towards the sun, its strength, and then, each
+if wanted, its colour, `moon` or `sun`, the light from all round and the rain:
+
+    MAP4 -0.928 0.369 -0.053 0.25 200 200 255 moon ambient 0.2 0.25 0.4 rain 0.5
+
+Colours are 0-255; `ambient` multiplies the sky's light (1 1 1: as it is); `rain` is how hard (0 none, 1
+the usual, up to 2). Two pictures straight in the textures folder change what is seen: `moon.png`, and
+`studio.png`, what the cars reflect on the car select (all round in one picture twice as wide as high,
+straight up along its top edge).
+
+### Floodlights
+
+Spotlights placed by hand, with the lighting on, from a `LIGHTS.TXT` in the
+textures folder (it goes with the textures) and one beside CHOICE.DAT (your own; where it has a
+track's lights, the pack's for that track are left out). Each lights what it is aimed at, with
+shadows sharp enough for a fence's bars (a shadow map for each of a track's first 32; further
+ones are baked with the other lamps), and the cars as they pass. The cars cast shadows from them
+too, onto the track and onto each other: each car near the camera from the 3 brightest rows of lights
+on it, each row casting one shadow as if from a light in its middle (a light of no row: from itself;
+`--flood-car-shadows N` for another number, `off` for none). A line a light, `#` for a comment:
+
+    TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  [size S]  [to X2 Y2 Z2 COUNT]
+
+where it is (y up), the way it shines, its colour (0-255), how bright (1: about one of MAP4's
+street lamps; across a track takes a hundred or so), the cone's width in degrees; lights of one
+`row` hang under a dark bar drawn along them (without: a disc alone); `size` is the glowing
+disc's width (140); `to` makes COUNT lights evenly from the first place to the second. In photo
+mode (F8) **K** puts a light where the camera is, shining where it looks, on the row of the last
+one (**Shift+K**: a new row), and **J** takes away the nearest; both are saved at once to your own
+LIGHTS.TXT. A picture of your own takes the place of the bars and discs: `MAP4_floodframe.png`
+(the track's name first; anywhere in the textures folder), drawn once for each light, its middle
+where the light is and facing where it shines, level along the row; clear texels are cut out. It is 4
+times `size` wide, but no wider than from one light of its row to the next, so a row's pictures
+meet end to end. `MAP4_floodframe_bloom.png` is its glow, as the other textures' `_bloom`, and where
+it glows the picture shows at full brightness (or where a `_fullbright` map says). The
+light itself still comes from LIGHTS.TXT: without lights there, no picture is drawn. For
+example, over the grandstands left of MAP4's start straight:
+
+    MAP4 -9000 5830 -30200 aim 0.86 -0.5 0 255 245 220 120 45 row 1 size 360 to -9000 5830 -23000 6
+    MAP4 -9000 5830 -14200 aim 0.86 -0.5 0 255 245 220 120 45 row 2 size 360 to -9000 5830 -7000 6
+
+### Track edit mode
+
+Tab in photo mode: fix gaps and misaligned corners of the track by hand.
+The mouse points (hold the right button to look around); WASD and the rest still fly.
+
+| Key | Action |
+| --- | --- |
+| Click / Shift+click | Pick a corner / add one to the picked (click it again to take it out) |
+| Ctrl+click | Pick an edge (both its corners); Ctrl+Shift+click adds one |
+| F / Shift+F | Pick the face under the mouse (all its corners) / add one |
+| K | Pick all of the piece (its corners and faces) something is picked of |
+| N | Copy the piece something is picked of (only to look at: the car does not drive on it); the copy is picked, to be dragged (DEPTH PURE only) |
+| Shift+N / Ctrl+N | Copy it next to itself along the axis shown (R picks it, Shift+R the piece's own), the way the axis points / the other way: the copy's edge on the piece's, as for a grid of ground pieces. Again to go on (the copy is picked) (DEPTH PURE only) |
+| Drag | Move what is picked across the screen (Shift: up and down; Ctrl: along the ground) |
+| B | Cut the picked faces up: every edge halved and joined in the middle; the parts are picked then (DEPTH PURE only) |
+| V | Add a corner to the face under the mouse, or to its edge (DEPTH PURE only) |
+| H | Hide the picked faces (DEPTH PURE only) |
+| T | The piece's texture tiles where you move its corners, or stretches with them; ground sheets and cliffs tile to begin with (DEPTH PURE only) |
+| Mouse wheel, [ / ] | Turn what is picked about the axis shown, 1 degree (Shift: 15, Ctrl: a tenth; K first for the whole piece) |
+| O | The wheel (and [ / ]) scales instead: 5% a step (Shift: 50%, Ctrl: 1%); again: turns |
+| R / Shift+R | The next axis (x red, y - up - green, z yellow; scaling: or every way) / the world's axes or the piece's own |
+| Ctrl+R | Lock moves to the axis shown (drawn thicker): dragging, the arrows and Page Up / Down, and N's copies then only go along it, and R / Shift+R change which it is. To move copies of a group along one axis: Shift+click a corner of each object, K, Ctrl+R, N, then drag. Ctrl+R again: free |
+| P | Swap DEPTH ORIGINAL and PURE, which have edits of their own |
+| X | Wireframe over the textures, wireframe alone, wireframe through everything, off (also outside the edit mode) |
+| M | Two corners (or two edges, end to end) meet half way; more than two: all meet in their middle |
+| J | The second corner (or edge) is moved onto the first |
+| L | A ball at the mouse (on the corner it points at, else on what is there): the wheel sizes it (Shift faster, Ctrl finer), Enter or M puts every corner inside it, hidden ones too, together in their middle; L or Esc puts it away |
+| Arrows, Page Up / Down | Nudge the picked corners 1 unit (Shift: 8, Ctrl: a quarter) away from you, sideways, up or down |
+| Del / Backspace | Put the picked corners back where they were |
+| Ctrl+C | Copy what is picked as text (every corner and face of the picked pieces and of those touching them) to the clipboard and to `TRACKS\MAPnH_PICKED.TXT` beside the edits, to work on outside the game |
+| Alt+arrows | (Depth pure) Slide the texture on the picked faces (F), or at the picked corners on every face there: left and right across it, up and down along it (Shift: 8 steps; 256 steps is once across the texture). Neighbouring faces that share those corners stretch to follow |
+| Ctrl+T | (Depth pure) Make the picked faces one flat wall: their corners move straight onto one plane (closing the small depth steps the shading darkens), and each material's texture is laid evenly over them, fitted to how it lies now in steps finer than the original's, so it runs straight across the quads. Works across pieces. Ctrl+Shift+T instead puts the picked faces (one texture, filling one shape without notches) away for a single new face over them, the texture laid on it the same way: no seams between them at all |
+| Ctrl+B | (Depth pure) Close the picked face's texture behind, all over the track: every face of that texture standing on the edge of another face whose far edge has nothing on it (a kerb's side along the road, its top behind it) gets a copy on that far edge, facing the other way, so the skybox no longer shows through from behind. Once per texture (MAP3's kerbs use two); Ctrl+B again on it takes the backs away |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Ctrl+F | (Depth pure) Make a flat over the picked corners (three or more), seen from both sides |
+| Ctrl+L | Line up the picked corners on the straight line between the first and the last picked |
+| U | Lock the road: its faces, corners and pieces cannot be picked. Again: unlocked |
+| G / Shift+G | Fly to the next / previous gap the automatic welding left open (red) |
+| Esc | Drop the picked corners (with none picked: leave photo mode) |
+| Tab | Leave the edit mode |
+
+Every change is saved at once to `TRACKS\MAPnH.TXT` (with DEPTH PURE: `MAPnH_PURE.TXT`, which is
+only used with it, on top of the other) next to your saves
+(`%APPDATA%\ScreamerHD`) and used every time the track is
+drawn. The game's files are not changed, and the edits only change the picture: the car drives on
+the track's own surface whatever you move, so races stay exactly as in the original. `MAPnH_PURE.TXT`
+holds the release's own repairs to begin with: delete it and they are written again at the next start.
+Delete `MAPnH.TXT` to undo everything in it. `--track-edits off` leaves all edits out.
 
 ## Command-line switches
 
@@ -714,6 +904,7 @@ settings for that run.
 | `--renderer NAME` | SDL renderer: `direct3d11`, `direct3d12`, `vulkan`, `opengl`, `software`, `gpu`. |
 | `--renderer3d software\|hardware` | The 3D view drawn by the CPU or on the graphics card with OpenGL (default: as OPTIONS > VIDEO > RENDER, which starts on HARDWARE). |
 | `--depth original\|pure` | What covers what on the tracks: the original's drawing order, or depth alone, with the reworked track geometry (default: `pure` with the hardware renderer, `original` in software). |
+| `--collisions original\|weighty` | See [Collisions](#collisions). |
 | `--video-api sdl\|opengl` | The picture through SDL's renderer or the game's own OpenGL 3.3 context (default: as OPTIONS > VIDEO > ADVANCED > API, which starts on OPENGL). |
 | `--textures on\|off\|DIR` | Replacement textures from the `textures` folder beside the program, or from DIR (hardware renderer; OPTIONS > VIDEO > ADVANCED > TEXTURES). |
 | `--threads N` | Threads drawing the 3D view (default: all CPU threads). |
@@ -724,8 +915,34 @@ settings for that run.
 | `--music-source cd\|midi\|auto` | CD audio (image or `MUSIC` folder), MIDI on the OPL3, or CD when there is CD audio. |
 | `--audio-filter linear\|nearest` | Smooth or original-style resampling of the effects. |
 | `--replay FILE` | Play back a `.RPL` replay (with `--track` for its track). |
+| `--cabin-sound on\|off` | In the cockpit, the sounds outside the car muffled (default on). |
 | `--save-dir DIR` | Keep settings and replays in DIR instead of `%APPDATA%`. |
 | `--version`, `--help` | Version / list of options. |
+
+### Hardware renderer switches
+
+Those with a line in OPTIONS > VIDEO > ADVANCED start as that says. *S* is a strength: 1 the usual, 0 none.
+
+| Switch | Meaning |
+|---|---|
+| `--filter nearest\|bilinear\|trilinear`, `--aniso 0\|2\|4\|8\|16`, `--msaa 0\|2\|4\|8` | FILTER, ANISO and AA. |
+| `--fog on\|off`, `--scaling sharp\|pixel\|smooth` | FADE and SCALE. |
+| `--lighting on\|off\|lamps\|S` | LIGHTING; `lamps`: only the lamps' light, on grey. |
+| `--shadows soft\|original`, `--self-shadow on\|off` | The sun's shadows of what moves; the cars in their own shadows. |
+| `--reflections off\|low\|high`, `--specular on\|off` | The cars' reflections; the sun's highlights that come with them. |
+| `--fresnel HEAD_ON[,GLANCING]\|off` | How much the paint reflects head on and at a glancing angle (0.4,0.7). |
+| `--glass off` | No reflections in the scenery's windows. |
+| `--rain on\|off\|S` | Rain on any track, up to 2. |
+| `--bloom on\|off\|S`, `--brake-glow on\|off\|S`, `--headlight-flares on\|off\|S` | The glow about signs and lamps, brake lights (default 0.5), and the headlights' flares. |
+| `--sun on\|off\|S`, `--road-sheen on\|off\|S`, `--motion-blur on\|off\|S` | The sun in the sky with its flare, its sheen on the road, and the road's motion blur. |
+| `--ssao on\|off\|show`, `--ssao-settings ...` | See [SSAO](#ambient-occlusion-ssao). |
+| `--headlights on\|off`, `--headlight-reach N` | Headlights as lights or as the original's beams; how far they reach (18000 track units). |
+| `--headlight-shadows off\|own\|2\|4\|all`, `--headlight-shadow-quality low\|medium\|high` | HEADLIGHT SHADOWS and HEADLIGHT QUALITY. |
+| `--flood-car-shadows off\|N` | The cars' shadows from at most N rows of floodlights each (3). |
+| `--live-screen off` | The trackside screens show their animation, not the race. |
+| `--car-smoothing DEGREES\|off`, `--car-depth on\|off` | The cars' shading smoothed across edges up to that angle (60); the cars drawn by depth. |
+| `--track-edits off` | The tracks as the game has them, without the reworked geometry. |
+| `--bake-all`, `--bake-dir DIR` | Work out every track's lamp light and quit; keep it in DIR. |
 
 ### Picture tweaks (each restores an original behaviour or tunes ours)
 
@@ -765,6 +982,8 @@ settings for that run.
 | `--positions FILE` | Write every car's position every frame. |
 | `--camera X,Y,Z,YAW,PITCH[,ROLL]`, `--car NAME[,...]`, `--flat` | Camera, cars and untextured mode for `--scene track`. |
 | `--perf` | Print render timings every 5 seconds. |
+| `--profile PREFIX` | Write the whole profile to `PREFIX.txt`, `.csv` and `.json` at the end. |
+| `--realtime` | A headless run paced by the clock, as a window is. |
 | `--tween-test`, `--audio-log` | Test the in-between pictures; log every sound. |
 
 ## Untested and known limitations
@@ -778,10 +997,14 @@ settings for that run.
 - **Multiplayer** (IPX network and serial link) is not supported; NETWORK GAME shows a notice.
 - **Only Windows** builds are provided. The code uses SDL3 throughout, but other platforms have
   not been built or tested.
+- **Tracks 5 and 6 are not reworked yet**: the release has no edited textures for them, so with LIGHTING
+  REALTIME the shadows painted into their originals show as well as the real ones. Track 6 has no
+  repaired geometry either (`--depth original` draws it in the original's order).
+- **Gloss maps** do nothing on moving objects other than cars.
 - **The first race on a track** with LIGHTING REALTIME works out its lamps' light, which takes a
   while (Esc skips it); it is kept for the next time.
 - Some odd-looking things on tracks (seams, small gaps in the scenery) are in the original
-  track data and are drawn as the original does.
+  track data. Many are repaired for the hardware renderer, not all.
 - The game files have only been tested with the DOS CD version; the GOG/Steam layout (with
   `SCREAM.DAT`/`SCREAM.gog` for the music) is supported from their known file names.
 
@@ -793,11 +1016,13 @@ settings for that run.
   in a `MUSIC` folder there, named by CD track number (`02` to `08`). The log (see below) says
   how many ripped tracks were found. Switch OPTIONS > SOUND to MIDI MUSIC to use the built-in
   MIDI music instead.
-- **Slow at high resolutions**: lower RES or DISTANCE in OPTIONS > VIDEO, or turn widescreen
-  off. Check that the game uses AVX2 (`screamer.exe --perf` from a command prompt prints
-  timings).
-- **Black screen or display trouble**: try `--renderer opengl` or `--renderer vulkan`, or
-  `--windowed`.
+- **Slow**: press F11 to see what takes the time. With RENDER HARDWARE lower AA, RES, REFLECTIONS or
+  HEADLIGHT SHADOWS. With RENDER SOFTWARE lower RES or DISTANCE, or turn widescreen off.
+- **A track waits on LIGHTING TRACK**: only the first time. Esc starts the race at once.
+- **It looks like the original**: the new graphics need OPTIONS > VIDEO > RENDER HARDWARE, with TEXTURES
+  CUSTOM and LIGHTING REALTIME under ADVANCED, and the `textures` folder beside `screamer.exe`.
+- **Black screen or display trouble**: try `--windowed`, then `--renderer3d software --video-api sdl`,
+  which does without OpenGL (add `--renderer vulkan` or `--renderer direct3d12` for another driver).
 - **Start over**: delete `%APPDATA%\ScreamerHD\CHOICE.DAT` (settings) and/or
   `CONTROLS.INI` (bindings).
 - **Log output**: start `screamer.exe` from a command prompt; it prints its log there.
@@ -835,14 +1060,23 @@ docs/            documentation
 
 ## FAQ
 
+**Q: Do I still need the original game?**
+
+A: Yes, absolutely. The tracks, cars, sound, music and nearly all of the graphics are read from your own
+copy. The textures in the download are only the ones edited for the new graphics.
+
+**Q: How do I get the original look back?**
+
+A: OPTIONS > VIDEO > RENDER SOFTWARE. Turn WIDESCREEN off and pick RES 320x200 or 640x400 to go all the way.
+
 **Q: Why are there still visible seams and gaps?**
 
 A: Graffiti didn't always line things up precisely, and they often cut out
 polygons entirely when they thought they were insignificant to the final presentation. These 
 cracks are also present in the original game, but at the 320x200 and 640x400 resolutions 
 available they were essentially invisible. I've closed the gaps in the roads and made sure the 
-lines on the roads are contiguous as much as possible, but fixing all of it would require 
-modifying the track models themselves.
+lines on the roads are contiguous as much as possible, and for the hardware renderer I've repaired 
+a lot of the geometry of tracks 1 to 5 by hand, but not everything.
 
 **Q: Why do the car wheels have no upper portions?**
 
@@ -862,16 +1096,17 @@ reasonable range of vision, but you can go nuts if you want.
 **Q: Why are there lots of holes in the geometry off the track?**
 
 A: I'm sure you get it by now but: fill rate. A pixel not drawn is time saved. This is just 
-how the game was built. Fixing it would require remodelling the tracks.
+how the game was built. The worst of it is fixed for the hardware renderer on tracks 1 to 5.
 
 **Q: Why can I sometimes see objects through the track/scenery?**
 
-A: The game has no depth buffer. It divides the world into cells, determines which faces should 
+A: The original game has no depth buffer. It divides the world into cells, determines which faces should 
 draw from 16 lookup tables per cell which are selected based on which direction the camera
-is facing. The scene is then renders from back to front (painter's algorithm) This system falls down
+is facing. The scene is then rendered from back to front (painter's algorithm). This system falls down
 in a few scenarios so they implemented some clever solutions (hacks) to improve the look while
 maintaining framerate. The solutions they came up with are not perfect, but in 320x200 and 640x400
-it didn't really matter. It matters more now.
+it didn't really matter. It matters more now, so the hardware renderer uses depth alone on reworked 
+tracks. You will still see it with the software renderer, which draws the original's way.
 
 **Q: Why did version 1 have only a software renderer?**
 
@@ -894,9 +1129,11 @@ any other rights holder.
 - **Screamer**, its name, program and data (graphics, tracks, cars, sound, music, text) are
   the property of their owners: Graffiti / Virgin Interactive and their successors. The MIDI
   music driver reproduced here is the work of HMI and remains theirs.
-- **The game itself is not included** in this repository or in the release downloads. You need your
-  own legally obtained copy of Screamer to play. The release's `textures` folder holds reworked
-  versions of some of the game's textures, whose originals remain their owners'.
+- **The game is not included** in this repository or in the release downloads, and its original data is
+  absolutely required: you need your own legally obtained copy of Screamer to play. The release's
+  `textures` folder holds only the textures edited for the port's enhanced graphics (in some places
+  another of the game's own textures stands in for one with painted shadows) and our own 3D models. The
+  originals they are made from remain their owners'.
 - Parts of this program are a reconstruction of the original program's behaviour, made for
   preservation and so that owners of the game can play it on modern systems.
 - **No licence is granted.** All rights are reserved; this code is not offered under an open
