@@ -26,30 +26,30 @@ The hardware renderer, new in 1.2:
 
 <p align="center">
 <br><b>Track 1</b><br>
-<img src="screenshots/screamer_20261230_125130.webp" alt="The start of track 1, with the sun and its flare" width="270">
-<img src="screenshots/screamer_20261230_125403.webp" alt="Tree shadows across the road" width="270">
-<img src="screenshots/screamer_20261230_125630.webp" alt="A plane over the start straight" width="270">
+<a href="screenshots/screamer_20261230_125130.webp"><img src="screenshots/screamer_20261230_125130_thumb.webp" alt="The start of track 1, with the sun and its flare" width="270"></a>
+<a href="screenshots/screamer_20261230_125403.webp"><img src="screenshots/screamer_20261230_125403_thumb.webp" alt="Tree shadows across the road" width="270"></a>
+<a href="screenshots/screamer_20261230_125630.webp"><img src="screenshots/screamer_20261230_125630_thumb.webp" alt="A plane over the start straight" width="270"></a>
 <br><b>Track 2</b><br>
-<img src="screenshots/screamer_20261230_130019.webp" alt="Cars in the shade of the tunnel" width="270">
-<img src="screenshots/screamer_20261230_130119.webp" alt="The waterfall" width="270">
-<img src="screenshots/screamer_20261230_130140.webp" alt="Deer's Castle" width="270">
+<a href="screenshots/screamer_20261230_130019.webp"><img src="screenshots/screamer_20261230_130019_thumb.webp" alt="Cars in the shade of the tunnel" width="270"></a>
+<a href="screenshots/screamer_20261230_130119.webp"><img src="screenshots/screamer_20261230_130119_thumb.webp" alt="The waterfall" width="270"></a>
+<a href="screenshots/screamer_20261230_130140.webp"><img src="screenshots/screamer_20261230_130140_thumb.webp" alt="Deer's Castle" width="270"></a>
 <br><b>Track 3, in the rain</b><br>
-<img src="screenshots/screamer_20261230_130217.webp" alt="The start in the rain" width="270">
-<img src="screenshots/screamer_20261230_130326.webp" alt="A helicopter in the rain" width="270">
-<img src="screenshots/screamer_20261230_130427.webp" alt="The cathedral" width="270">
-<img src="screenshots/screamer_20261230_130354.webp" alt="Drops on the windscreen" width="270">
-<img src="screenshots/screamer_20261230_130533.webp" alt="The wipers" width="270">
+<a href="screenshots/screamer_20261230_130217.webp"><img src="screenshots/screamer_20261230_130217_thumb.webp" alt="The start in the rain" width="270"></a>
+<a href="screenshots/screamer_20261230_130326.webp"><img src="screenshots/screamer_20261230_130326_thumb.webp" alt="A helicopter in the rain" width="270"></a>
+<a href="screenshots/screamer_20261230_130427.webp"><img src="screenshots/screamer_20261230_130427_thumb.webp" alt="The cathedral" width="270"></a>
+<a href="screenshots/screamer_20261230_130354.webp"><img src="screenshots/screamer_20261230_130354_thumb.webp" alt="Drops on the windscreen" width="270"></a>
+<a href="screenshots/screamer_20261230_130533.webp"><img src="screenshots/screamer_20261230_130533_thumb.webp" alt="The wipers" width="270"></a>
 <br><b>Track 4, at night</b><br>
-<img src="screenshots/screamer_20261230_130651.webp" alt="Floodlights at the start" width="270">
-<img src="screenshots/screamer_20261230_130809.webp" alt="The fairground and the moon" width="270">
-<img src="screenshots/screamer_20261230_130851.webp" alt="Headlights on the road" width="270">
-<img src="screenshots/screamer_20261230_130909.webp" alt="Headlights and their shadows" width="270">
-<img src="screenshots/screamer_20261230_130934.webp" alt="The city at night" width="270">
-<img src="screenshots/screamer_20261230_131114.webp" alt="A drift between the towers" width="270">
+<a href="screenshots/screamer_20261230_130651.webp"><img src="screenshots/screamer_20261230_130651_thumb.webp" alt="Floodlights at the start" width="270"></a>
+<a href="screenshots/screamer_20261230_130809.webp"><img src="screenshots/screamer_20261230_130809_thumb.webp" alt="The fairground and the moon" width="270"></a>
+<a href="screenshots/screamer_20261230_130851.webp"><img src="screenshots/screamer_20261230_130851_thumb.webp" alt="Headlights on the road" width="270"></a>
+<a href="screenshots/screamer_20261230_130909.webp"><img src="screenshots/screamer_20261230_130909_thumb.webp" alt="Headlights and their shadows" width="270"></a>
+<a href="screenshots/screamer_20261230_130934.webp"><img src="screenshots/screamer_20261230_130934_thumb.webp" alt="The city at night" width="270"></a>
+<a href="screenshots/screamer_20261230_131114.webp"><img src="screenshots/screamer_20261230_131114_thumb.webp" alt="A drift between the towers" width="270"></a>
 <br><b>Repainting the cars</b><br>
-<img src="screenshots/screamer_20261230_130159.webp" alt="A tan Panther" width="270">
-<img src="screenshots/screamer_20261230_130555.webp" alt="A maroon Yankee" width="270">
-<img src="screenshots/screamer_20261230_130607.webp" alt="A purple and lime Yankee" width="270">
+<a href="screenshots/screamer_20261230_130159.webp"><img src="screenshots/screamer_20261230_130159_thumb.webp" alt="A tan Panther" width="270"></a>
+<a href="screenshots/screamer_20261230_130555.webp"><img src="screenshots/screamer_20261230_130555_thumb.webp" alt="A maroon Yankee" width="270"></a>
+<a href="screenshots/screamer_20261230_130607.webp"><img src="screenshots/screamer_20261230_130607_thumb.webp" alt="A purple and lime Yankee" width="270"></a>
 </p>
 
 The software renderer:
