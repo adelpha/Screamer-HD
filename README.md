@@ -1143,6 +1143,20 @@ maintaining framerate. The solutions they came up with are not perfect, but in 3
 it didn't really matter. It matters more now, so the hardware renderer uses depth alone on reworked 
 tracks. You will still see it with the software renderer, which draws the original's way.
 
+**Q: Did you do all of these texture and geometry edits manually?**
+
+A: Yes, and it is by far the most time-consuming part of the whole ordeal. The glossmaps, the bloom, the
+lights, etc. are all created manually, as are the vast majority of the geometry edits to cover up the
+most obvious blemishes in the presentation. I am not an artist nor a 3D modeller, so it takes me
+literally days to do a single map. I have no desire to rebuild the entire maps, so I just patch them
+up as I go along. If you can do better, please feel free!
+
+**Q: Can I build an entire new course in the in-game editor?**
+
+A: No. It's just for making corrective edits, plugging literal gaps in the geometry, fixing some bugs
+and making the world look a bit more solid. A true track editor is out of the scope of this project, but
+I'm sure Claude could knock one up in an hour or two.
+
 **Q: Why did version 1 have only a software renderer?**
 
 A: I was intrigued by how far performance could be pushed with a software rendering solution.
