@@ -4419,7 +4419,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
             }
         }
-        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) scr::prof::draw_overlay(fb);
+        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) {
+            int ww, wh;
+            presenter().output_size(ww, wh);
+            scr::prof::draw_overlay(fb, presenter().device(), ww, wh - g_hidden_rows);
+        }
         mark(stepped ? scr::prof::Hud : scr::prof::Other);
         presenter().set_quality(opt.quality);  // (OPTIONS > VIDEO > ADVANCED, live)
         update_textures();
@@ -4552,6 +4556,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     presenter().set_backdrop(nullptr, 0, 0);
     return exit_code;
 }
+
+#if defined(_WIN32)
+// Laptops with two graphics chips run a program on the slow one unless told otherwise. The NVIDIA
+// and AMD drivers look for these exports in the .exe and then use the fast one.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
 
 int main(int argc, char** argv) {
 #ifdef SCREAMER_GUI_SUBSYSTEM

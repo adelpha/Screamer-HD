@@ -476,7 +476,7 @@ bool save(const std::string& prefix) {
     return ok;
 }
 
-void draw_overlay(Framebuffer& fb) {
+void draw_overlay(Framebuffer& fb, const std::string& device, int window_w, int window_h) {
     const auto colors = overlay_colors(fb.palette());
     const int w = fb.width(), h = fb.height(), unit = std::max(1, h / 540);
     const auto put = [&](int x, int y, uint8_t c) {
@@ -519,7 +519,18 @@ void draw_overlay(Framebuffer& fb) {
     if (f != g_stats.end() && f->second.shown > 0) {
         std::snprintf(buf, sizeof buf, "%.0f FPS", 1000.0 / f->second.shown);
         draw_overlay_text(fb, tx, y, buf, colors.selected, colors.shadow, ts);
+        y -= 9 * ts;
     }
+    // (in the same column; a long name begins further left)
+    const auto line = [&](const std::string& s) {
+        const int x = std::max(0, std::min(tx, w - 4 * ts - int(s.size()) * 6 * ts));
+        draw_overlay_text(fb, x, y, s, colors.corner, colors.shadow, ts);
+        y -= 9 * ts;
+    };
+    std::string size = std::to_string(w) + "x" + std::to_string(h);
+    if (window_w != w || window_h != h) size += " IN " + std::to_string(window_w) + "x" + std::to_string(window_h);
+    line(size);
+    line(device);
 }
 
 } // namespace scr::prof

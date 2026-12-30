@@ -264,7 +264,7 @@ photo mode's wireframe at frame 150.
 writes `PREFIX.txt` (mean, median, 99th percentile and worst of every part of the frame: the main loop, zones on the main
 and worker threads, the graphics card's passes, counts), `PREFIX.csv` (frame by frame) and `PREFIX.json` (the last 300
 frames as a trace for ui.perfetto.dev). The first 60 frames are left out (`--profile-skip N`). F11 shows the frame graph
-(green: the frame, yellow: the graphics card; lines at 60 and 144 FPS) and the averages. New zones: `prof::Zone`
+(green: the frame, yellow: the graphics card; lines at 60 and 144 FPS), the averages, the graphics card's name and the resolution. New zones: `prof::Zone`
 (core/profiler.h), `gl::GpuZone` (video/gl_prof.h).
 
 The hardware renderer keeps the track on the graphics card (`core/track_mesh.h`); `--static-mesh off` gives it triangles

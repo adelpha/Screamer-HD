@@ -86,8 +86,9 @@ private:
     uint64_t t0_ = 0;
 };
 
-// The frame times as a graph and the averages of the last half second, over the picture.
-void draw_overlay(Framebuffer& fb);
+// The frame times as a graph and the averages of the last half second, over the picture; above them
+// the graphics card (device) and the picture's size, with the window's where they differ.
+void draw_overlay(Framebuffer& fb, const std::string& device, int window_w, int window_h);
 
 } // namespace prof
 } // namespace scr

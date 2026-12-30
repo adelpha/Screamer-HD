@@ -241,6 +241,11 @@ public:
         const auto* v = reinterpret_cast<const char*>(glGetString(GL_VERSION));
         return std::string("opengl (") + (r ? r : "?") + ", " + (v ? v : "?") + ")";
     }
+    std::string device() const override {
+        const auto* r = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+        const std::string s = r ? r : "?";
+        return s.substr(0, s.find("/PCIe"));  // ("NVIDIA GeForce RTX 3070 Ti/PCIe/SSE2")
+    }
     Api api() const override { return Api::OpenGL; }
     void output_size(int& w, int& h) const override { SDL_GetWindowSizeInPixels(window_, &w, &h); }
     void set_vsync(bool on) override { SDL_GL_SetSwapInterval(on ? 1 : 0); }

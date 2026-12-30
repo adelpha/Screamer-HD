@@ -308,7 +308,7 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 | F7 | The ambient occlusion's settings (hardware renderer; see [SSAO](#ambient-occlusion-ssao)) |
 | F9 / Shift+F9 | Next / previous view distance |
 | F10 | Mipmaps on/off |
-| F11 | The profiler: frame graph, frames a second and what takes the time |
+| F11 | The profiler: the graphics card in use, the resolution, frame graph, frames a second and what takes the time |
 | F12 | Save a screenshot to `Pictures\Screamer` |
 | Esc | End the race (asks PLAY AGAIN?) / leave the panel / leave a replay |
 
@@ -1051,7 +1051,9 @@ Those with a line in OPTIONS > VIDEO > ADVANCED start as that says. *S* is a str
   in a `MUSIC` folder there, named by CD track number (`02` to `08`). The log (see below) says
   how many ripped tracks were found. Switch OPTIONS > SOUND to MIDI MUSIC to use the built-in
   MIDI music instead.
-- **Slow**: press F11 to see what takes the time. With RENDER HARDWARE lower AA, RES, REFLECTIONS or
+- **Slow**: press F11 to see which graphics card is used and what takes the time. If a laptop with two
+  graphics chips shows the integrated one (Intel, for example), add `screamer.exe` in Windows' Settings >
+  System > Display > Graphics, choose High performance there and start the game again. With RENDER HARDWARE lower AA, RES, REFLECTIONS or
   HEADLIGHT SHADOWS. With RENDER SOFTWARE lower RES or DISTANCE, or turn widescreen off.
 - **A track waits on LIGHTING TRACK**: only the first time. Esc starts the race at once.
 - **It looks like the original**: the new graphics need OPTIONS > VIDEO > RENDER HARDWARE, with TEXTURES
