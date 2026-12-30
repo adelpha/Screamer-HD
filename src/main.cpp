@@ -2002,6 +2002,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     std::vector<scr::Obstacle> prev_obstacles;
     std::vector<scr::TrackAnimation> prev_anims;
     bool screenshot_pending = false;      // F12
+    bool f12_check = opt.headless && opt.hold.find("f12") != std::string::npos;  // (--hold f12: pressed at frame 150, headless checks)
     double perf_total = 0, perf_max = 0;  // --perf
     int perf_frames = 0;
     // race_run's "PLAY AGAIN?" after a race from the menu (pause_menu_draw_scene): -1 not shown,
@@ -4386,9 +4387,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             if (step) ++frame;
         }
 
+        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) {
+            int ww, wh;
+            presenter().output_size(ww, wh);
+            scr::prof::draw_overlay(fb, presenter().device(), ww, wh - g_hidden_rows);
+        }
+        if (f12_check && frame == 150) screenshot_pending = true, f12_check = false;
         if (screenshot_pending && frame > 0) {
             // F12: the frame as drawn (render size, before scaling to the window), as a PNG in
-            // Pictures/Screamer (or next to the program when there is no Pictures folder).
+            // Pictures/Screamer (or next to the program when there is no Pictures folder). The profiler's overlay too, when it shows.
             screenshot_pending = false;
             std::string dir;
             if (const char* pics = SDL_GetUserFolder(SDL_FOLDER_PICTURES)) dir = std::string(pics) + "Screamer/";
@@ -4413,11 +4420,6 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     std::fclose(f);
                 }
             }
-        }
-        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) {
-            int ww, wh;
-            presenter().output_size(ww, wh);
-            scr::prof::draw_overlay(fb, presenter().device(), ww, wh - g_hidden_rows);
         }
         mark(stepped ? scr::prof::Hud : scr::prof::Other);
         presenter().set_quality(opt.quality);  // (OPTIONS > VIDEO > ADVANCED, live)

@@ -116,7 +116,7 @@ The software renderer:
 ## What's new in 1.2.1
 
 - **Laptops with two graphics chips**: the game asks the NVIDIA or AMD driver for the fast one.
-- **F11** also shows the graphics card in use and the resolution.
+- **F11** also shows the graphics card in use and the resolution, and F12 screenshots now include it.
 - **OPTIONS > VIDEO > ADVANCED has no API line any more.** Its DIRECT3D also meant the software renderer. The
   game uses OpenGL, and Direct3D by itself where there is no OpenGL 3.3.
 
@@ -317,7 +317,7 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 | F9 / Shift+F9 | Next / previous view distance |
 | F10 | Mipmaps on/off |
 | F11 | The profiler: the graphics card in use, the resolution, frame graph, frames a second and what takes the time |
-| F12 | Save a screenshot to `Pictures\Screamer` |
+| F12 | Save a screenshot to `Pictures\Screamer` (with the profiler, if it shows) |
 | Esc | End the race (asks PLAY AGAIN?) / leave the panel / leave a replay |
 
 Photo mode (F8): W/S forward and back, A/D sideways, E or Space up, Q or C down, arrow keys
