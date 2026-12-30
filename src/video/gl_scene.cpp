@@ -513,6 +513,7 @@ void main() {
     int flags = (bits & 8) != 0 ? 1 : 0;
     int rc = bits2 & 3;
     flags |= rc << 5;
+    if (back && rc == 3) flags |= 131072;  // (a wheel's inner side: black)
     if (back) flags = (flags & ~96) | 8192;  // (and no reflection: seen edge on its back caught the sky, as bright as a hole)
     int mi = int(t5.x);
     vec4 m0 = vec4(-1.0, 0.0, 1.0, 0.0), m1 = vec4(1.0), m2 = vec4(-1.0, -1.0, 0.0, 0.0);
@@ -1982,6 +1983,7 @@ void main() {
         }
         vec3 flat_surface = car_surface(mix(flat_rgb, vec3(0.75), u_lamps_only) * g_light, rc, iz, -1.0);
         if (u_sheen > 0.0 && (flags & 256) != 0) flat_surface = road_sheen(flat_surface, iz, (flags & 512) != 0);
+        if ((flags & 131072) != 0) flat_surface = vec3(0.0);  // (a wheel from its inner side)
         o_add = vec4(mix(flat_surface, fog_rgb, fog), u_dist != 0 ? far_alpha : 1.0);
         return;
     }
@@ -2026,6 +2028,9 @@ void main() {
     if (rc == 0 && gloss > 0.02 && u_probe_n > 0 && v_shadow <= -10 && !screen) surface = glass(surface, gloss, iz, -10 - v_shadow);
 #endif
     if (u_sheen > 0.0 && (flags & 256) != 0) surface = road_sheen(surface, iz, (flags & 512) != 0);
+    // (ours) a wheel from its inner side: black, not its rim over again (the rear wheels have no top
+    // half, so that side shows over them as the car leans)
+    if ((flags & 131072) != 0) surface = vec3(0.0);
     o_add = vec4(mix(surface, fog_rgb, fog), u_dist != 0 ? far_alpha : alpha);
 #endif
 }

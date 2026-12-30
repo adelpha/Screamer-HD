@@ -91,7 +91,7 @@ struct Options {
     bool rain_on = true;            // OPTIONS > VIDEO > ADVANCED > RAIN: on the tracks that have it (hardware renderer)
     float rain = -1.0f;             // --rain on|off|S: how hard, on any track (-1: as the track has it, SUNS.TXT)
     float headlight_flares = 1.0f;  // --headlight-flares <strength>|on|off: lens flares about headlights facing the camera (hardware renderer)
-    bool bake_all = false;          // --bake-all: bake every track's light (both details, mirrored too) and quit
+    bool bake_all = false;          // --bake-all: bake every track's light (mirrored too) and quit
     std::string bake_dir;           // --bake-dir DIR: where the baked light is kept (headless runs too; default: the user's LIGHTMAPS)
     int headlight_shadows = 1;  // --headlight-shadows off|own|2|4|all: whose headlights cast shadows (0 .. 4)
     int headlight_quality = 1;      // --headlight-shadow-quality low|medium|high (0 .. 2)
@@ -145,7 +145,7 @@ struct Options {
     bool car_cards = true;          // --car-cards off: Renderer::set_car_cards
     bool textures = true;           // --textures: replacement textures (core/texture_pack.h; hardware renderer)
     int reflections = 2;            // --reflections off|low|high: the cars' reflections cube (hardware renderer)
-    bool pure_depth = false;        // --depth pure: depth alone decides what covers what on the track
+    bool pure_depth = false;        // --depth pure: depth alone decides what covers what on the track (default_depth)
     std::string dump_cube;          // --dump-cube PREFIX: the reflections cube's faces at the last frame (PNG)
     std::string dump_screen;        // --dump-screen FILE: the live screen's picture at the last frame (PNG)
     std::string textures_dir;       // --textures DIR; empty: "textures" beside the program
@@ -165,14 +165,13 @@ struct Options {
     std::string record_file;        // --record: save the race's replay here when the run ends
     std::string positions_file;     // --positions: player and CPU positions every frame (vs tools/dosbox/record-replay.ps1)
     bool instant_replay = false;    // the replay right after a single race: PLAY AGAIN? at its end
-    bool moving_scenery = true;     // track_load_animations runs above LOW detail (DAT_0010cf54)
     int race_options = 0;           // g_race_options: the cheats (obstacle column, clock, mirror, upside down)
     std::string camera;             // --scene track: x,y,z,yaw,pitch[,roll]
     int fb_width = 320, fb_height = 200;  // internal render size (--render-size)
     std::string ui = "auto";            // --ui: the HUD and menu graphics, low (320x200), high (640x400) or auto
     bool flat = false;              // --scene track: no textures
     std::vector<std::string> cars;  // --scene track: NAME[,X,Y,Z,YAW] per car
-    std::string detail = "H";
+    static constexpr const char* detail = "H";  // GFX/MAPnH.DAT always (the original's LOW DETAIL loaded MAPnL.DAT)
     int car_index = 0;              // --scene drive: CARS_DATA record (0..12)
     std::string start;              // --scene drive: X,Z start position
     std::string hold;
@@ -249,7 +248,6 @@ void print_usage() {
         "  --hold KEYS          --scene drive: controls held every frame, e.g. accel,left (headless runs); finish ends\n"
         "                       the race at frame 700, promptno answers PLAY AGAIN? with no\n"
         "  --edit-mouse X,Y     (headless, --hold edit) the mouse at that pixel of the picture in edit mode\n"
-        "  --detail high|low    track detail: GFX/MAPnH.DAT (default, as the game's high detail) or MAPnL.DAT\n"
         "  --camera X,Y,Z,YAW,PITCH[,ROLL]  camera for --scene track (game units, angles 0..2047)\n"
         "  --render-size WxH    internal resolution for 3D scenes (default 320x200)\n"
         "  --ui low|high|auto   HUD and menu graphics: the original's 320x200 set, STARTH.EXE's 640x400 set,\n"
@@ -275,11 +273,12 @@ void print_usage() {
         "  --msaa 0|2|4|8       multisampling, with alpha to coverage (hardware renderer)\n"
         "  --fog on|off         the view distance's fade as fog instead of the dither (hardware renderer)\n"
         "  --reflections off|low|high  the cars' reflections of the scene round them (hardware renderer, default high)\n"
-        "  --depth original|pure  pure: depth alone decides what covers what on the track\n"
+        "  --depth original|pure  pure: depth alone decides what covers what on the track (default: pure\n"
+        "                       with the hardware renderer, original in software)\n"
         "  --shadows soft|original  the moving objects' shadows (hardware renderer): cast by the sun (default),\n"
         "                       or the original's dark patch under each car\n"
-        "  --specular on|off    the sun's highlights on the cars (hardware renderer, default on)\n"
-        "  --bake-all           bake the hardware renderer's light of every track (both details, mirrored too) with\n"
+        "  --specular on|off    the sun's highlights on the cars, with their reflections (hardware renderer, default on)\n"
+        "  --bake-all           bake the hardware renderer's light of every track (mirrored too) with\n"
         "                       OPTIONS > VIDEO's settings and the textures chosen, keep it, and quit (no window)\n"
         "  --bake-dir DIR       keep the baked light (hardware renderer, lighting on) in DIR, headless runs too\n"
         "  --headlights on|off  the night track's cars' headlights light the road, in place of their beams (hardware renderer, lighting on; default on)\n"
@@ -654,7 +653,6 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--level") o.level = std::clamp(std::atoi(next("--level")), 0, 4);
         else if (a == "--audio-log") o.audio_log = true;
         else if (a == "--audio-filter") o.audio_smooth = std::string(next("--audio-filter")) != "nearest";
-        else if (a == "--detail") o.detail = std::string(next("--detail")) == "low" ? "L" : "H";
         else if (a == "--ui") o.ui = next("--ui");
         else if (a == "--render-size") {
             if (std::sscanf(next("--render-size"), "%dx%d", &o.fb_width, &o.fb_height) != 2 || o.fb_width <= 0 || o.fb_height <= 0) {
@@ -793,15 +791,18 @@ scr::VideoSettings video_from(const Options& o) {
     v.scaling = o.quality.scaling;
     v.textures = o.textures;
     v.reflections = o.reflections;
-    v.specular = o.quality.specular;
     v.shadows = o.quality.shadows;
     v.lighting = o.lighting <= 0.0f ? 0 : o.lamps_only ? 2 : 1;
     v.bloom = o.bloom > 0.0f;
     v.rain = o.rain_on;
     v.headlight_shadows = o.headlight_shadows;
     v.headlight_quality = o.headlight_quality;
-    v.pure_depth = o.pure_depth;
     return v;
+}
+
+// Without --depth: by depth alone with the hardware renderer, the original's way in software.
+void default_depth(Options& o) {
+    if (!o.was_given("--depth")) o.pure_depth = o.hardware;
 }
 
 // The saved (or just chosen) VIDEO settings into the run. Without force, what the command line
@@ -832,13 +833,12 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--scaling")) o.quality.scaling = v.scaling;
     if (take("--textures")) o.textures = v.textures;
     if (take("--reflections")) o.quality.reflections = o.reflections = v.reflections;
-    if (take("--specular")) o.quality.specular = v.specular;
     if (take("--shadows")) o.quality.shadows = v.shadows;
     if (take("--lighting")) {
         o.lighting = v.lighting > 0 ? 1.0f : 0.0f;
         o.lamps_only = v.lighting == 2;
     }
-    if (take("--depth")) o.pure_depth = v.pure_depth;
+    default_depth(o);
     if (take("--rain")) o.rain_on = v.rain;
     if (take("--bloom")) o.bloom = v.bloom ? 1.0f : 0.0f;
     if (take("--headlight-shadows")) o.headlight_shadows = v.headlight_shadows;
@@ -1168,7 +1168,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hs.text(load_hud->fonts, (hs.width() - hs.measure(load_hud->fonts, t, font)) / 2, y * load_hud->scale, t, font, 0);
                 };
                 centre(label, 0x38, 0);
-                if (skip) centre("PRESS ESC TO SKIP", 0x74, 5);
+                if (skip) {
+                    centre("PRESS ESC TO SKIP", 0x74, 5);
+                    centre("ONLY REQUIRED ONCE PER MAP", 0x80, 5);
+                }
                 // (the letters' colours are the track's palette's first: made greys, as bright,
                 // the same on every track)
                 std::array<uint8_t, 256> grey{};
@@ -1285,7 +1288,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         auto gfx = scr::resolve_game_file(*game_dir, "GFX/" + opt.track + opt.detail + ".DAT");
         gfx_path = gfx;
         if (data && gfx) obstacles.load(*data, *gfx, opt.track, "OST", *track, opt.race_options & 3);
-        if (data && gfx && opt.moving_scenery && anims.load(*data, opt.track)) {
+        if (data && gfx && anims.load(*data, opt.track)) {
             for (const scr::TrackAnimation& an : anims.list) {
                 std::string obj = an.name;
                 for (char& ch : obj) ch = char(std::toupper(static_cast<unsigned char>(ch)));
@@ -1632,12 +1635,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         float ambient[3] = {1.0f, 1.0f, 1.0f};  // (the hardware renderer's lighting: sky and ground light times this)
         float rain = 0.0f;
     };
-    std::map<std::string, Sun> suns{{"MAP1", {-0.639689f, 0.534194f, 0.552662f, 1.0f}},
-                                    {"MAP2", {-0.26f, 0.905f, -0.34f, 1.0f}},  // (the castle's painted shadows)
-                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f, {255.0f, 245.0f, 224.0f}, false, {1.0f, 1.0f, 1.0f}, 1.0f}},
-                                    {"MAP4", {-0.836097f, 0.52213f, -0.168293f, 0.25f, {255.0f, 245.0f, 224.0f}, true, {0.5f, 0.55f, 0.7f}}},  // (the night track: a moon, about 31 degrees up, where StOo put it)
-                                    {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f}},
-                                    {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f}}};
+    std::map<std::string, Sun> suns{{"MAP1", {0.247754f, 0.379668f, 0.89133f, 1.0f, {255.0f, 255.0f, 255.0f}}},
+                                    {"MAP2", {-0.813916f, 0.54081f, 0.212287f, 1.0f, {255.0f, 190.0f, 170.0f}}},
+                                    {"MAP3", {0.104423f, 0.678485f, 0.727154f, 0.35f, {255.0f, 255.0f, 255.0f}, false, {0.8f, 0.8f, 0.8f}, 1.0f}},
+                                    {"MAP4", {-0.928045f, 0.368635f, -0.0532993f, 0.25f, {200.0f, 200.0f, 255.0f}, true, {0.2f, 0.25f, 0.4f}}},  // (the night track: a moon)
+                                    {"MAP5", {-0.443238f, 0.777969f, 0.445314f, 1.0f, {255.0f, 255.0f, 255.0f}}},
+                                    {"MAP6", {-0.336563f, 0.672831f, 0.658805f, 1.0f, {255.0f, 255.0f, 255.0f}}}};
     const std::map<std::string, Sun> usual_suns = suns;
     const std::string suns_path = shared.choice_path.empty() ? std::string() : (std::filesystem::path(shared.choice_path).parent_path() / "SUNS.TXT").string();
     if (!suns_path.empty()) {
@@ -2161,7 +2164,6 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         editor.reset();
         opt.pure_depth = on;
         renderer3d.set_pure_depth(on);
-        shared.saved_video.pure_depth = on;
         apply_edits();
         if (editing) set_editing(true);
     };
@@ -4202,7 +4204,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         save_menu();
                     }
                     if (scr::VideoSettings mv = menu->video(); !(mv == menu_video) || menu->video_apply) {
-                        // OPTIONS > VIDEO: saved and used straight away (distance, detail, far models
+                        // OPTIONS > VIDEO: saved and used straight away (distance, far models
                         // and mipmaps are for the races)
                         scr::VideoSettings now = video_from(opt);
                         // (the hardware renderer draws with OpenGL: choosing it chooses OpenGL, and
@@ -4228,14 +4230,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.scaling = mv.scaling;
                         now.textures = mv.textures;
                         now.reflections = mv.reflections;
-                        now.specular = mv.specular;
                         now.shadows = mv.shadows;
                         now.lighting = mv.lighting;
                         now.bloom = mv.bloom;
                         now.rain = mv.rain;
                         now.headlight_shadows = mv.headlight_shadows;
                         now.headlight_quality = mv.headlight_quality;
-                        now.pure_depth = mv.pure_depth;
                         const bool new_picture = mv.fullscreen != now.fullscreen || mv.width != now.width || mv.height != now.height;
                         now.widescreen = mv.widescreen;
                         now.view_distance = mv.view_distance;
@@ -4560,6 +4560,7 @@ int main(int argc, char** argv) {
     Options opt;
     if (!parse_args(argc, argv, opt)) return 2;
     if (opt.hardware) opt.video_api = scr::video::Api::OpenGL;  // (the hardware renderer draws with OpenGL)
+    default_depth(opt);
     install_debug_report(opt.headless);  // headless runs (tests): assertions to stderr, no dialog
 
     if (opt.headless) {
@@ -4635,6 +4636,10 @@ int main(int argc, char** argv) {
             SDL_free(pref);
         }
     }
+    // The track edits, suns, floodlights and SSAO settings the game comes with, where there are none
+    if (!shared.choice_path.empty())
+        if (const int n = scr::write_missing_configs(std::filesystem::path(shared.choice_path).parent_path().string()))
+            SDL_Log("settings: %d missing files written beside %s", n, shared.choice_path.c_str());
     // The controls: CONTROLS.INI next to CHOICE.DAT; the first time, the keys of the game's
     // CONFIG/CONTROLS.CFG (SETUP.EXE's) come over. Headless runs: the defaults, nothing saved.
     shared.input.init();
@@ -4681,6 +4686,7 @@ int main(int argc, char** argv) {
         opt.video_api = scr::video::Api::OpenGL;
         opt.lighting = 1.0f;
         opt.lamps_only = false;
+        default_depth(opt);
     }
     Display display;
     if (!open_display(display, opt, opt.video_api)) return 1;
@@ -4697,14 +4703,12 @@ int main(int argc, char** argv) {
         const uint64_t t0 = SDL_GetTicksNS();
         int n = 0;
         for (int map = 1; map <= 6; ++map)
-            for (const char* detail : {"L", "H"})
                 for (const bool mirrored : {false, true}) {
                     opt.track = "MAP" + std::to_string(map);
-                    opt.detail = detail;
                     opt.reversed = mirrored;
                     opt.frames = 2;
                     shared.frames_run = 0;
-                    std::printf("baking %s%s%s (%d of 24)...\n", opt.track.c_str(), detail, mirrored ? " mirrored" : "", ++n);
+                    std::printf("baking %s%s (%d of 12)...\n", opt.track.c_str(), mirrored ? " mirrored" : "", ++n);
                     std::fflush(stdout);
                     const uint64_t t = SDL_GetTicksNS();
                     if (run_scene(opt, display, game_dir, title, shared) != 0) exit_code = 1;
@@ -4797,8 +4801,6 @@ int main(int argc, char** argv) {
             opt.car_index = shared.race->car;
             opt.laps = shared.race->laps;
             opt.level = shared.race->level;
-            opt.detail = shared.race->high_detail ? "H" : "L";
-            opt.moving_scenery = shared.race->detail > 0;
             opt.speech = shared.race->speech;
             opt.music = shared.race->music;
             opt.from_menu = true;

@@ -55,8 +55,10 @@ if(MSVC)
 else()
   set_source_files_properties(core/render3d_fill_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
 endif()
-# The tracks' geometry edits for drawing by depth alone, built in (builtin_pure_edits).
-file(GLOB DEPTH_PATCHES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/depth/*.txt)
+# The tracks' geometry edits for drawing by depth alone, and the settings files a first start
+# writes, built in (builtin_pure_edits, write_missing_configs).
+file(GLOB DEPTH_PATCHES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/depth/*.txt
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/defaults/*.txt)
 set(DEPTH_INC "")
 set(DEPTH_LIST "")
 foreach(f IN LISTS DEPTH_PATCHES)
