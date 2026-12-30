@@ -52,7 +52,7 @@ enum : int {
     kTxSound = 0, kTxAnnouncer, kTxEngine, kTxEffects, kTxMusic, kTxCdMusic, kTxMidiMusic, kTxVideo,
     kTxFullscreen, kTxFullscreenOn, kTxWidescreen, kTxWidescreenOn, kTxResolution, kTxDistance, kTxVsync,
     kTxVsyncOn, kTxFpsLimit, kTxFarModels, kTxFarModelsSimple, kTxMipmaps, kTxMipmapsOn, kTxAdvanced,
-    kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
+    kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxRenderer, kTxRendererHw,
     kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
     kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxShadows, kTxShadowsSoft,
     kTxLighting, kTxLightingOn, kTxLightingLamps, kTxBloom, kTxBloomOn,
@@ -64,7 +64,7 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "DISTANCE", "VSYNC OFF", "VSYNC ON", "FPS LIMIT", "FAR MODELS FULL",
                                  "FAR MODELS LOW", "MIPMAPS OFF", "MIPMAPS ON", "ADVANCED",
                                  "CONTROLS", "KEYBOARD", "CONTROLLER", "RUMBLE OFF", "RUMBLE ON", "PAD", "DEFAULTS",
-                                 "API DIRECT3D", "API OPENGL", "RENDER SOFTWARE", "RENDER HARDWARE",
+                                 "RENDER SOFTWARE", "RENDER HARDWARE",
                                  "FILTER NEAREST", "FILTER BILINEAR", "FILTER TRILINEAR", "ANISO OFF", "ANISO 2X",
                                  "ANISO 4X", "ANISO 8X", "ANISO 16X", "AA OFF", "AA 2X", "AA 4X", "AA 8X",
                                  "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
@@ -113,7 +113,6 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + kTxFpsLimit, kActionChoice, 0, int(std::size(kFpsSteps)) - 1},
          {kOwnText + kTxFarModels, 1234, 0, 1},
          {kOwnText + kTxMipmaps, 1234, 1, 1},
-         {kOwnText + kTxApi, 1234, 1, 1},  // how the picture reaches the screen: SDL's renderer or OpenGL
          // the hardware renderer's: texture filter, anisotropic filtering, multisampling, the
          // view distance's fade; and how the picture is scaled up to the window
          {kOwnText + kTxFilter, 1234, 2, 2},
@@ -407,7 +406,7 @@ bool ChoiceFile::load(const std::string& path) {
             case 11: video.frame_limit = std::clamp(v, 0, 1000); break;
             case 12: video.lod = v != 0; break;
             case 13: video.mipmaps = v != 0; break;
-            case 14: video.opengl = v != 0; break;
+            // (14: 1.2's API line, not used any more)
             case 15: video.hardware = v != 0; break;
             case 16: video.filter = std::clamp(v, 0, 2); break;
             case 17: video.aniso = std::clamp(v, 0, 4); break;
@@ -455,7 +454,7 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[11] = video.frame_limit;
     ext[12] = video.lod;
     ext[13] = video.mipmaps;
-    ext[14] = video.opengl;
+    ext[14] = 1;  // (OpenGL: for 1.2, which reads it)
     ext[15] = video.hardware;
     ext[16] = video.filter;
     ext[17] = video.aniso;
@@ -967,7 +966,6 @@ VideoSettings Menu::video() const {
     v.frame_limit = kFpsSteps[std::clamp(p(kFpsLine).value, 0, int(std::size(kFpsSteps)) - 1)];
     v.lod = p(kFarModelsLine).value != 0;
     v.mipmaps = p(kMipmapsLine).value != 0;
-    v.opengl = p(kApiLine).value != 0;
     v.hardware = p(kRendererLine).value != 0;
     v.filter = p(kFilterLine).value;
     v.aniso = p(kAnisoLine).value;
@@ -1005,7 +1003,6 @@ void Menu::set_video(const VideoSettings& v) {
     p(kFpsLine).value = f;
     p(kFarModelsLine).value = v.lod ? 1 : 0;
     p(kMipmapsLine).value = v.mipmaps ? 1 : 0;
-    p(kApiLine).value = v.opengl ? 1 : 0;
     p(kRendererLine).value = v.hardware ? 1 : 0;
     p(kFilterLine).value = std::clamp(v.filter, 0, 2);
     p(kAnisoLine).value = std::clamp(v.aniso, 0, 4);

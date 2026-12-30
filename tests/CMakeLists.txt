@@ -148,10 +148,10 @@ endif()
 if(EXISTS ${SCREAMER_DATA_DIR}/GFX/MENU.DAT)
   # the widescreen menu's backdrop
   add_api_test(menu_wide ARGS --scene menu --frames 120 --size 1920x1080 --aspect wide)
-  # OPTIONS > VIDEO > ADVANCED > API, from DIRECT3D to OPENGL: the window made again, live
-  add_test(NAME gpu.menu_api_switch COMMAND screamer --hidden --scene menu --frames 1000 --size 1280x720 --menu-keys
-    100:down,130:down,160:down,190:down,240:enter,320:down,350:down,400:enter,470:down,495:down,520:down,545:down,570:down,640:enter,720:down,750:down,780:down,810:down,860:enter)
-  set_tests_properties(gpu.menu_api_switch PROPERTIES LABELS "gpu"
+  # OPTIONS > VIDEO > RENDER HARDWARE while SDL's renderer shows the picture: the window made again with OpenGL, live
+  add_test(NAME gpu.menu_render_switch COMMAND screamer --hidden --scene menu --frames 1000 --size 1280x720 --menu-keys
+    100:down,130:down,160:down,190:down,240:enter,320:down,350:down,400:enter,470:down,495:down,520:down,545:down,640:enter)
+  set_tests_properties(gpu.menu_render_switch PROPERTIES LABELS "gpu"
     PASS_REGULAR_EXPRESSION "renderer: opengl[^
 ]*
 (.*

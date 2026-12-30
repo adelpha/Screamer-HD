@@ -552,9 +552,9 @@ below are the same with the hardware renderer:
 ### Display, resolution and widescreen
 
 The 3D scene is drawn at the **render size** (OPTIONS > VIDEO > RES, or `--render-size`) and
-then scaled to the window by the graphics card: through the game's own OpenGL (API OPENGL, the
-default, which RENDER HARDWARE needs) or through SDL3 (API DIRECT3D; `--renderer` picks another of its
-drivers). NATIVE, the default, draws at the window's own size. Pictures larger than the window are
+then scaled to the window by the graphics card: through the game's own OpenGL or, where there is no
+OpenGL 3.3 or with `--video-api sdl`, through SDL3 (Direct3D; `--renderer` picks another of its drivers), which
+only the software renderer can use. NATIVE, the default, draws at the window's own size. Pictures larger than the window are
 averaged down (supersampling).
 
 - **WIDESCREEN ON** (the default; `--aspect wide`): the picture takes the window's shape with square pixels.
@@ -638,8 +638,7 @@ The menus are the original's 3D menus, rebuilt. Pages with more than six lines s
 - **OPTIONS > COLLISIONS**: ORIGINAL or WEIGHTY (see [Collisions](#collisions)).
 - **OPTIONS > SOUND**: ANNOUNCER, ENGINE, EFFECTS, RAIN, MUSIC volumes; CD MUSIC / MIDI MUSIC.
 - **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, RENDER (SOFTWARE/HARDWARE) and ADVANCED.
-- **OPTIONS > VIDEO > ADVANCED**: VSYNC, FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, API
-  (OPENGL/DIRECT3D: how the picture reaches the screen; switching makes the window again), and the
+- **OPTIONS > VIDEO > ADVANCED**: VSYNC, FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, and the
   hardware renderer's settings, listed in [its chapter](#the-hardware-renderer).
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
 - **The car select**: Up opens the car's paint (see [Repainting the cars](#repainting-the-cars)).
@@ -940,7 +939,7 @@ settings for that run.
 | `--renderer3d software\|hardware` | The 3D view drawn by the CPU or on the graphics card with OpenGL (default: as OPTIONS > VIDEO > RENDER, which starts on HARDWARE). |
 | `--depth original\|pure` | What covers what on the tracks: the original's drawing order, or depth alone, with the reworked track geometry (default: `pure` with the hardware renderer, `original` in software). |
 | `--collisions original\|weighty` | See [Collisions](#collisions). |
-| `--video-api sdl\|opengl` | The picture through SDL's renderer or the game's own OpenGL 3.3 context (default: as OPTIONS > VIDEO > ADVANCED > API, which starts on OPENGL). |
+| `--video-api sdl\|opengl` | The picture through SDL's renderer or the game's own OpenGL 3.3 context (default: `opengl`; `sdl` needs `--renderer3d software`). |
 | `--textures on\|off\|DIR` | Replacement textures from the `textures` folder beside the program, or from DIR (hardware renderer; OPTIONS > VIDEO > ADVANCED > TEXTURES). |
 | `--threads N` | Threads drawing the 3D view (default: all CPU threads). |
 | `--mute` | No sound at all. |

@@ -84,7 +84,7 @@ private:
 // music; 0..kVolumeMax), then the music source (0 CD, 1 MIDI). A file without them (the
 // original's), or with fewer, gets the defaults for the rest.
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
-// view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
+// view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, one not used any more (OpenGL), hardware renderer,
 // texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
 // (after the paint) reflections, two not used any more (highlights, depth), shadows, lighting, bloom, whether the chosen track is mirrored, and the headlights' shadows and their quality;
 // then OPTIONS > COLLISIONS (1 original, 2 weighty), then the rain (1 on, 2 off).
@@ -100,8 +100,7 @@ struct VideoSettings {
     int frame_limit = 0;         // pictures a second at most (0: no limit)
     bool lod = false;            // far models in the original's simpler versions (off: full detail)
     bool mipmaps = true;
-    bool opengl = true;          // the picture through OpenGL (--video-api opengl); off: SDL's renderer
-    bool hardware = true;        // the 3D view on the graphics card (--renderer3d hardware; needs opengl)
+    bool hardware = true;        // the 3D view on the graphics card (--renderer3d hardware)
     // the hardware renderer's quality (video::Quality): texture filter (nearest, bilinear,
     // trilinear), anisotropic filtering (off, 2x .. 16x), multisampling (off, 2x, 4x, 8x), the
     // view distance's fade as fog instead of the dither; and the picture scaled up to the window
@@ -267,7 +266,7 @@ public:
     // Ours: the VIDEO page (OPTIONS > VIDEO) and its ADVANCED page (kVideoPage + 1).
     static constexpr int kVideoPage = 8;
     enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kRendererLine, kVsyncLine,
-                           kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
+                           kFpsLine, kFarModelsLine, kMipmapsLine, kFilterLine, kAnisoLine, kAaLine,
                            kFadeLine, kScaleLine, kTexturesLine, kReflLine, kShadowsLine, kLightingLine,
                            kBloomLine, kHeadShadowsLine, kHeadQualityLine, kRainLine };
     VideoSettings video() const;

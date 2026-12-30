@@ -529,11 +529,11 @@ TEST_CASE("menu: OPTIONS > VIDEO and its settings in CHOICE.DAT") {
     // (the settings of a first start)
     scr::VideoSettings v;
     CHECK(m.video() == v);
-    CHECK((v.fullscreen && v.widescreen && v.width == 0 && v.view_distance == 2.0f && v.hardware && v.opengl && v.shadows && v.lighting == 1));
+    CHECK((v.fullscreen && v.widescreen && v.width == 0 && v.view_distance == 2.0f && v.hardware && v.shadows && v.lighting == 1));
     CHECK((v.vsync && v.frame_limit == 0 && !v.lod && v.mipmaps && v.filter == 2 && v.aniso == 4 && v.msaa == 3 && !v.fog));
     CHECK((v.scaling == 0 && v.textures && v.reflections == 2 && v.bloom && v.headlight_shadows == 4));
     CHECK((v.headlight_quality == 2 && v.rain));
-    v.fullscreen = v.hardware = v.opengl = false;
+    v.fullscreen = v.hardware = false;
     v.widescreen = true;
     v.width = 2560;
     v.height = 1440;
@@ -586,9 +586,9 @@ TEST_CASE("menu: OPTIONS > VIDEO and its settings in CHOICE.DAT") {
     press([](scr::MenuKeys& k) { k.enter = true; });  // FAR MODELS LOW
     CHECK(m.video().lod);
     for (int i = 0; i < 2; ++i) press([](scr::MenuKeys& k) { k.down = true; });
-    CHECK(!m.video().opengl);
-    press([](scr::MenuKeys& k) { k.enter = true; });  // API OPENGL
-    CHECK(m.video().opengl);
+    CHECK(m.video().filter == 2);
+    press([](scr::MenuKeys& k) { k.enter = true; });  // FILTER, the line after MIPMAPS
+    CHECK(m.video().filter != 2);
     press([](scr::MenuKeys& k) { k.esc = true; });
     CHECK(m.page == scr::Menu::kVideoPage);
     CHECK(!m.video_apply);  // (only leaving VIDEO itself applies)
