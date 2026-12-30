@@ -21,12 +21,46 @@ reproduced bit for bit, so the original's replay files play back identically.
 Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 
 # Screenshots
+
+The hardware renderer, new in 1.2:
+
 <p align="center">
-<img src="screenshots/screamer_20261127_162319.png" alt="Screenshot1" width="300"> <img src="screenshots/screamer_20261127_162531.png" alt="Screenshot2" width="300"> <img src="screenshots/screamer_20261127_162611.png" alt="Screenshot3" width="300">
-<img src="screenshots/screamer_20261127_162751.png" alt="Screenshot4" width="300"> <img src="screenshots/screamer_20261127_162822.png" alt="Screenshot5" width="300"> <img src="screenshots/screamer_20261127_162955.png" alt="Screenshot6" width="300">
-<br>The hardware renderer, new in 1.2:
-<br>
-<img src="screenshots/screamer_20261220_085702.png" alt="The hardware renderer" width="300">
+<br><b>Track 1</b><br>
+<img src="screenshots/screamer_20261230_125130.webp" alt="The start of track 1, with the sun and its flare" width="270">
+<img src="screenshots/screamer_20261230_125403.webp" alt="Tree shadows across the road" width="270">
+<img src="screenshots/screamer_20261230_125630.webp" alt="A plane over the start straight" width="270">
+<br><b>Track 2</b><br>
+<img src="screenshots/screamer_20261230_130019.webp" alt="Cars in the shade of the tunnel" width="270">
+<img src="screenshots/screamer_20261230_130119.webp" alt="The waterfall" width="270">
+<img src="screenshots/screamer_20261230_130140.webp" alt="Deer's Castle" width="270">
+<br><b>Track 3, in the rain</b><br>
+<img src="screenshots/screamer_20261230_130217.webp" alt="The start in the rain" width="270">
+<img src="screenshots/screamer_20261230_130326.webp" alt="A helicopter in the rain" width="270">
+<img src="screenshots/screamer_20261230_130427.webp" alt="The cathedral" width="270">
+<img src="screenshots/screamer_20261230_130354.webp" alt="Drops on the windscreen" width="270">
+<img src="screenshots/screamer_20261230_130533.webp" alt="The wipers" width="270">
+<br><b>Track 4, at night</b><br>
+<img src="screenshots/screamer_20261230_130651.webp" alt="Floodlights at the start" width="270">
+<img src="screenshots/screamer_20261230_130809.webp" alt="The fairground and the moon" width="270">
+<img src="screenshots/screamer_20261230_130851.webp" alt="Headlights on the road" width="270">
+<img src="screenshots/screamer_20261230_130909.webp" alt="Headlights and their shadows" width="270">
+<img src="screenshots/screamer_20261230_130934.webp" alt="The city at night" width="270">
+<img src="screenshots/screamer_20261230_131114.webp" alt="A drift between the towers" width="270">
+<br><b>Repainting the cars</b><br>
+<img src="screenshots/screamer_20261230_130159.webp" alt="A tan Panther" width="270">
+<img src="screenshots/screamer_20261230_130555.webp" alt="A maroon Yankee" width="270">
+<img src="screenshots/screamer_20261230_130607.webp" alt="A purple and lime Yankee" width="270">
+</p>
+
+The software renderer:
+
+<p align="center">
+<img src="screenshots/screamer_20261127_162319.png" alt="The software renderer" width="270">
+<img src="screenshots/screamer_20261127_162531.png" alt="The software renderer" width="270">
+<img src="screenshots/screamer_20261127_162611.png" alt="The software renderer" width="270">
+<img src="screenshots/screamer_20261127_162751.png" alt="The software renderer" width="270">
+<img src="screenshots/screamer_20261127_162822.png" alt="The software renderer" width="270">
+<img src="screenshots/screamer_20261127_162955.png" alt="The software renderer" width="270">
 </p>
 
 ---
