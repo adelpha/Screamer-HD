@@ -1156,3 +1156,6 @@ If you are a rights holder and have concerns, please contact the repository owne
   `LICENSES\dr_libs.txt`.
 - [stb_vorbis](https://github.com/nothings/stb) by Sean Barrett, public domain or MIT: Ogg
   Vorbis decoding for the `MUSIC` folder. Licence in `LICENSES\stb_vorbis.txt`.
+- ["Lamppost [FREE]"](https://skfb.ly/ootys) by harimada is licensed under
+  [Creative Commons Attribution](http://creativecommons.org/licenses/by/4.0/). It is the lamp post on
+  track 3, resized and converted for the game.

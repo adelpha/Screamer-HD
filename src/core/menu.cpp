@@ -653,7 +653,10 @@ void Menu::draw_loading(Framebuffer& fb, int map, int progress, const std::strin
             hs.pixel(x, y, border ? edge : x < fill ? full : empty);
         }
     if (!label.empty()) s.centre(a_.fonts, label, 0x7a, 1, 0);
-    if (skip) s.centre(a_.fonts, "PRESS ESC TO SKIP", 0xb4, 1, 0);
+    if (skip) {
+        s.centre(a_.fonts, "ONLY REQUIRED ONCE PER MAP", 0x86, 1, 0);
+        s.centre(a_.fonts, "PRESS ESC TO SKIP", 0xb4, 1, 0);
+    }
 }
 
 void Menu::setup_records_page() {

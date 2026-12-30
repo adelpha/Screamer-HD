@@ -1168,7 +1168,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     hs.text(load_hud->fonts, (hs.width() - hs.measure(load_hud->fonts, t, font)) / 2, y * load_hud->scale, t, font, 0);
                 };
                 centre(label, 0x38, 0);
-                if (skip) centre("PRESS ESC TO SKIP", 0x74, 5);
+                if (skip) {
+                    centre("PRESS ESC TO SKIP", 0x74, 5);
+                    centre("ONLY REQUIRED ONCE PER MAP", 0x80, 5);
+                }
                 // (the letters' colours are the track's palette's first: made greys, as bright,
                 // the same on every track)
                 std::array<uint8_t, 256> grey{};

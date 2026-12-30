@@ -231,7 +231,8 @@ public:
     std::vector<std::string> replay_dirs;
     // frontend_start_race's loading screen: LOAD<n>L.PCX and "LOADING".
     // progress (ours): how far the race's loading is, 0..1000, under LOADING with a bar (-1: none),
-    // label what it is doing (under the bar), skip: "PRESS ESC TO SKIP" at the bottom
+    // label what it is doing (under the bar), skip (the track's light being worked out):
+    // "ONLY REQUIRED ONCE PER MAP" under that and "PRESS ESC TO SKIP" at the bottom
     void draw_loading(Framebuffer& fb, int map, int progress = -1, const std::string& label = "LIGHTING TRACK", bool skip = true);
     // (ours) that picture (LOAD<n>L.PCX), null when there is none
     const PcxImage* loading_picture(int map) { return a_.backdrop("LOAD" + std::to_string(map)); }
