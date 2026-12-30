@@ -7,7 +7,7 @@ drives exactly like the original. A new hardware renderer adds real-time lightin
 reflections, rain and more, and the original look is one menu line away. Car physics, collisions, CPU cars and input timing are
 reproduced bit for bit, so the original's replay files play back identically.
 
-> [!WARNING]
+> [!IMPORTANT]
 > **You need your own copy of Screamer. The original game data is absolutely required**, and it is
 > not included: no tracks, cars, sound, music or program from the game. Use the files of the DOS CD,
 > or of the GOG or Steam release.
