@@ -3653,7 +3653,7 @@ struct GlScene::Impl {
         const Camera& cam = *f.cam;
         const Mat3 view = view_matrix(cam);
         const float scale = float(f.height) / 200.0f;
-        const double tx = double(f.width) * 0.5 / std::max(1e-3f, cam.focal * f.unit_x);
+        const double tx = (double(f.width) * 0.5 + std::fabs(double(cam.shift_x * f.unit_x))) / std::max(1e-3f, cam.focal * f.unit_x);
         const double cy = double(cam.center_y * scale);
         const double ty = std::max(cy, double(f.height) - cy) / std::max(1e-3f, cam.focal * scale);
         const double k = tx * tx + ty * ty;
@@ -5019,7 +5019,7 @@ struct GlScene::Impl {
                 for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * p[0] + v.m[r][1] * p[1] + v.m[r][2] * p[2];
                 const float d = 128.0f - s[2];
                 if (d < 200.0f) continue;
-                const float x = float(f.width) * 0.5f - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
+                const float x = float(f.width) * 0.5f + cam.shift_x * f.unit_x - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
                 const float radius = std::max(2.0f, fy * 50.0f / d);
                 if (x < -radius * 5 || y < -radius * 5 || x > float(f.width) + radius * 5 || y > float(f.height) + radius * 5) continue;
                 const float amount = brake_glow * face * std::clamp(std::sqrt(l.w / 40.0f), 0.4f, 1.0f);
@@ -5072,7 +5072,7 @@ struct GlScene::Impl {
         if (s[2] > -0.05f) return false;
         const float scale = float(f.height) / 200.0f;
         const float fx = cam.focal * f.unit_x, fy = cam.focal * scale;
-        x = float(f.width) * 0.5f - fx * s[0] / -s[2];
+        x = float(f.width) * 0.5f + cam.shift_x * f.unit_x - fx * s[0] / -s[2];
         y = cam.center_y * scale - fy * s[1] / -s[2];
         radius = std::max(2.0f, fy * 0.0105f);  // (the disc's 0.6 degrees)
         return true;
@@ -5244,7 +5244,7 @@ struct GlScene::Impl {
             for (int r = 0; r < 3; ++r) s[r] = v.m[r][0] * lamp[0] + v.m[r][1] * lamp[1] + v.m[r][2] * lamp[2];
             const float d = 128.0f - s[2];
             if (d < 60.0f) continue;
-            const float x = float(f.width) * 0.5f - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
+            const float x = float(f.width) * 0.5f + cam.shift_x * f.unit_x - fx * s[0] / d, y = cam.center_y * scale - fy * s[1] / d;
             const float radius = std::clamp(fy * 26.0f / d, float(f.height) / 320.0f, float(f.height) * 0.03f);
             if (x < -radius * 18 || y < -radius * 8 || x > float(f.width) + radius * 18 || y > float(f.height) + radius * 8) continue;
             // (dimmer far off, but never gone: a lamp in the dark flares however far it is)
@@ -5405,7 +5405,7 @@ struct GlScene::Impl {
         glViewport(0, 0, f.width, f.height);
         gl::BindFramebuffer(GL_FRAMEBUFFER, ao_fbo);
         gl::UseProgram(ao_prog);
-        gl::Uniform4f(ao_loc[0], float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+        gl::Uniform4f(ao_loc[0], float(f.width) * 0.5f + cam.shift_x * f.unit_x, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
         gl::Uniform2f(ao_loc[1], float(f.width), float(f.height));
         gl::Uniform1f(ao_loc[2], ssao.radius);
         gl::Uniform1f(ao_loc[3], ssao.bias);
@@ -5543,7 +5543,7 @@ struct GlScene::Impl {
         gl::Uniform1i(p["u_pano_rgb"], 2);
         gl::Uniform1i(p["u_mask"], 3);
         gl::Uniform1i(p["u_above"], 4);
-        gl::Uniform4f(p["u_proj"], float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+        gl::Uniform4f(p["u_proj"], float(f.width) * 0.5f + cam.shift_x * f.unit_x, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
         gl::Uniform2f(p["u_size"], float(f.width), float(f.height));
         gl::UniformMatrix3fv(p["u_c2w"], 1, GL_FALSE, &view.m[0][0]);
         gl::Uniform3f(p["u_eye"], view.m[2][0] * 128.0f, view.m[2][1] * 128.0f, view.m[2][2] * 128.0f);
@@ -5808,7 +5808,7 @@ struct GlScene::Impl {
     void draw_blur(const SceneFrame& f) {
         const Camera& cam = *f.cam;
         const float scale = float(f.height) / 200.0f;
-        const float proj[4] = {float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale};
+        const float proj[4] = {float(f.width) * 0.5f + cam.shift_x * f.unit_x, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale};
         const double dt = blur_time - blur_prev_time;
         const float dx = cam.x - blur_prev.x, dy = cam.y - blur_prev.y, dz = cam.z - blur_prev.z;
         // (not across a cut: the first picture, a jump, a long wait)
@@ -6925,7 +6925,7 @@ struct GlScene::Impl {
                 const Mat3 v = view_matrix(cams[0]);
                 gl::UniformMatrix3fv(s_.cam, 1, GL_FALSE, &v.m[0][0]);
                 const float scale = float(f.height) / 200.0f;
-                gl::Uniform4f(s_.proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+                gl::Uniform4f(s_.proj, float(f.width) * 0.5f + cams[0].shift_x * f.unit_x, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
             }
         }
         if (count == 6) {
@@ -6936,7 +6936,7 @@ struct GlScene::Impl {
             }
             gl::UniformMatrix3fv(s_.face, 6, GL_FALSE, faces);
             const float scale = float(f.height) / 200.0f;
-            gl::Uniform4f(s_.proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+            gl::Uniform4f(s_.proj, float(f.width) * 0.5f + cams[0].shift_x * f.unit_x, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         }
         const PcxImage* bck = f.track->background ? &*f.track->background : nullptr;
         gl::Uniform1i(s_has_pano, pano_tex ? 1 : 0);
@@ -6964,7 +6964,7 @@ struct GlScene::Impl {
                 s2 = 0.0f;
                 c2 = 1.0f;
             }
-            const float cx = float(f.width) * 0.5f, cy = cam.center_y * scale;
+            const float cx = float(f.width) * 0.5f + cam.shift_x * f.unit_x, cy = cam.center_y * scale;
             float x_offset;
             if (cam.fine_sky) {
                 const float yaw = std::fmod(std::fmod(cam.yaw, 2048.0f) + 2048.0f, 2048.0f);
@@ -7665,7 +7665,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     gl::Uniform1i(l.u_refl, 0);
     d.shadow_uniforms(l, f, false);
     d.glass_uniforms(l, f, true, false);
-    gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cams[0].center_y * float(f.height) / 200.0f, cams[0].focal * f.unit_x, cams[0].focal * float(f.height) / 200.0f);
+    gl::Uniform4f(l.u_proj, float(f.width) * 0.5f + cams[0].shift_x * f.unit_x, cams[0].center_y * float(f.height) / 200.0f, cams[0].focal * f.unit_x, cams[0].focal * float(f.height) / 200.0f);
     d.sky_uniforms(f, d.layer_track_sky_loc, cams, 6);
     if (d.csm_tex) {
         gl::ActiveTexture(GLenum(GL_TEXTURE0 + kCsmUnit));
@@ -7688,7 +7688,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
     face_from(d.layer_track_prog, 1);
     gl::UniformMatrix3fv(d.layer_mesh_loc.view, 6, GL_TRUE, views);
     gl::Uniform3f(d.layer_mesh_loc.cam, cams[0].x, cams[0].y, cams[0].z);
-    gl::Uniform4f(d.layer_mesh_loc.lens, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+    gl::Uniform4f(d.layer_mesh_loc.lens, float(f.width) * 0.5f + cams[0].shift_x * f.unit_x, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
     gl::Uniform1f(d.layer_mesh_loc.slack, kMeshSlack * scale);
     gl::Uniform1i(d.layer_mesh_loc.anim, f.anim_counter);
     glEnable(GL_DEPTH_TEST);
@@ -7720,7 +7720,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         gl::Uniform1i(ol.u_refl, 0);
         d.shadow_uniforms(ol, f, false);
         d.glass_uniforms(ol, f, true, false);
-        gl::Uniform4f(ol.u_proj, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+        gl::Uniform4f(ol.u_proj, float(f.width) * 0.5f + cams[0].shift_x * f.unit_x, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         d.sky_uniforms(f, d.layer_object_sky_loc, cams, 6);
         {
             const int ft_before = std::exchange(d.ft_n, 0);
@@ -7730,7 +7730,7 @@ bool GlScene::draw_cube(const SceneFrame& f, const Camera* cams) {
         face_from(d.layer_object_prog, 2);
         gl::UniformMatrix3fv(oo.view, 6, GL_TRUE, views);
         gl::Uniform3f(oo.shift, cams[0].x - d.object_cam.x, cams[0].y - d.object_cam.y, cams[0].z - d.object_cam.z);
-        gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
+        gl::Uniform4f(oo.lens, float(f.width) * 0.5f + cams[0].shift_x * f.unit_x, cams[0].center_y * scale, cams[0].focal * f.unit_x, cams[0].focal * scale);
         gl::Uniform1i(oo.anim, f.anim_counter);
         gl::Uniform1i(oo.first, d.list_cube.first);
         gl::Uniform1i(oo.ground, 0);
@@ -7963,7 +7963,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
             if (cube || (!refl && (d.shadow_count || d.rain > 0 || sheen || d.lighting > 0))) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
-                gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+                gl::Uniform4f(l.u_proj, float(f.width) * 0.5f + cam.shift_x * f.unit_x, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
                 const Mat3 view = view_matrix(cam);
                 gl::UniformMatrix3fv(l.u_cam_to_world, 1, GL_FALSE, &view.m[0][0]);
             }
@@ -8000,7 +8000,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
             if (refl) {
                 const Camera& cam = *f.cam;
                 const float scale = float(f.height) / 200.0f;
-                gl::Uniform4f(l.u_proj, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+                gl::Uniform4f(l.u_proj, float(f.width) * 0.5f + cam.shift_x * f.unit_x, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
                 const Mat3 view = view_matrix(cam);
                 gl::UniformMatrix3fv(l.u_cam_to_world, 1, GL_FALSE, &view.m[0][0]);  // (read as columns: the transpose)
                 float faces[6 * 9];
@@ -8073,7 +8073,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         const auto mesh_uniforms = [&](const Impl::MeshLoc& l) {
             gl::UniformMatrix3fv(l.view, 1, GL_TRUE, &view.m[0][0]);
             gl::Uniform3f(l.cam, cam.x, cam.y, cam.z);
-            gl::Uniform4f(l.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+            gl::Uniform4f(l.lens, float(f.width) * 0.5f + cam.shift_x * f.unit_x, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
             gl::Uniform1f(l.slack, kMeshSlack * scale);
             gl::Uniform1i(l.anim, f.anim_counter);
         };
@@ -8114,7 +8114,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         const Mat3 view = view_matrix(cam);
         gl::UniformMatrix3fv(oo.view, 1, GL_TRUE, &view.m[0][0]);
         gl::Uniform3f(oo.shift, 0.0f, 0.0f, 0.0f);
-        gl::Uniform4f(oo.lens, float(f.width) * 0.5f, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
+        gl::Uniform4f(oo.lens, float(f.width) * 0.5f + cam.shift_x * f.unit_x, cam.center_y * scale, cam.focal * f.unit_x, cam.focal * scale);
         gl::Uniform1i(oo.anim, f.anim_counter);
         gl::Uniform1f(d.object_loc.u_bias_add, 0.0f);
         gl::Uniform1f(d.object_loc.u_back_off, f.car_cover + 32.0f);  // (over the wheels and the underside it covers, too)

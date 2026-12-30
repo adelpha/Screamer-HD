@@ -3626,9 +3626,13 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         const char* track;
                         uint64_t texture;  // texture_hash of the screen's material
                         float x, y, z, yaw, pitch, zoom;
+                        float shift_x = 0.0f, center_y = 100.0f;  // the projection centre (Camera)
                     };
                     static constexpr LiveScreen kScreens[] = {
                         {"MAP1", 0xe0d87cd4d81bull, 3834.0f, 405.0f, -27462.0f, 1948.0f, 1992.0f, 1.6f},  // Megaco's, at the start
+                        // the big monitor's, by the grandstand at the start: a part of a view (a photo mode picture's
+                        // box from 692,262 to 1527,760 of 1920x1080) as large as the screen
+                        {"MAP4", 0x5097d95c8ca9ull, 4145.0f, 1379.0f, -2152.0f, 1949.0f, 1872.0f, 2.178f, -72.4f, 177.0f},
                     };
                     static const scr::MaterialLibrary* screen_of = nullptr;
                     static std::string screen_track;
@@ -3661,7 +3665,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         sc.pitch = screen->pitch;
                         sc.roll = 0;
                         sc.focal = 128.0f * screen->zoom;
-                        sc.center_y = 100.0f;
+                        sc.center_y = screen->center_y;
+                        sc.shift_x = screen->shift_x;
                         screen_renderer.copy_settings(renderer3d);
                         screen_renderer.set_sink(hw_sink);
                         hw_sink->set_live_screen(screen_mat, true);

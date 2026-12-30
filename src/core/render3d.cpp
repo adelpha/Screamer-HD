@@ -185,7 +185,7 @@ void Renderer::begin(const Track& track, const Camera& cam, Framebuffer& fb, uin
     const float scale = float(h) / 200.0f;
     const float f = cam.focal * scale;
     const float fx = cam.focal * fb.unit_x();  // (across: square pixels on a wide picture)
-    const float cx = float(w) * 0.5f, cy = cam.center_y * scale;
+    const float cx = float(w) * 0.5f + cam.shift_x * fb.unit_x(), cy = cam.center_y * scale;
     plane_count_ = 0;
     auto plane = [&](float nx, float ny, float k) {
         // nx x + ny y - k (128 - z) <= 0 inside
@@ -631,7 +631,7 @@ std::array<float, 3> Renderer::ground_under(const Pose& pose, const Mat3& rot) c
         if (k < -1.0f) {
             const float scale = float(fb_->height()) / 200.0f;
             const float f = cam_->focal * scale, fx = cam_->focal * fb_->unit_x();
-            const float cx = float(fb_->width()) * 0.5f, cy = cam_->center_y * scale;
+            const float cx = float(fb_->width()) * 0.5f + cam_->shift_x * fb_->unit_x(), cy = cam_->center_y * scale;
             return {-nx / fx / k, -ny / f / k, (nx * cx / fx + ny * cy / f - nz) / k};
         }
     return {};
@@ -1417,7 +1417,7 @@ void Renderer::background_columns(const PcxImage& bck, const Camera& cam, const 
         // (ours) the panorama follows the yaw exactly, not a whole column at a time: on a
         // large picture a column is several pixels, and a slow turn showed every step
         const float offset = sky_offset(cam);
-        const float cx = float(fb.width()) * 0.5f;
+        const float cx = float(fb.width()) * 0.5f + cam.shift_x * fb.unit_x();
         const float across = fb.wide ? 1.0f / fb.unit_x() : 320.0f / float(fb.width());
         const float first = fb.wide ? offset + 160.0f - cx * across : offset;
         for (int x = 0; x < fb.width(); ++x) {
@@ -1429,7 +1429,7 @@ void Renderer::background_columns(const PcxImage& bck, const Camera& cam, const 
     if (fb.wide) {
         // square pixels: the 320 columns the original shows in the middle, more of the
         // panorama either side of them
-        const float cx = float(fb.width()) * 0.5f, across = 1.0f / fb.unit_x();
+        const float cx = float(fb.width()) * 0.5f + cam.shift_x * fb.unit_x(), across = 1.0f / fb.unit_x();
         for (int x = 0; x < fb.width(); ++x) {
             const int c = (x_offset + 160 + int(std::floor((float(x) - cx) * across))) % bck.width;
             column[size_t(x)] = c < 0 ? c + bck.width : c;
@@ -1459,7 +1459,7 @@ void Renderer::draw_background_rows(const PcxImage& bck, const Camera& cam, Fram
     // to (c ux + s uy, -s ux + c uy); each pixel looks up the panorama where it came from.
     const float s2 = std::sin(cam.roll * kAngle), c2 = std::cos(cam.roll * kAngle);
     if (tilt && s2 != 0.0f) {
-        const float cx = float(w) * 0.5f, cy = cam.center_y * scale;
+        const float cx = float(w) * 0.5f + cam.shift_x * fb.unit_x(), cy = cam.center_y * scale;
         const int yaw = int(std::lround(cam.yaw)) & 0x7ff;
         const float x_offset = cam.fine_sky ? sky_offset(cam) : float(((0x7ff - yaw) >> 1) & 0x1ff);
         // panorama columns per pixel across, and per pixel down (the turn takes place in the
@@ -1591,7 +1591,7 @@ void Renderer::draw_polygon(Geo& g, const ClipVert* in, size_t count, const Mate
     const float scale = float(fb.height()) / 200.0f;
     const float f = cam_->focal * scale;
     const float fx = cam_->focal * fb.unit_x();
-    const float cx = float(fb.width()) * 0.5f, cy = cam_->center_y * scale;
+    const float cx = float(fb.width()) * 0.5f + cam_->shift_x * fb.unit_x(), cy = cam_->center_y * scale;
     std::array<Scr, 8> s;
     for (size_t i = 0; i < n; ++i) {
         const ClipVert& v = poly[i];
@@ -1745,7 +1745,7 @@ ScreenProjection::ScreenProjection(const Camera& cam, const Framebuffer& fb) {
     ey_ = cam.y;
     ez_ = cam.z;
     const float scale = float(fb.height()) / 200.0f;
-    cx_ = float(fb.width()) * 0.5f;
+    cx_ = float(fb.width()) * 0.5f + cam.shift_x * fb.unit_x();
     cy_ = cam.center_y * scale;
     fx_ = cam.focal * fb.unit_x();
     fy_ = cam.focal * scale;

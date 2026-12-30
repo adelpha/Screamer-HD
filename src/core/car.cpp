@@ -128,7 +128,9 @@ void Car::update(const Track& track, const CarInput& in_raw, float frame_time, i
     resolve_corner_probes(track);
     apply_wall_push(track);
     wheel_ground(track);
+    const float speed_in = speed;
     update_track_heading(track);
+    if (weighty) weighty_unstick(track, speed_in);
     body_from_wheels();
 }
 
@@ -735,6 +737,60 @@ void Car::weighty_wall() {
         skid = 0.0f;
         if (spin_state == 0) drift_angle = 0.0f;
     }
+}
+
+void Car::weighty_unstick(const Track& track, float speed_in) {
+    // (ours, WEIGHTY) The road's edge is made of pieces, and where they bend or meet in a corner the
+    // car could stay for good: the wall takes each frame what the engine gave, and the turn towards
+    // the track's way is over while that way still points into the wall. After kStuckTime at the
+    // wall with the throttle open and hardly moving, the driver finds the way out: the heading
+    // nearest to the track's that has road in front, and the wall takes no more speed.
+    since_wall = wall_contact ? 0.0f : since_wall + dt_;
+    if (since_wall > impacts::kStuckApart || speed > impacts::kStuckSpeed || crash_state != 0 || spin_state != 0) {
+        stuck_time = 0.0f;
+        return;
+    }
+    if (throttle <= 0.0f) return;
+    stuck_time += dt_;
+    if (stuck_time < impacts::kStuckTime) return;
+    const double half = std::abs(track_width) * 0.5 + impacts::kBodyMargin;
+    // how far there is road ahead, for the car's middle and (from its nose on) its sides
+    auto clear = [&](double heading) {
+        const double s = std::sin(heading), c = std::cos(heading);
+        for (int d = impacts::kEscapeStep; d <= impacts::kEscapeLook; d += impacts::kEscapeStep)
+            for (const int side : {0, -1, 1}) {
+                if (side != 0 && d < -probe[0].local_z) continue;
+                const double across = side * half;
+                if (!ground_query(track, pos_x + chop(s * d + c * across), pos_z + chop(-c * d + s * across), true)) return d - impacts::kEscapeStep;
+            }
+        return impacts::kEscapeLook;
+    };
+    double way = track_heading;
+    int most = -1;
+    for (int i = 0; i <= 2 * impacts::kEscapeTurns && most < impacts::kEscapeLook; ++i) {
+        // 0, then one step to each side, two steps, ...: of the same turn, the nearer to the car's heading first
+        const double turn = double((i + 1) / 2) * kPi / impacts::kEscapeTurns;
+        const double near_side = std::remainder(double(yaw) - double(track_heading), double(kTwoPi)) < 0.0 ? -1.0 : 1.0;
+        const double heading = double(track_heading) + ((i & 1) != 0 ? near_side : -near_side) * turn;
+        const int room = clear(heading);
+        if (room > most) most = room, way = heading;
+    }
+    const double d = std::remainder(way - double(yaw), double(kTwoPi));
+    yaw_rate = float(std::clamp(d * impacts::kWallAlign, -impacts::kEscapeTurnMax, impacts::kEscapeTurnMax));
+    speed = std::max(speed, speed_in);
+    if (!wall_contact) return;
+    // Where roads part, the nearest piece of edge can be the other road's, and it pushes the car
+    // back along its own: not that way, but off the side that touches.
+    const double s = std::sin(way), c = std::cos(way);
+    const double back = double(wall_push_x) * s - double(wall_push_z) * c;
+    if (back >= 0.0) return;
+    const int side = int(probe[0].hit) + int(probe[1].hit) - int(probe[2].hit) - int(probe[3].hit);  // (> 0: its left)
+    const double off = side > 0 ? impacts::kEscapeAside : side < 0 ? -impacts::kEscapeAside : 0.0;
+    const int x = pos_x + chop(c * off - back * s), z = pos_z + chop(s * off + back * c);
+    if (!ground_query(track, x, z, true)) return;
+    pos_x = x;
+    pos_z = z;
+    wheel_ground(track);
 }
 
 void Car::update_bumpers() {
