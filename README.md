@@ -19,7 +19,7 @@ reproduced bit for bit, so the original's replay files play back identically.
 > This is an unofficial fan project, not affiliated with or endorsed by the
 > owners of Screamer. No licence is granted; see the [disclaimer](#disclaimer).
 
-Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
+Version **1.2.1** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 
 # Screenshots
 
@@ -68,6 +68,7 @@ The software renderer:
 
 ## Contents
 
+- [What's new in 1.2.1](#whats-new-in-121)
 - [What's new in 1.2](#whats-new-in-12)
 - [Features](#features)
 - [System requirements](#system-requirements)
@@ -111,6 +112,13 @@ The software renderer:
 - [Credits and third-party licences](#credits-and-third-party-licences)
 
 ---
+
+## What's new in 1.2.1
+
+- **Laptops with two graphics chips**: the game asks the NVIDIA or AMD driver for the fast one.
+- **F11** also shows the graphics card in use and the resolution, and F12 screenshots now include it.
+- **OPTIONS > VIDEO > ADVANCED has no API line any more.** Its DIRECT3D also meant the software renderer. The
+  game uses OpenGL, and Direct3D by itself where there is no OpenGL 3.3.
 
 ## What's new in 1.2
 
@@ -213,7 +221,7 @@ game always steps at its own fixed rate.
 
 ## Installing
 
-1. **Download** `ScreamerHD-1.2-win64.zip` from the release page and unzip it anywhere, for
+1. **Download** `ScreamerHD-1.2.1-win64.zip` from the release page and unzip it anywhere, for
    example `C:\Games\ScreamerHD`.
 2. **Copy your own Screamer files** (required) into the `SCREAMER` folder inside it, so that it looks like
    this:
@@ -309,7 +317,7 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 | F9 / Shift+F9 | Next / previous view distance |
 | F10 | Mipmaps on/off |
 | F11 | The profiler: the graphics card in use, the resolution, frame graph, frames a second and what takes the time |
-| F12 | Save a screenshot to `Pictures\Screamer` |
+| F12 | Save a screenshot to `Pictures\Screamer` (with the profiler, if it shows) |
 | Esc | End the race (asks PLAY AGAIN?) / leave the panel / leave a replay |
 
 Photo mode (F8): W/S forward and back, A/D sideways, E or Space up, Q or C down, arrow keys
