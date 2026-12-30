@@ -6,7 +6,7 @@ original game's data at any resolution, in widescreen, with gamepads and modern 
 drives exactly like the original. Car physics, collisions, CPU cars and input timing are
 reproduced bit for bit, so the original's replay files play back identically.
 
-> **No game data is included.** You need your own copy of Screamer (the DOS CD, or the GOG
+> **The game itself is not included.** You need your own copy of Screamer (the DOS CD, or the GOG
 > or Steam release). This is an unofficial fan project, not affiliated with or endorsed by the
 > owners of Screamer. No licence is granted; see the [disclaimer](#disclaimer).
 

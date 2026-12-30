@@ -7,8 +7,7 @@
   files from SCREAMER\ when they are there), checks that no binary needs the Visual C++
   redistributable, and zips the game with README.md, the third-party licences and the custom
   textures and models of -Textures. The original game's files stay out: the zip's file list is
-  checked against what we put there. (The textures folder also holds copies of game textures
-  as they were: a texture in it is drawn as a custom one, so leaving them out changes the picture.)
+  checked against what we put there.
 .PARAMETER Textures
   The custom textures and models to pack ('': none, only the folder's README.txt).
 .EXAMPLE
