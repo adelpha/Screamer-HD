@@ -783,6 +783,25 @@ std::string builtin_pure_edits(const std::string& track) {
     return {};
 }
 
+int write_missing_configs(const std::string& dir) {
+    namespace fs = std::filesystem;
+    int written = 0;
+    for (const auto& p : kPatches) {
+        const std::string name = p.name;
+        if (name.empty()) continue;
+        const fs::path to = name.rfind("MAP", 0) == 0 ? fs::path(dir) / "TRACKS" / (name + "_PURE.TXT") : fs::path(dir) / (name + ".TXT");
+        std::error_code ec;
+        if (fs::exists(to, ec) || ec) continue;
+        fs::create_directories(to.parent_path(), ec);
+        std::ofstream out(to, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(p.bytes), std::streamsize(p.size));
+        out.close();
+        if (out) ++written;
+        else fs::remove(to, ec);  // (not half a file: it would be kept)
+    }
+    return written;
+}
+
 namespace {
 // Whether a face is drawn as road (TrackMesh::kRoad: a road placement's face that faces up or
 // down) or as a painted line (Face::strip).

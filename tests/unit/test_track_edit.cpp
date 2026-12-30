@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 
 // The edit mode's corner moves (core/track_edit.h) on a made-up track: two square road
 // pieces end to end, the second 150 units to the side, too far for the automatic welding.
@@ -770,4 +772,31 @@ TEST_CASE("track edits: MAP3's kerbs closed behind (backs)") {
     REQUIRE(e.toggle_backs(&why, &on));
     CHECK(!on);
     CHECK(count(23 * 16) == sides);
+}
+
+TEST_CASE("settings files: written where missing, left alone where there") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "screamer_missing_configs";
+    fs::remove_all(dir);
+    const auto text = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    CHECK(scr::write_missing_configs(dir.string()) == 8);
+    for (const char* f : {"LIGHTS.TXT", "SSAO.TXT", "SUNS.TXT"}) CHECK(!text(dir / f).empty());
+    for (const char* t : {"MAP1H", "MAP2H", "MAP3H", "MAP4H", "MAP5H"}) {
+        CHECK(text(dir / "TRACKS" / (std::string(t) + "_PURE.TXT")) == scr::builtin_pure_edits(t));
+        CHECK(!scr::builtin_pure_edits(t).empty());
+    }
+    CHECK(text(dir / "SSAO.TXT").rfind("on ", 0) == 0);
+    // the player's own stays, even an empty one; a missing one comes back
+    std::ofstream(dir / "SUNS.TXT") << "MAP1 0 1 0 1\n";
+    std::ofstream(dir / "LIGHTS.TXT").close();
+    fs::remove(dir / "TRACKS" / "MAP3H_PURE.TXT");
+    const std::string mine = text(dir / "SUNS.TXT");
+    CHECK(scr::write_missing_configs(dir.string()) == 1);
+    CHECK(text(dir / "SUNS.TXT") == mine);
+    CHECK(text(dir / "LIGHTS.TXT").empty());
+    CHECK(text(dir / "TRACKS" / "MAP3H_PURE.TXT") == scr::builtin_pure_edits("MAP3H"));
+    fs::remove_all(dir);
 }

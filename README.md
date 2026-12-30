@@ -10,7 +10,7 @@ reproduced bit for bit, so the original's replay files play back identically.
 > or Steam release). This is an unofficial fan project, not affiliated with or endorsed by the
 > owners of Screamer. No licence is granted; see the [disclaimer](#disclaimer).
 
-Version **1.1** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
+Version **1.2** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 
 # Screenshots
 <p align="center">
@@ -70,7 +70,10 @@ Version **1.1** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
   joints, no cracks between road pieces, the sky follows the camera's roll, obstacles stand on
   the road, smooth turning at high resolutions. Each one can be switched back to the original
   look.
-- **Fast multi-core software renderer** with SSE2 and AVX2 builds of its pixel filler.
+- **Hardware renderer** (OpenGL, the default): real-time lighting and soft shadows, reflections,
+  rain, bloom, and custom textures and models, which come with the release.
+- **Fast multi-core software renderer** with SSE2 and AVX2 builds of its pixel filler, for the
+  original's look (OPTIONS > VIDEO > RENDER SOFTWARE).
 - **Sound**: the original's sound effects and announcer, CD music played straight from the CD
   image or from the CD's tracks ripped to MP3/FLAC/OGG/WAV, or the original's MIDI music through an emulated OPL3 (Sound Blaster 16) chip and a
   port of HMI's own MIDI driver. Separate volumes for announcer, engine, effects, rain and music.
@@ -87,20 +90,20 @@ Version **1.1** · Windows 10/11 (64-bit) · built on [SDL3](https://libsdl.org)
 | OS | **Windows 10 or 11, 64-bit** | Windows 7 SP1 and 8.1 (64-bit) should work (SDL3 and the runtime support them) but are untested; Windows 7 needs its Platform Update for Direct3D 11, or `--renderer opengl`. No Visual C++ redistributable is needed. |
 | CPU | **Any x86-64 (64-bit) processor** | Every 64-bit x86 CPU has **SSE2**, which is all the game needs. |
 | CPU extensions | **AVX2 optional** | With AVX2 (Intel Haswell / 2013 and later, AMD Excavator / Zen and later) the renderer's pixel filler processes 8 pixels at a time instead of 4, which makes high resolutions noticeably faster. The picture is exactly the same either way; AVX2 is detected at start-up. |
-| Cores | 2 or more recommended | The 3D view is drawn on every CPU thread. The game logic itself is tiny. |
-| Graphics | Any GPU with Direct3D 11, Vulkan or OpenGL | The 3D scene is drawn by the CPU; the GPU only scales and shows the finished picture. At 4K and above a fast CPU matters more than the GPU. |
+| Cores | 2 or more recommended | The software renderer draws on every CPU thread. The game logic itself is tiny. |
+| Graphics | A GPU with OpenGL 3.3 for the hardware renderer | The defaults are the highest quality: on a modest GPU lower AA, REFLECTIONS, HEADLIGHT SHADOWS or RES first. RENDER SOFTWARE draws the 3D scene on the CPU, and any GPU with Direct3D 11, Vulkan or OpenGL shows it. |
 | Sound | Any sound device | Optional (`--mute`). |
 | Disk | About 10 MB for the program | Plus your Screamer install, and its CD image or ripped music tracks if you want CD music. |
 | Game | **Your own copy of Screamer** | DOS CD (full install), GOG or Steam. |
 
-As a rough guide, 1080p at 60+ fps works on any recent quad-core CPU; 4K at high refresh rates
+As a rough guide for the software renderer, 1080p at 60+ fps works on any recent quad-core CPU; 4K at high refresh rates
 wants a modern 6- to 8-core CPU with AVX2. Lower the resolution or view distance in
 OPTIONS > VIDEO if it does not keep up. The driving is unaffected either way, because the
 game always steps at its own fixed rate.
 
 ## Installing
 
-1. **Download** `ScreamerHD-1.1-win64.zip` from the release page and unzip it anywhere, for
+1. **Download** `ScreamerHD-1.2-win64.zip` from the release page and unzip it anywhere, for
    example `C:\Games\ScreamerHD`.
 2. **Copy your Screamer files** into the `SCREAMER` folder inside it, so that it looks like
    this:
@@ -432,7 +435,7 @@ as in the dry. OPTIONS > VIDEO > ADVANCED > RAIN turns it off. A track's line in
 #### Ambient occlusion (SSAO)
 
 The hardware renderer can darken the track where what is round it hides it: the ground under
-trees, the foot of walls and kerbs. It is off unless turned on. **F7** (in a race or in photo
+trees, the foot of walls and kerbs. It is on to begin with. **F7** (in a race or in photo
 mode) shows its settings over the picture: `[` and `]` pick a line, `-` and `=` change it
 (Shift more, Ctrl less). The lines: SSAO on or off; RADIUS, how far round each point is looked
 at (in the track's units: the road is about 2000 to 4000 across); STRENGTH, how much it darkens;
@@ -448,7 +451,7 @@ and BACK TO THE DEFAULTS. They are kept in `SSAO.TXT` beside `CHOICE.DAT`. On th
 With the hardware renderer the cars reflect the world: a cube of the track around the player's
 car is drawn on the graphics card (all six faces every picture; larger with HIGH) and every
 car samples it, strongest in the glass, less in the paint and least in the wheels; the car select
-shows a studio instead (a `studio.png` in the textures folder replaces it: all round in one picture twice as wide as high, straight up along its top edge). HIGHLIGHTS adds the sun's on top. No sky shows where its sun is:
+shows a studio instead (a `studio.png` in the textures folder replaces it: all round in one picture twice as wide as high, straight up along its top edge). The sun's highlights come on top. No sky shows where its sun is:
 in photo mode (F8) **N** puts it where the camera looks (so it can be matched to the shadows
 painted on the buildings); it is kept per track in SUNS.TXT beside CHOICE.DAT.
 
@@ -655,20 +658,20 @@ All sound is mixed in software at 44.1 kHz stereo and played through SDL3.
 The menus are the original's 3D menus, rebuilt. New pages:
 
 - **OPTIONS > SOUND**: ANNOUNCER, ENGINE, EFFECTS, RAIN, MUSIC volumes; CD MUSIC / MIDI MUSIC.
-- **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, DETAIL, RENDER (SOFTWARE/HARDWARE:
+- **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, RENDER (SOFTWARE/HARDWARE:
   the 3D view drawn by the CPU or on the graphics card with OpenGL); ADVANCED: VSYNC,
   FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, API (DIRECT3D/OPENGL: how the picture reaches
   the screen; switching makes the window again), and for the hardware renderer FILTER
   (NEAREST/BILINEAR/TRILINEAR), ANISO (OFF to 16X), AA (OFF/2X/4X/8X), FADE (DITHER/FOG), and
   SCALE (SHARP/PIXEL/SMOOTH: how a picture smaller than the window is enlarged) and TEXTURES
   (ORIGINAL/CUSTOM: replacement textures, see above), REFLECTIONS (OFF/LOW/HIGH: the scene round
-  the player's car reflected in the cars' paint, glass and wheels) HIGHLIGHTS (OFF/ON: the
-  sun on them), HEADLIGHT SHADOWS (OFF/OWN CAR/NEAR 2/NEAR 4/ALL: your own, also the nearest 2 or 4 cars', or all) and HEADLIGHT QUALITY
+  the player's car reflected in the cars' paint, glass and wheels, with the
+  sun's highlights), HEADLIGHT SHADOWS (OFF/OWN CAR/NEAR 2/NEAR 4/ALL: your own, also the nearest 2 or 4 cars', or all) and HEADLIGHT QUALITY
   (LOW/MEDIUM/HIGH; both MAP4 only). Pages with more than six lines scroll.
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
 
-DETAIL works as in the original: LOW loads the low-detail track and has no moving scenery;
-MID and HI load the high-detail track.
+The original's DETAIL option is gone: the tracks are always the high-detail ones, with their
+moving scenery. WIDESCREEN OFF keeps the picture 4:3, and RES then offers only 4:3 sizes.
 
 ### Saved files
 
@@ -678,8 +681,13 @@ Everything is kept in `%APPDATA%\ScreamerHD\`:
 |---|---|
 | `CHOICE.DAT` | The original's settings file (car, track, name, records, unlocks, options), with our SOUND and VIDEO settings appended. The DOS game can still read the original part. |
 | `CONTROLS.INI` | Key and controller bindings, rumble, chosen pad (plain text). |
+| `SUNS.TXT`, `LIGHTS.TXT`, `SSAO.TXT` | Each track's sun and light, the floodlights, and the ambient occlusion's settings (see above). |
+| `TRACKS\` | The tracks' reworked geometry, and your own edits of it. |
 | `REPLAYS\` | Replays of record races (`REPLAY<track><n>.RPL`). |
 | `MAPn.ATK` | Time Attack ghosts, in the original's format. |
+
+`SUNS.TXT`, `LIGHTS.TXT`, `SSAO.TXT` and the files of `TRACKS` are written at the start where they
+are missing, and never touched where they are there: delete one to have the original back.
 
 Screenshots (F12) go to `Pictures\Screamer\`. Command-line options override the saved settings
 for that run only.
@@ -697,16 +705,16 @@ settings for that run.
 | `--fullscreen` / `--windowed` | Borderless fullscreen or a window (default: as OPTIONS > VIDEO). |
 | `--size WxH` | Window size. |
 | `--render-size WxH` | Internal resolution of the 3D view (e.g. `1920x1080`). |
-| `--aspect MODE` | `4:3` (default), `wide` (widescreen), `stretch` or `square`. |
+| `--aspect MODE` | `4:3`, `wide` (widescreen), `stretch` or `square` (default: as OPTIONS > VIDEO > WIDESCREEN, which starts on). |
 | `--ui low\|high\|auto` | HUD and menu graphics: 320x200, 640x400, or auto (640x400 from 400 lines). |
 | `--vsync on\|off` | Wait for the display's refresh (default on). |
 | `--frame-limit N` | At most N pictures a second (0: no limit). |
 | `--view-distance X` | Times the original's draw distance (1-8; 0: no limit; default 2). |
-| `--detail high\|low` | High- or low-detail track files. |
 | `--level N` | Opponent level 0-4 (default 1). |
 | `--renderer NAME` | SDL renderer: `direct3d11`, `direct3d12`, `vulkan`, `opengl`, `software`, `gpu`. |
-| `--renderer3d software\|hardware` | The 3D view drawn by the CPU (default) or on the graphics card with OpenGL (OPTIONS > VIDEO > RENDER). |
-| `--video-api sdl\|opengl` | The picture through SDL's renderer (default) or the game's own OpenGL 3.3 context (OPTIONS > VIDEO > ADVANCED > API). |
+| `--renderer3d software\|hardware` | The 3D view drawn by the CPU or on the graphics card with OpenGL (default: as OPTIONS > VIDEO > RENDER, which starts on HARDWARE). |
+| `--depth original\|pure` | What covers what on the tracks: the original's drawing order, or depth alone, with the reworked track geometry (default: `pure` with the hardware renderer, `original` in software). |
+| `--video-api sdl\|opengl` | The picture through SDL's renderer or the game's own OpenGL 3.3 context (default: as OPTIONS > VIDEO > ADVANCED > API, which starts on OPENGL). |
 | `--textures on\|off\|DIR` | Replacement textures from the `textures` folder beside the program, or from DIR (hardware renderer; OPTIONS > VIDEO > ADVANCED > TEXTURES). |
 | `--threads N` | Threads drawing the 3D view (default: all CPU threads). |
 | `--mute` | No sound at all. |
@@ -770,8 +778,8 @@ settings for that run.
 - **Multiplayer** (IPX network and serial link) is not supported; NETWORK GAME shows a notice.
 - **Only Windows** builds are provided. The code uses SDL3 throughout, but other platforms have
   not been built or tested.
-- **High refresh rates at very high resolutions** depend on the CPU, since the 3D scene is
-  drawn in software. A GPU renderer is planned for a later version.
+- **The first race on a track** with LIGHTING REALTIME works out its lamps' light, which takes a
+  while (Esc skips it); it is kept for the next time.
 - Some odd-looking things on tracks (seams, small gaps in the scenery) are in the original
   track data and are drawn as the original does.
 - The game files have only been tested with the DOS CD version; the GOG/Steam layout (with
@@ -865,12 +873,12 @@ in a few scenarios so they implemented some clever solutions (hacks) to improve 
 maintaining framerate. The solutions they came up with are not perfect, but in 320x200 and 640x400
 it didn't really matter. It matters more now.
 
-**Q: Why only a software renderer?**
+**Q: Why did version 1 have only a software renderer?**
 
 A: I was intrigued by how far performance could be pushed with a software rendering solution.
 The answer is: pretty far on modern hardware! I also wanted to focus on it being stable and 
-feature-complete before moving onto changing its visuals significantly. Having said that, the 
-next version is planned to ship with a hardware renderer.
+feature-complete before moving onto changing its visuals significantly. The
+hardware renderer came with version 1.2.
 
 **Q: Was the original software renderer that bad?**
 
@@ -886,8 +894,9 @@ any other rights holder.
 - **Screamer**, its name, program and data (graphics, tracks, cars, sound, music, text) are
   the property of their owners: Graffiti / Virgin Interactive and their successors. The MIDI
   music driver reproduced here is the work of HMI and remains theirs.
-- **No game data is included** in this repository or in the release downloads. You need your
-  own legally obtained copy of Screamer to play.
+- **The game itself is not included** in this repository or in the release downloads. You need your
+  own legally obtained copy of Screamer to play. The release's `textures` folder holds reworked
+  versions of some of the game's textures, whose originals remain their owners'.
 - Parts of this program are a reconstruction of the original program's behaviour, made for
   preservation and so that owners of the game can play it on modern systems.
 - **No licence is granted.** All rights are reserved; this code is not offered under an open

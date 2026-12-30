@@ -67,7 +67,7 @@ TEST_CASE("menu: main page letters, options and the normal game flow") {
         }
     CHECK(letters == 55);  // spaces are blocks too (an empty frame)
     CHECK(m.brightness == 1.0f);
-    // Options > Video: HI DETAIL cycles to LOW DETAIL
+    // Options > Video: DISTANCE steps from 2X to 2.5X, and there is no DETAIL
     scr::MenuKeys down;
     down.down = true;
     for (int i = 0; i < 4; ++i) {
@@ -87,14 +87,15 @@ TEST_CASE("menu: main page letters, options and the normal game flow") {
     run(m, 1, enter);
     CHECK(m.page == scr::Menu::kVideoPage);
     run(m, 60);
-    for (int i = 0; i < 4; ++i) {
+    CHECK(m.pages[scr::Menu::kVideoPage].size() == 6);
+    for (int i = 0; i < 3; ++i) {
         run(m, 1, down);
         run(m, 1);
     }
     run(m, 1, enter);
     run(m, 30);
-    CHECK(m.pages[scr::Menu::kVideoPage][scr::Menu::kDetailLine].value == 0);  // LOW DETAIL
-    CHECK(m.save_choice().get(0x00c) == 0);
+    CHECK(m.video().view_distance == 2.5f);
+    CHECK(m.save_choice().get(0x00c) == 2);  // (always HI DETAIL)
     // Back to the main page and into a normal game: name, track, car, race
     scr::MenuKeys esc;
     esc.esc = true;
@@ -133,7 +134,6 @@ TEST_CASE("menu: main page letters, options and the normal game flow") {
     CHECK(m.race->map == 2);
     CHECK(m.race->car == 0);
     CHECK(m.race->laps == 3);
-    CHECK(!m.race->high_detail);
     CHECK(m.race->name == "BAA");
 }
 
@@ -353,8 +353,8 @@ TEST_CASE("menu: CHOICE.DAT keeps our volumes after the original's bytes") {
     }
     d = {};
     REQUIRE(d.load(path.string()));
-    CHECK(d.video.headlight_shadows == 1);  // (nor the headlights' shadows: the defaults)
-    CHECK(d.video.headlight_quality == 1);
+    CHECK(d.video.headlight_shadows == 4);  // (nor the headlights' shadows: the defaults)
+    CHECK(d.video.headlight_quality == 2);
     CHECK(d.video.bloom);
     CHECK(d.video.rain);  // (nor the rain: on, at full volume)
     CHECK(d.rain_volume == 10);
@@ -403,7 +403,7 @@ TEST_CASE("menu: OPTIONS > SOUND sets the volumes and the music source") {
     for (int i = 0; i < 4; ++i) press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.enter = true; });  // OPTIONS
     REQUIRE(m.page == 1);
-    // DIFFICULTY, LAPS, VIDEO (with the DETAIL), SOUND (in place of SPEECH and MUSIC), CONTROLS,
+    // DIFFICULTY, LAPS, VIDEO, SOUND (in place of SPEECH and MUSIC), CONTROLS,
     // COLLISIONS, VIEW RECORDS
     CHECK(m.pages[1].size() == 7);
     // COLLISIONS steps with left and right too, not only Enter
@@ -526,7 +526,14 @@ TEST_CASE("menu: OPTIONS > VIDEO and its settings in CHOICE.DAT") {
     auto a = load_menu();
     REQUIRE(a.has_value());
     scr::Menu m(*a);
+    // (the settings of a first start)
     scr::VideoSettings v;
+    CHECK(m.video() == v);
+    CHECK((v.fullscreen && v.widescreen && v.width == 0 && v.view_distance == 2.0f && v.hardware && v.opengl && v.shadows && v.lighting == 1));
+    CHECK((v.vsync && v.frame_limit == 0 && !v.lod && v.mipmaps && v.filter == 2 && v.aniso == 4 && v.msaa == 3 && !v.fog));
+    CHECK((v.scaling == 0 && v.textures && v.reflections == 2 && v.bloom && v.headlight_shadows == 4));
+    CHECK((v.headlight_quality == 2 && v.rain));
+    v.fullscreen = v.hardware = v.opengl = false;
     v.widescreen = true;
     v.width = 2560;
     v.height = 1440;
@@ -561,7 +568,6 @@ TEST_CASE("menu: OPTIONS > VIDEO and its settings in CHOICE.DAT") {
     press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.right = true; });  // DISTANCE MAX wraps to 1X
     CHECK(m.video().view_distance == 1.0f);
-    press([](scr::MenuKeys& k) { k.down = true; });
     press([](scr::MenuKeys& k) { k.down = true; });
     CHECK(!m.video().hardware);
     press([](scr::MenuKeys& k) { k.enter = true; });  // RENDER HARDWARE

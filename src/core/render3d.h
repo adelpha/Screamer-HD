@@ -208,12 +208,12 @@ struct TrackMesh;
 // (ours) The hardware renderer's SSAO: the track darkened where what is round it hides it.
 struct SsaoSettings {
     bool on = false;
-    float radius = 600.0f;      // how far round each point is looked at (world units)
-    float strength = 0.9f;      // how much it darkens (0..1)
-    float power = 1.5f;         // the occlusion to this power: higher, darker in the corners
+    float radius = 400.0f;      // how far round each point is looked at (world units)
+    float strength = 0.8f;      // how much it darkens (0..1)
+    float power = 1.0f;         // the occlusion to this power: higher, darker in the corners
     float bias = 12.0f;         // what is less than this nearer does not count (world units): no self-shadowing on flat ground
-    float reach = 30000.0f;     // none past this distance (faded out from 60% of it)
-    float keep_bright = 0.7f;   // how much the bright pixels (lamps, lit windows) are spared (0..1)
+    float reach = 70000.0f;     // none past this distance (faded out from 60% of it)
+    float keep_bright = 0.8f;   // how much the bright pixels (lamps, lit windows) are spared (0..1)
     int samples = 16;           // per pixel (4..64)
     bool show = false;          // the occlusion alone, in grey: for tuning
     bool operator==(const SsaoSettings&) const = default;

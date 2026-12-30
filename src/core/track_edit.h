@@ -119,6 +119,11 @@ void apply_track_edits(Track& t, const std::vector<std::vector<VertexShift>>& ba
 // The pure edits built in for a track file ("MAP2H"), or empty.
 std::string builtin_pure_edits(const std::string& track);
 
+// (ours) Writes the built-in LIGHTS.TXT, SSAO.TXT, SUNS.TXT and TRACKS\MAPnH_PURE.TXT into dir
+// (the folder of CHOICE.DAT) where they are missing. A file that is there is never touched.
+// Returns how many were written.
+int write_missing_configs(const std::string& dir);
+
 // The edits that change how the road looks: its driven surface (the faces TrackMesh marks kRoad)
 // or its painted lines (Face::strip). For a track as load_track made it (no edits applied).
 // ops: one per edits.ops (copies, turns and tiling: of a placement with such faces).

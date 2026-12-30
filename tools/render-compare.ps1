@@ -35,7 +35,6 @@ $scenes['original_size']     = @('--scene', 'drive', '--track', 'MAP3', '--hold'
 $scenes['no_view_limit']     = @('--scene', 'drive', '--track', 'MAP4', '--hold', 'accel', '--frames', '200', '--render-size', $big, '--view-distance', '0', '--capture-every', '20')
 $scenes['near_view_lod']     = @('--scene', 'drive', '--track', 'MAP5', '--hold', 'accel', '--frames', '300', '--render-size', '801x500', '--view-distance', '1', '--lod', '--capture-every', '15')
 $scenes['flat']              = @('--scene', 'drive', '--track', 'MAP6', '--hold', 'accel', '--frames', '200', '--render-size', '640x400', '--flat', '--capture-every', '20')
-$scenes['low_detail']        = @('--scene', 'drive', '--track', 'MAP1', '--detail', 'low', '--hold', 'accel', '--frames', '200', '--render-size', '1001x626', '--capture-every', '20')
 $scenes['mirror_updown']     = @('--scene', 'drive', '--track', 'MAP1', '--hold', 'accel,right', '--frames', '200', '--render-size', '802x501', '--race-options', '0x30', '--capture-every', '20')
 foreach ($v in 0, 1, 3) {
     $scenes["view$v"] = @('--scene', 'drive', '--track', 'MAP2', '--view', "$v", '--hold', 'accel', '--frames', '300', '--render-size', '1283x802', '--capture-every', '25')

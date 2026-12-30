@@ -54,7 +54,7 @@ enum : int {
     kTxVsyncOn, kTxFpsLimit, kTxFarModels, kTxFarModelsSimple, kTxMipmaps, kTxMipmapsOn, kTxAdvanced,
     kTxControls, kTxKeyboard, kTxController, kTxRumble, kTxRumbleOn, kTxPad, kTxDefaults, kTxApi, kTxApiOpenGl, kTxRenderer, kTxRendererHw,
     kTxFilter, kTxFilter1, kTxFilter2, kTxAniso, kTxAniso1, kTxAniso2, kTxAniso3, kTxAniso4, kTxAa, kTxAa1, kTxAa2, kTxAa3,
-    kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxSpec, kTxSpecOn, kTxDepth, kTxDepthPure, kTxShadows, kTxShadowsSoft,
+    kTxFade, kTxFadeFog, kTxScale, kTxScale1, kTxScale2, kTxTextures, kTxTexturesOwn, kTxRefl, kTxRefl1, kTxRefl2, kTxShadows, kTxShadowsSoft,
     kTxLighting, kTxLightingOn, kTxLightingLamps, kTxBloom, kTxBloomOn,
     kTxHeadShadows, kTxHeadShadowsOwn, kTxHeadShadows2, kTxHeadShadows4, kTxHeadShadowsAll,
     kTxHeadQuality, kTxHeadQuality1, kTxHeadQuality2, kTxCollisions, kTxCollisionsWeighty, kTxRain, kTxRainOn, kTxRainVolume,
@@ -69,8 +69,8 @@ const char* const kOwnTexts[] = {"SOUND", "ANNOUNCER", "ENGINE", "EFFECTS", "MUS
                                  "ANISO 4X", "ANISO 8X", "ANISO 16X", "AA OFF", "AA 2X", "AA 4X", "AA 8X",
                                  "FADE DITHER", "FADE FOG", "SCALE SHARP", "SCALE PIXEL", "SCALE SMOOTH",
                                  "TEXTURES ORIGINAL", "TEXTURES CUSTOM", "REFLECTIONS OFF", "REFLECTIONS LOW",
-                                 "REFLECTIONS HIGH", "HIGHLIGHTS OFF", "HIGHLIGHTS ON", "DEPTH ORIGINAL", "DEPTH PURE",
-                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS ONLY",
+                                 "REFLECTIONS HIGH",
+                                 "SHADOWS ORIGINAL", "SHADOWS SOFT", "LIGHTING ORIGINAL", "LIGHTING REALTIME", "LIGHTING LAMPS DEBUG",
                                  "BLOOM OFF", "BLOOM ON",
                                  "HEADLIGHT SHADOWS OFF", "HEADLIGHT SHADOWS OWN CAR", "HEADLIGHT SHADOWS NEAR 2",
                                  "HEADLIGHT SHADOWS NEAR 4", "HEADLIGHT SHADOWS ALL", "HEADLIGHT QUALITY LOW",
@@ -86,7 +86,7 @@ constexpr int kFpsSteps[] = {0, 30, 60, 75, 120, 144, 165, 240};
 std::vector<std::vector<Menu::Entry>> default_pages() {
     return {
         {{0, 0, 0, 0}, {1, 1, 0, 0}, {2, 2, 0, 0}, {3, 3, 0, 0}, {4, 4, 0, 0}},
-        // (ours: the original's DETAIL line went to VIDEO, and its SPEECH ON/OFF and MUSIC ON/OFF
+        // (ours: the original's DETAIL line is gone, its HI always, and its SPEECH ON/OFF and MUSIC ON/OFF
         // lines (texts 17, 19) gave way to SOUND, the volume page, where a volume of 0 does the same)
         {{8, 1234, 1, 2}, {13, 1234, 0, 3}, {kOwnText + kTxVideo, kActionVideo, 0, 0}, {kOwnText, kActionSound, 0, 0},
          {kOwnText + kTxControls, kActionControls, 0, 0},
@@ -103,34 +103,31 @@ std::vector<std::vector<Menu::Entry>> default_pages() {
          {kOwnText + 4, kActionVolume, kVolumeMax, kVolumeMax},
          {kOwnText + 5, 1234, 0, 1}},  // CD MUSIC / MIDI MUSIC
         // 8 (ours) VIDEO and 9 its ADVANCED page (the lines in the order of Menu::VideoLine)
-        {{kOwnText + kTxFullscreen, 1234, 0, 1},
-         {kOwnText + kTxWidescreen, 1234, 0, 1},
+        {{kOwnText + kTxFullscreen, 1234, 1, 1},
+         {kOwnText + kTxWidescreen, 1234, 1, 1},
          {kOwnText + kTxResolution, kActionChoice, 0, 0},
          {kOwnText + kTxDistance, kActionChoice, 2, int(std::size(kViewSteps)) - 1},
-         {5, 1234, 2, 2},  // MENU.TXT's LOW / MID / HI DETAIL
-         {kOwnText + kTxRenderer, 1234, 0, 1},  // the 3D view in software or on the graphics card
+         {kOwnText + kTxRenderer, 1234, 1, 1},  // the 3D view in software or on the graphics card
          {kOwnText + kTxAdvanced, kActionAdvanced, 0, 0}},
         {{kOwnText + kTxVsync, 1234, 1, 1},
          {kOwnText + kTxFpsLimit, kActionChoice, 0, int(std::size(kFpsSteps)) - 1},
          {kOwnText + kTxFarModels, 1234, 0, 1},
          {kOwnText + kTxMipmaps, 1234, 1, 1},
-         {kOwnText + kTxApi, 1234, 0, 1},  // how the picture reaches the screen: SDL's renderer or OpenGL
+         {kOwnText + kTxApi, 1234, 1, 1},  // how the picture reaches the screen: SDL's renderer or OpenGL
          // the hardware renderer's: texture filter, anisotropic filtering, multisampling, the
          // view distance's fade; and how the picture is scaled up to the window
-         {kOwnText + kTxFilter, 1234, 0, 2},
-         {kOwnText + kTxAniso, 1234, 0, 4},
-         {kOwnText + kTxAa, 1234, 0, 3},
+         {kOwnText + kTxFilter, 1234, 2, 2},
+         {kOwnText + kTxAniso, 1234, 4, 4},
+         {kOwnText + kTxAa, 1234, 3, 3},
          {kOwnText + kTxFade, 1234, 0, 1},
          {kOwnText + kTxScale, 1234, 0, 2},
          {kOwnText + kTxTextures, 1234, 1, 1},  // replacement textures (core/texture_pack.h)
          {kOwnText + kTxRefl, 1234, 2, 2},      // the cars' reflections (video::Quality)
-         {kOwnText + kTxSpec, 1234, 1, 1},      // the sun's highlights on them
-         {kOwnText + kTxDepth, 1234, 0, 1},     // Renderer::set_pure_depth
          {kOwnText + kTxShadows, 1234, 1, 1},   // soft shadows (video::Quality)
-         {kOwnText + kTxLighting, 1234, 0, 2},  // lit by the sun, the sky and lamps, with the track's own shadows (SceneSink::set_lighting)
+         {kOwnText + kTxLighting, 1234, 1, 2},  // lit by the sun, the sky and lamps, with the track's own shadows (SceneSink::set_lighting)
          {kOwnText + kTxBloom, 1234, 1, 1},     // the glow about the textures' glow maps (SceneSink::set_bloom)
-         {kOwnText + kTxHeadShadows, 1234, 1, 4},    // whose headlights cast shadows (SceneSink::set_headlight_shadows)
-         {kOwnText + kTxHeadQuality, 1234, 1, 2},    // and how fine
+         {kOwnText + kTxHeadShadows, 1234, 4, 4},    // whose headlights cast shadows (SceneSink::set_headlight_shadows)
+         {kOwnText + kTxHeadQuality, 1234, 2, 2},    // and how fine
          {kOwnText + kTxRain, 1234, 1, 1}},          // rain on the tracks that have it (SceneSink::set_rain)
         // 10 (ours) CONTROLS, 11 its KEYBOARD and 12 its CONTROLLER pages (one line per action,
         // the text from Menu::bind_text)
@@ -422,8 +419,8 @@ bool ChoiceFile::load(const std::string& path) {
                 for (size_t p = 0; p < kPaintValues; ++p)
                     if (paint_slot(p) == i) paint[p] = std::clamp(v, 0, 255);
                 if (i == 22 + kPaintOld) video.reflections = std::clamp(v, 0, 2);
-                if (i == 23 + kPaintOld) video.specular = v != 0;
-                if (i == 24 + kPaintOld) video.pure_depth = v != 0;
+                // (23 + kPaintOld: the HIGHLIGHTS line the menu had once; they come with the reflections now)
+                // (24 + kPaintOld: the DEPTH line the menu had once; --depth alone says it now)
                 if (i == 25 + kPaintOld) video.shadows = v != 2;  // (2 off; 0 and 1 are from before they were on to begin with)
                 if (i == 26 + kPaintOld) video.lighting = std::clamp(v, 0, 2);
                 if (i == kMirrorSlot) mirror = v ? 1 : 0;
@@ -468,8 +465,8 @@ bool ChoiceFile::save(const std::string& path) const {
     ext[21] = video.textures;
     for (size_t p = 0; p < kPaintValues; ++p) ext[paint_slot(p)] = paint[p];
     ext[22 + kPaintOld] = video.reflections;
-    ext[23 + kPaintOld] = video.specular;
-    ext[24 + kPaintOld] = video.pure_depth;
+    ext[23 + kPaintOld] = 1;  // (nor this: HIGHLIGHTS ON)
+    ext[24 + kPaintOld] = 1;  // (not read any more: DEPTH PURE for the builds that had the line)
     ext[25 + kPaintOld] = video.shadows ? 1 : 2;
     ext[26 + kPaintOld] = video.lighting;
     ext[kMirrorSlot] = mirror;
@@ -518,7 +515,6 @@ void Menu::load_choice(const ChoiceFile& c) {
     track = std::clamp(c.get(0x004), 0, kTracks - 1) + (c.mirror ? kTracks : 0);
     name = c.str(0x008);
     if (name.empty()) name = "AAA";
-    option_entry(0).value = std::clamp(c.get(0x00c), 0, 2);
     option_entry(1).max = std::clamp(c.get(0x45c), 2, 3);
     option_entry(1).value = std::clamp(c.get(0x010), 0, option_entry(1).max);
     option_entry(2).value = std::clamp(c.get(0x014), 0, 3);
@@ -548,7 +544,7 @@ ChoiceFile Menu::save_choice() const {
     c.set(0x000, car);
     c.set(0x004, track % kTracks);
     c.setstr(0x008, name);
-    c.set(0x00c, option(0));
+    c.set(0x00c, 2);  // (the original's detail: HI)
     c.set(0x010, option(1));
     c.set(0x014, option(2));
     c.video = video();
@@ -699,10 +695,10 @@ void Menu::draw_records(MenuUi& s) {
 
 Menu::Menu(MenuAssets& assets) : pages(default_pages()), a_(assets) {}
 
-// The original's OPTIONS lines by their place there (0 detail, 1 difficulty, 2 laps): ours moved
-// the detail to the VIDEO page.
+// The original's OPTIONS lines by their place there (1 difficulty, 2 laps; 0 was the detail,
+// always HI in ours).
 Menu::Entry& Menu::option_entry(int item) {
-    return item == 0 ? video_line(kDetailLine) : pages[1][size_t(item - 1)];
+    return pages[1][size_t(item - 1)];
 }
 Menu::Entry& Menu::video_line(int line) {
     return line < kVsyncLine ? pages[kVideoPage][size_t(line)] : pages[kVideoPage + 1][size_t(line - kVsyncLine)];
@@ -977,8 +973,6 @@ VideoSettings Menu::video() const {
     v.scaling = p(kScaleLine).value;
     v.textures = p(kTexturesLine).value != 0;
     v.reflections = p(kReflLine).value;
-    v.specular = p(kSpecLine).value != 0;
-    v.pure_depth = p(kDepthLine).value != 0;
     v.shadows = p(kShadowsLine).value != 0;
     v.lighting = p(kLightingLine).value;
     v.bloom = p(kBloomLine).value != 0;
@@ -1017,8 +1011,6 @@ void Menu::set_video(const VideoSettings& v) {
     p(kScaleLine).value = std::clamp(v.scaling, 0, 2);
     p(kTexturesLine).value = v.textures ? 1 : 0;
     p(kReflLine).value = std::clamp(v.reflections, 0, 2);
-    p(kSpecLine).value = v.specular ? 1 : 0;
-    p(kDepthLine).value = v.pure_depth ? 1 : 0;
     p(kShadowsLine).value = v.shadows ? 1 : 0;
     p(kLightingLine).value = std::clamp(v.lighting, 0, 2);
     p(kBloomLine).value = v.bloom ? 1 : 0;
@@ -1530,9 +1522,6 @@ void Menu::start_race() {
         r.laps = 3;
         r.level = st.value;
     }
-    // race_load_track: 'L' files only for LOW (DAT_0011d2b4 < 1)
-    r.detail = std::clamp(option(0), 0, 2);
-    r.high_detail = r.detail >= 1;
     r.speech = volumes()[0] > 0;  // ours: the announcer at 0 is the original's SPEECH OFF
     r.music = true;
     r.name = name;
@@ -1601,8 +1590,6 @@ void Menu::activate() {
             MenuRace r;
             r.game_mode = choice_.get(at + 0x3c) | 0x80;
             r.map = records_track_ + 1;
-            r.detail = std::clamp(option(0), 0, 2);
-            r.high_detail = r.detail >= 1;
             r.speech = volumes()[0] > 0;
             r.music = true;
             r.name = name;

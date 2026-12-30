@@ -86,39 +86,37 @@ private:
 // Then (ours) the VIDEO page: fullscreen, widescreen, render width and height (0: the screen's),
 // view distance in tenths (0: no limit), vsync, frame limit, far models simple, mipmaps, OpenGL, hardware renderer,
 // texture filter, anisotropic filtering, multisampling, fog, scaling, replacement textures;
-// (after the paint) reflections, highlights, depth, shadows, lighting, bloom, whether the chosen track is mirrored, and the headlights' shadows and their quality;
+// (after the paint) reflections, two not used any more (highlights, depth), shadows, lighting, bloom, whether the chosen track is mirrored, and the headlights' shadows and their quality;
 // then OPTIONS > COLLISIONS (1 original, 2 weighty), then the rain (1 on, 2 off).
 constexpr int kVolumeMax = 10;
 
-// The VIDEO page's settings (main applies them; the detail stays in CHOICE.DAT's own bytes).
+// The VIDEO page's settings (main applies them).
 struct VideoSettings {
-    bool fullscreen = false;
-    bool widescreen = false;     // --aspect wide; off: the original's 4:3 picture
+    bool fullscreen = true;
+    bool widescreen = true;      // --aspect wide; off: the original's 4:3 picture
     int width = 0, height = 0;   // the render size; 0: as many pixels as the window has (NATIVE)
     float view_distance = 2.0f;  // times the original's far clip; 0: no limit
     bool vsync = true;
     int frame_limit = 0;         // pictures a second at most (0: no limit)
     bool lod = false;            // far models in the original's simpler versions (off: full detail)
     bool mipmaps = true;
-    bool opengl = false;         // the picture through OpenGL (--video-api opengl); off: SDL's renderer
-    bool hardware = false;       // the 3D view on the graphics card (--renderer3d hardware; needs opengl)
+    bool opengl = true;          // the picture through OpenGL (--video-api opengl); off: SDL's renderer
+    bool hardware = true;        // the 3D view on the graphics card (--renderer3d hardware; needs opengl)
     // the hardware renderer's quality (video::Quality): texture filter (nearest, bilinear,
     // trilinear), anisotropic filtering (off, 2x .. 16x), multisampling (off, 2x, 4x, 8x), the
     // view distance's fade as fog instead of the dither; and the picture scaled up to the window
     // sharp (whole multiples, then smoothed), in whole multiples only, or smoothed
-    int filter = 0, aniso = 0, msaa = 0;
+    int filter = 2, aniso = 4, msaa = 3;
     bool fog = false;
     int scaling = 0;
     bool textures = true;        // replacement textures (core/texture_pack.h), where there are any
-    int reflections = 2;         // the cars' reflections (hardware renderer): off, low, high
-    bool specular = true;        // the sun's highlights on them
-    bool pure_depth = false;     // depth alone decides what covers what on the tracks
+    int reflections = 2;         // the cars' reflections, with the sun's highlights (hardware renderer): off, low, high
     bool shadows = true;         // soft shadows from the sun (hardware renderer); off: the original's
     int lighting = 1;            // lit by the sun, the sky and lamps, with the track's own shadows (hardware renderer); 2: only the lamps' light, on grey
     bool bloom = true;           // the glow about the textures' glow maps (_bloom; hardware renderer)
     bool rain = true;            // rain on the tracks that have it (hardware renderer)
-    int headlight_shadows = 1;   // whose headlights cast shadows (hardware renderer): none's, the player's car's, also the nearest 2 or 4 cars', all
-    int headlight_quality = 1;   // low, medium, high
+    int headlight_shadows = 4;   // whose headlights cast shadows (hardware renderer): none's, the player's car's, also the nearest 2 or 4 cars', all
+    int headlight_quality = 2;   // low, medium, high
     bool operator==(const VideoSettings&) const = default;
 };
 // The VIDEO page's render sizes: {0, 0} (NATIVE) first, then 4:3 sizes (with the original's
@@ -191,8 +189,6 @@ struct MenuRace {
     int car = 0;         // CARS_DATA record (the two paints of each car are next to each other)
     int laps = 3;
     int level = 1;       // difficulty: opponent set 'A' + level
-    bool high_detail = true;  // DETAIL option: MID and HI load GFX/MAPnH.DAT, LOW MAPnL.DAT
-    int detail = 2;           // 0 low (no moving scenery), 1 mid, 2 hi (the original's far clip: we draw it all)
     bool speech = true, music = true;
     std::string name;
     // g_race_options: bits 0-1 the obstacles' column of OSTACLES (MONTY 1, JOINT 2), 4 the
@@ -269,9 +265,9 @@ public:
     void set_music_midi(bool midi);
     // Ours: the VIDEO page (OPTIONS > VIDEO) and its ADVANCED page (kVideoPage + 1).
     static constexpr int kVideoPage = 8;
-    enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kDetailLine, kRendererLine, kVsyncLine,
+    enum VideoLine : int { kFullscreenLine, kWidescreenLine, kResolutionLine, kDistanceLine, kRendererLine, kVsyncLine,
                            kFpsLine, kFarModelsLine, kMipmapsLine, kApiLine, kFilterLine, kAnisoLine, kAaLine,
-                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kSpecLine, kDepthLine, kShadowsLine, kLightingLine,
+                           kFadeLine, kScaleLine, kTexturesLine, kReflLine, kShadowsLine, kLightingLine,
                            kBloomLine, kHeadShadowsLine, kHeadQualityLine, kRainLine };
     VideoSettings video() const;
     void set_video(const VideoSettings& v);
