@@ -75,7 +75,7 @@ no manual steps.
 | `--cube-faces auto\|all\|half` | The reflections' cube drawn whole every picture, or three of its faces a picture, turn about (`GlScene::draw_cube`, `set_cube_halves`). auto (default): halves while pictures come more than about 110 times a second (never in plain headless runs, which stay the same every time); to time it hidden, use `half`. Always whole after a jump, a new track, the menus or the glass's probes. The two far sun cascades and the picture from above take turns likewise, one a picture (`draw_csm`, `csm_turn`), at any frame rate. |
 | `--reflections off\|low\|high`, `--specular on\|off`, `--dump-cube PREFIX` | The hardware renderer's car reflections and highlights (OPTIONS > VIDEO > ADVANCED > REFLECTIONS; the highlights come with them). Main draws the track around the player's car into a cube of six faces (`cube_face_camera`, `SceneSink::set_cube_face`), all six faces a frame; the shader finds the face of a reflected direction with the faces' own view matrices (so no cube-map orientation conventions) and blends it in by Fresnel, per surface (`Fill::reflect`: paint, glass, wheels; smooth normals from `Face::smooth`). Menus: a studio (`src/video/assets/studio.png`, built in), or the texture folder's `studio.png`. `--dump-cube` saves the faces of the last frame (PREFIX0.png ..). Tests pass `--reflections off --specular off` when comparing renderers. |
 | `--scaling sharp\|pixel\|smooth` | A picture smaller than the window (OPTIONS > VIDEO > ADVANCED > SCALE): sharp (default; OpenGL: nearest-neighbour with the seams between pixels blended over one screen pixel, so every pixel keeps its size; SDL's renderer: nearest), pixel (shown at a whole multiple of its height only, borders round it), smooth (bilinear). `nearest` (command line only): plain nearest-neighbour, as before (the `gpu` API comparisons use it). |
-| `--video-api sdl\|opengl` | How the finished picture reaches the window (`src/video/presenter.h`): SDL's renderer (default) or our own OpenGL 3.3 core context, which looks the palette up in a shader and scales as SDL's path does (the same picture; the `gpu` tests compare them). OpenGL needs a real video driver: with `--headless` it falls back to SDL's renderer, so use `--hidden`. OPTIONS > VIDEO > ADVANCED > API switches live by making the window again. |
+| `--video-api sdl\|opengl` | How the finished picture reaches the window (`src/video/presenter.h`): SDL's renderer (default) or our own OpenGL 3.3 core context, which looks the palette up in a shader and scales as SDL's path does (the same picture; the `gpu` tests compare them). OpenGL needs a real video driver: with `--headless` it falls back to SDL's renderer, so use `--hidden`. There is no menu line for it: interactive runs use OpenGL. Choosing RENDER HARDWARE over SDL's renderer makes the window again with OpenGL. |
 | `--upload index\|rgba` | How the picture gets to SDL: as an 8-bit texture with the palette (default; the graphics card looks the colours up) or converted to RGBA first (the old way; still used with SDL's software renderer, which scales RGBA faster). Same picture. |
 | `--perf` | Profile the main loop (core/profiler.h): pictures and game steps per second, and the time per picture in each part (events, game step, blending, 3D geometry, 3D fill, HUD, texture upload, present), every 5 seconds and at exit. |
 | `--view-distance X` | How far the 3D view reaches, in multiples of the original's far clip on HI detail (43,808 units); the last quarter fades out in a 4x4 ordered dither. Default 2; 0 draws everything. In a race F9 / Shift+F9 step through 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8. |
@@ -117,7 +117,7 @@ no manual steps.
 * **gpu** (`add_api_test`, `tests/cmake/compare_apis.cmake`): runs `screamer --hidden` (the
   graphics card, a window that is never shown) once with `--video-api sdl` and once with
   `opengl` and compares the two screenshots; skipped where there is no OpenGL 3.3. Also the
-  menu's live API switch.
+  menu's live switch to OpenGL when RENDER HARDWARE is chosen.
 * **gamedata**: checks the local original files against `reference/manifest/screamer_files.sha256`
   (skipped when the files are absent).
 
@@ -264,7 +264,7 @@ photo mode's wireframe at frame 150.
 writes `PREFIX.txt` (mean, median, 99th percentile and worst of every part of the frame: the main loop, zones on the main
 and worker threads, the graphics card's passes, counts), `PREFIX.csv` (frame by frame) and `PREFIX.json` (the last 300
 frames as a trace for ui.perfetto.dev). The first 60 frames are left out (`--profile-skip N`). F11 shows the frame graph
-(green: the frame, yellow: the graphics card; lines at 60 and 144 FPS) and the averages. New zones: `prof::Zone`
+(green: the frame, yellow: the graphics card; lines at 60 and 144 FPS), the averages, the graphics card's name and the resolution. New zones: `prof::Zone`
 (core/profiler.h), `gl::GpuZone` (video/gl_prof.h).
 
 The hardware renderer keeps the track on the graphics card (`core/track_mesh.h`); `--static-mesh off` gives it triangles

@@ -782,7 +782,6 @@ scr::VideoSettings video_from(const Options& o) {
     v.frame_limit = o.frame_limit;
     v.lod = o.lod;
     v.mipmaps = o.mipmaps;
-    v.opengl = o.video_api == scr::video::Api::OpenGL;
     v.hardware = o.hardware;
     v.filter = o.quality.filter;
     v.aniso = o.quality.aniso;
@@ -824,7 +823,8 @@ void apply_video(Options& o, const scr::VideoSettings& v, bool force) {
     if (take("--frame-limit")) o.frame_limit = v.frame_limit;
     if (take("--lod")) o.lod = v.lod;
     if (take("--mipmaps")) o.mipmaps = v.mipmaps;
-    if (take("--video-api")) o.video_api = v.opengl ? scr::video::Api::OpenGL : scr::video::Api::Sdl;
+    // (OpenGL unless the command line says otherwise; open_display falls back to SDL's renderer)
+    if (!force && take("--video-api")) o.video_api = scr::video::Api::OpenGL;
     if (take("--renderer3d")) o.hardware = v.hardware;
     if (take("--filter")) o.quality.filter = v.filter;
     if (take("--aniso")) o.quality.aniso = v.aniso;
@@ -4207,21 +4207,14 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         // OPTIONS > VIDEO: saved and used straight away (distance, far models
                         // and mipmaps are for the races)
                         scr::VideoSettings now = video_from(opt);
-                        // (the hardware renderer draws with OpenGL: choosing it chooses OpenGL, and
-                        // Direct3D the software renderer)
-                        if (mv.hardware != now.hardware && mv.hardware && !mv.opengl) {
-                            mv.opengl = true;
-                            menu->set_video(mv);
-                        } else if (mv.opengl != now.opengl && !mv.opengl && mv.hardware) {
-                            mv.hardware = false;
-                            menu->set_video(mv);
-                        }
                         menu_video = mv;
                         shared.saved_video = mv;
                         save_menu();
                         if (mv.vsync != opt.vsync && !opt.headless) presenter().set_vsync(mv.vsync);
-                        const bool new_api = mv.opengl != now.opengl;
-                        now.opengl = mv.opengl;
+                        // (the hardware renderer draws with OpenGL: chosen while the picture goes through
+                        // SDL's renderer, it needs a new window)
+                        const bool new_api = mv.hardware && !now.hardware && presenter().api() != scr::video::Api::OpenGL &&
+                                             (!opt.headless || opt.hidden);
                         now.hardware = mv.hardware;
                         now.filter = mv.filter;
                         now.aniso = mv.aniso;
@@ -4245,14 +4238,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         now.mipmaps = mv.mipmaps;
                         if (new_picture) now = mv;
                         apply_video(opt, now, true);
+                        if (!new_api) opt.video_api = presenter().api();
                         if (new_picture) {
                             // fullscreen and RES: the window and the picture at once
                             SDL_Log("video: %s, %s, %s", mv.fullscreen ? "fullscreen" : "window", mv.widescreen ? "widescreen" : "4:3",
                                     mv.width ? (std::to_string(mv.width) + "x" + std::to_string(mv.height)).c_str() : "native");
                             if (!opt.headless) apply_window(window, opt);
                         }
-                        if (new_api && (!opt.headless || opt.hidden)) {
-                            // API: the window made again for the other way of drawing into it, where
+                        if (new_api) {
+                            // the window made again for the other way of drawing into it, where
                             // it was and as large (the new presenter needs the backdrop again)
                             int x = SDL_WINDOWPOS_UNDEFINED, y = SDL_WINDOWPOS_UNDEFINED, w = 0, h = 0;
                             if (!opt.fullscreen) {
@@ -4266,11 +4260,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                 if (!opt.headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Screamer HD", SDL_GetError(), nullptr);
                                 std::exit(1);
                             }
-                            // (OpenGL not to be had: the menu shows what is used)
                             opt.video_api = presenter().api();
                             if (!opt.headless) set_fullscreen(window, opt.fullscreen, opt.video_api == scr::video::Api::OpenGL);
-                            if (presenter().api() != (mv.opengl ? scr::video::Api::OpenGL : scr::video::Api::Sdl)) {
-                                menu_video.opengl = !mv.opengl;
+                            if (opt.video_api != scr::video::Api::OpenGL) {
+                                // (not to be had: the menu shows what is used)
+                                opt.hardware = menu_video.hardware = false;
+                                default_depth(opt);
                                 shared.saved_video = menu_video;
                                 menu->set_video(menu_video);
                                 save_menu();
@@ -4419,7 +4414,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                 }
             }
         }
-        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) scr::prof::draw_overlay(fb);
+        if (show_perf && stepped && !(fb.layered() && fb.layer_same)) {
+            int ww, wh;
+            presenter().output_size(ww, wh);
+            scr::prof::draw_overlay(fb, presenter().device(), ww, wh - g_hidden_rows);
+        }
         mark(stepped ? scr::prof::Hud : scr::prof::Other);
         presenter().set_quality(opt.quality);  // (OPTIONS > VIDEO > ADVANCED, live)
         update_textures();
@@ -4552,6 +4551,15 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     presenter().set_backdrop(nullptr, 0, 0);
     return exit_code;
 }
+
+#if defined(_WIN32)
+// Laptops with two graphics chips run a program on the slow one unless told otherwise. The NVIDIA
+// and AMD drivers look for these exports in the .exe and then use the fast one.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
 
 int main(int argc, char** argv) {
 #ifdef SCREAMER_GUI_SUBSYSTEM

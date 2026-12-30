@@ -308,7 +308,7 @@ All driving controls can be rebound in OPTIONS > CONTROLS.
 | F7 | The ambient occlusion's settings (hardware renderer; see [SSAO](#ambient-occlusion-ssao)) |
 | F9 / Shift+F9 | Next / previous view distance |
 | F10 | Mipmaps on/off |
-| F11 | The profiler: frame graph, frames a second and what takes the time |
+| F11 | The profiler: the graphics card in use, the resolution, frame graph, frames a second and what takes the time |
 | F12 | Save a screenshot to `Pictures\Screamer` |
 | Esc | End the race (asks PLAY AGAIN?) / leave the panel / leave a replay |
 
@@ -552,9 +552,9 @@ below are the same with the hardware renderer:
 ### Display, resolution and widescreen
 
 The 3D scene is drawn at the **render size** (OPTIONS > VIDEO > RES, or `--render-size`) and
-then scaled to the window by the graphics card: through the game's own OpenGL (API OPENGL, the
-default, which RENDER HARDWARE needs) or through SDL3 (API DIRECT3D; `--renderer` picks another of its
-drivers). NATIVE, the default, draws at the window's own size. Pictures larger than the window are
+then scaled to the window by the graphics card: through the game's own OpenGL or, where there is no
+OpenGL 3.3 or with `--video-api sdl`, through SDL3 (Direct3D; `--renderer` picks another of its drivers), which
+only the software renderer can use. NATIVE, the default, draws at the window's own size. Pictures larger than the window are
 averaged down (supersampling).
 
 - **WIDESCREEN ON** (the default; `--aspect wide`): the picture takes the window's shape with square pixels.
@@ -638,8 +638,7 @@ The menus are the original's 3D menus, rebuilt. Pages with more than six lines s
 - **OPTIONS > COLLISIONS**: ORIGINAL or WEIGHTY (see [Collisions](#collisions)).
 - **OPTIONS > SOUND**: ANNOUNCER, ENGINE, EFFECTS, RAIN, MUSIC volumes; CD MUSIC / MIDI MUSIC.
 - **OPTIONS > VIDEO**: FULLSCREEN, WIDESCREEN, RES, DISTANCE, RENDER (SOFTWARE/HARDWARE) and ADVANCED.
-- **OPTIONS > VIDEO > ADVANCED**: VSYNC, FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, API
-  (OPENGL/DIRECT3D: how the picture reaches the screen; switching makes the window again), and the
+- **OPTIONS > VIDEO > ADVANCED**: VSYNC, FPS LIMIT, FAR MODELS (FULL/LOW), MIPMAPS, and the
   hardware renderer's settings, listed in [its chapter](#the-hardware-renderer).
 - **OPTIONS > CONTROLS**: KEYBOARD, CONTROLLER, RUMBLE, PAD, DEFAULTS.
 - **The car select**: Up opens the car's paint (see [Repainting the cars](#repainting-the-cars)).
@@ -940,7 +939,7 @@ settings for that run.
 | `--renderer3d software\|hardware` | The 3D view drawn by the CPU or on the graphics card with OpenGL (default: as OPTIONS > VIDEO > RENDER, which starts on HARDWARE). |
 | `--depth original\|pure` | What covers what on the tracks: the original's drawing order, or depth alone, with the reworked track geometry (default: `pure` with the hardware renderer, `original` in software). |
 | `--collisions original\|weighty` | See [Collisions](#collisions). |
-| `--video-api sdl\|opengl` | The picture through SDL's renderer or the game's own OpenGL 3.3 context (default: as OPTIONS > VIDEO > ADVANCED > API, which starts on OPENGL). |
+| `--video-api sdl\|opengl` | The picture through SDL's renderer or the game's own OpenGL 3.3 context (default: `opengl`; `sdl` needs `--renderer3d software`). |
 | `--textures on\|off\|DIR` | Replacement textures from the `textures` folder beside the program, or from DIR (hardware renderer; OPTIONS > VIDEO > ADVANCED > TEXTURES). |
 | `--threads N` | Threads drawing the 3D view (default: all CPU threads). |
 | `--mute` | No sound at all. |
@@ -1051,7 +1050,9 @@ Those with a line in OPTIONS > VIDEO > ADVANCED start as that says. *S* is a str
   in a `MUSIC` folder there, named by CD track number (`02` to `08`). The log (see below) says
   how many ripped tracks were found. Switch OPTIONS > SOUND to MIDI MUSIC to use the built-in
   MIDI music instead.
-- **Slow**: press F11 to see what takes the time. With RENDER HARDWARE lower AA, RES, REFLECTIONS or
+- **Slow**: press F11 to see which graphics card is used and what takes the time. If a laptop with two
+  graphics chips shows the integrated one (Intel, for example), add `screamer.exe` in Windows' Settings >
+  System > Display > Graphics, choose High performance there and start the game again. With RENDER HARDWARE lower AA, RES, REFLECTIONS or
   HEADLIGHT SHADOWS. With RENDER SOFTWARE lower RES or DISTANCE, or turn widescreen off.
 - **A track waits on LIGHTING TRACK**: only the first time. Esc starts the race at once.
 - **It looks like the original**: the new graphics need OPTIONS > VIDEO > RENDER HARDWARE, with TEXTURES

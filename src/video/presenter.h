@@ -44,6 +44,8 @@ public:
     virtual ~Presenter() = default;
     // For logs: "direct3d11", "software", "opengl (NVIDIA ...)".
     virtual std::string name() const = 0;
+    // For the profiler's overlay: the graphics card where it is known ("NVIDIA GeForce ..."), else as name().
+    virtual std::string device() const { return name(); }
     virtual Api api() const = 0;
     // The window's size in pixels (what draw() fills).
     virtual void output_size(int& w, int& h) const = 0;
