@@ -3631,8 +3631,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     static constexpr LiveScreen kScreens[] = {
                         {"MAP1", 0xe0d87cd4d81bull, 3834.0f, 405.0f, -27462.0f, 1948.0f, 1992.0f, 1.6f},  // Megaco's, at the start
                         // the big monitor's, by the grandstand at the start: a part of a view (a photo mode picture's
-                        // box from 692,262 to 1527,760 of 1920x1080) as large as the screen
-                        {"MAP4", 0x5097d95c8ca9ull, 4145.0f, 1379.0f, -2152.0f, 1949.0f, 1872.0f, 2.178f, -72.4f, 177.0f},
+                        // box from 389,326 to 1331,885 of 1920x1080) as large as the screen
+                        {"MAP4", 0x5097d95c8ca9ull, -1815.0f, 508.0f, -18787.0f, 173.0f, 1918.0f, 1.931f, 42.9f, 134.5f},
                     };
                     static const scr::MaterialLibrary* screen_of = nullptr;
                     static std::string screen_track;
