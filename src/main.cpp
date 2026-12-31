@@ -82,7 +82,7 @@ struct Options {
     bool car_depth = true;          // --car-depth on|off|UNITS: with the hardware renderer, the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
-    bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
+    bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); Shift+L in photo mode
     bool live_screen = true;        // --live-screen off: the trackside screens show their animation, not the race (hardware renderer)
     float motion_blur = 1.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
@@ -1993,6 +1993,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     uint64_t frame = 0;
     float end_timer = 0;
     float view_note_timer = 0;  // F9: "VIEW DISTANCE 2X" shown for a moment
+    float glass_note_timer = 0;  // Shift+L in photo mode: "REFLECTIONS OFF" likewise
     bool note_mipmaps = false;  // (F10: "MIPMAPS ON" instead)
     // Drawing between steps (interactive races): the state of the step before the last one.
     bool have_prev = false;
@@ -2685,8 +2686,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     opt.car_depth = !opt.car_depth;
                     break;
                 }
-                if (freecam && !editing && ev.key.key == SDLK_L && !ev.key.repeat && track) {
-                    opt.glass = !opt.glass;  // photo mode: the scenery's glass
+                if (freecam && !editing && ev.key.key == SDLK_L && (ev.key.mod & SDL_KMOD_SHIFT) && !ev.key.repeat && track) {
+                    // photo mode: the scenery's glass (Shift: L alone is the editor's ball, and was easily
+                    // pressed with the editor off)
+                    opt.glass = !opt.glass;
+                    glass_note_timer = 3.0f;
                     break;
                 }
                 if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {
@@ -3720,14 +3724,28 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     static uint64_t probes_of = 0;
                     static std::vector<std::array<float, 6>> glass;
                     hw_sink->set_glass(opt.glass);
-                    if (const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0; of && of != probes_of) {
+                    // (while the track is edited the ones there are stay, each window with the nearest: drawing
+                    // all of them takes too long for every move of a corner. All anew when the editor is left)
+                    static scr::GlassProbes probes;
+                    static bool probes_old = false;
+                    const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0;
+                    if (of && of != probes_of && editing && !probes.at.empty()) {
                         probes_of = of;
+                        probes_old = true;
+                        probes.of = scr::nearest_glass_probes(glass, probes.at);
+                        hw_sink->keep_probes(probes.of);
+                    } else if (of && (of != probes_of || (probes_old && !editing))) {
+                        probes_of = of;
+                        probes_old = false;
                         const uint64_t t0 = SDL_GetTicksNS();
-                        const scr::GlassProbes probes = scr::group_glass_probes(glass, size_t(hw_sink->probe_room()));
+                        probes = scr::group_glass_probes(glass, size_t(hw_sink->probe_room()));
                         hw_sink->begin_probes(int(probes.at.size()), probes.of);
                         for (size_t g = 0; g < probes.at.size(); ++g) {
                             const auto& q = probes.at[g];
-                            if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) break;
+                            if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) {
+                                probes_old = true;  // (again next time)
+                                break;
+                            }
                             hw_sink->store_probe(int(g), q);
                         }
                         hw_sink->end_probes();
@@ -3990,6 +4008,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         scr::draw_overlay_text(fb, 4 * ts, ty + 10 * ts, buf, edit_colors.selected, edit_colors.shadow, ts);
                     }
                 }
+            if (glass_note_timer > 0.0f && track && !keep_layer) {
+                glass_note_timer -= clock.frame_time();
+                const scr::TrackEditor::Colors colors = scr::overlay_colors(track->palette);
+                const int ts = std::max(1, fb.height() / 300);
+                scr::draw_overlay_text(fb, 4 * ts, 4 * ts, opt.glass ? "WINDOW REFLECTIONS ON (SHIFT+L)" : "WINDOW REFLECTIONS OFF (SHIFT+L)", colors.hover, colors.shadow, ts);
+            }
             if (ssao_panel && track && !editing && !keep_layer) {
                 // F7's panel (ours): the SSAO's settings, the picked one marked
                 const scr::TrackEditor::Colors colors = scr::overlay_colors(track->palette);

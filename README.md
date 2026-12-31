@@ -331,7 +331,8 @@ back to the race. With the hardware renderer it has a few tools as well:
 | K / Shift+K | Add a [floodlight](#floodlights) here, shining where the camera looks / on a new row |
 | J | Take away the nearest floodlight |
 | X | Wireframe: over the textures, alone, through everything, off |
-| G, V, L | Switch, to compare: the track's depth ORIGINAL / PURE, the cars' depth, the windows' reflections |
+| G, V | Switch, to compare: the track's depth ORIGINAL / PURE, the cars' depth |
+| Shift+L | The windows' reflections off and on (a note says which) |
 
 ### Menus
 

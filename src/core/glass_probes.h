@@ -21,4 +21,8 @@ struct GlassProbes {
 // (SceneSink::glass_points). At most `most` probes, the groups as small as that allows, 2000 at the least.
 GlassProbes group_glass_probes(std::span<const std::array<float, 6>> glass, size_t most);
 
+// For windows that moved a little (the track being edited): each one's nearest of the probes there are that
+// looks out nearly its way, or the nearest of all.
+std::vector<int> nearest_glass_probes(std::span<const std::array<float, 6>> glass, std::span<const std::array<float, 6>> at);
+
 }  // namespace scr

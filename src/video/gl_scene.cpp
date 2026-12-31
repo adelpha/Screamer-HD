@@ -2678,7 +2678,7 @@ struct GlScene::Impl {
     const TrackMesh* glass_mesh = nullptr;
     const TrackMesh* glass_mesh_now = nullptr;  // the last picture's
     GLuint probe_tex = 0, probe_fbo = 0, probe_data_tex = 0;
-    int probe_n = 0, probe_w = 0, probe_h = 0;
+    int probe_n = 0, probe_w = 0, probe_h = 0, probe_layers = 0;
     bool probe_small = false;                    // compressed (S3TC: an eighth)
     GLuint probe_enc_tex = 0, probe_enc_prog = 0, probe_enc_buf = 0;  // one compressed, on its way
     GLint probe_enc_size = -1;
@@ -2721,7 +2721,21 @@ struct GlScene::Impl {
         for (size_t t = 0; t < mesh.pane_count(); ++t) add(mesh.panes.data() + t * step, solid + t);
         glass_all = solid + mesh.pane_count();
     }
+    // Each triangle's probe, by its number in the mesh's buffer.
+    void upload_probe_of(const std::vector<int>& of, int n) {
+        std::vector<int32_t> all(std::max<size_t>(glass_all, 1), 0);
+        for (size_t k = 0; k < of.size() && k < glass_tris.size(); ++k) all[size_t(glass_tris[k])] = std::clamp(of[k], 0, n - 1);
+        if (!probe_of_buf) {
+            gl::GenBuffers(1, &probe_of_buf);
+            glGenTextures(1, &probe_of_tex);
+        }
+        gl::BindBuffer(GL_TEXTURE_BUFFER, probe_of_buf);
+        gl::BufferData(GL_TEXTURE_BUFFER, GLsizeiptr(all.size() * 4), all.data(), GL_STATIC_DRAW);
+        glBindTexture(GL_TEXTURE_BUFFER, probe_of_tex);
+        gl::TexBuffer(GL_TEXTURE_BUFFER, GL_R32I, probe_of_buf);
+    }
     uint64_t glass_mesh_serial = 0;
+    int probe_made = 0;  // how many are drawn, whatever became of the mesh
     // (for the program in use; cube: a face of the cubes, which keeps distances in alpha; on: the glass)
     void glass_uniforms(const SceneLoc& l, const SceneFrame& f, bool cube, bool on) {
         gl::Uniform1i(l.u_dist, cube ? 1 : 0);
@@ -7496,30 +7510,25 @@ void GlScene::begin_probes(int n, const std::vector<int>& of) {
     d.probing = true;
     d.probe_n = 0;
     n = std::clamp(n, 1, probe_room());
-    if (d.probe_tex) glDeleteTextures(1, &d.probe_tex);
-    if (d.probe_dist_tex) glDeleteTextures(1, &d.probe_dist_tex);
-    if (d.probe_enc_tex) glDeleteTextures(1, &d.probe_enc_tex);
-    d.probe_tex = d.probe_dist_tex = d.probe_enc_tex = 0;
+    d.probe_made = 0;
+    const int had_w = d.probe_w, had = d.probe_layers;
+    d.probe_layers = n;
     // (all of them for good: no larger than leaves room for them in some 230 MB, compressed)
     const bool large = !d.probe_small || size_t(n) * (kCubeFaceW * 3 / 2) * (kCubeFaceH * 3 / 2) * 3 <= size_t(230) << 20;
     d.probe_w = large ? kCubeFaceW * 3 / 2 : kCubeFaceW;
     d.probe_h = large ? kCubeFaceH * 3 / 2 : kCubeFaceH;
+    d.upload_probe_of(of, n);
+    if (d.probe_tex && had == n && had_w == d.probe_w) return;  // (as many as before: drawn over them)
+    if (d.probe_tex) glDeleteTextures(1, &d.probe_tex);
+    if (d.probe_dist_tex) glDeleteTextures(1, &d.probe_dist_tex);
+    if (d.probe_enc_tex) glDeleteTextures(1, &d.probe_enc_tex);
+    d.probe_tex = d.probe_dist_tex = d.probe_enc_tex = 0;
     if (!d.probe_data_tex) glGenTextures(1, &d.probe_data_tex);
     glBindTexture(GL_TEXTURE_2D, d.probe_data_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, n, 1, 0, GL_RGBA, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-    std::vector<int32_t> all(std::max<size_t>(d.glass_all, 1), 0);
-    for (size_t k = 0; k < of.size() && k < d.glass_tris.size(); ++k) all[size_t(d.glass_tris[k])] = std::clamp(of[k], 0, n - 1);
-    if (!d.probe_of_buf) {
-        gl::GenBuffers(1, &d.probe_of_buf);
-        glGenTextures(1, &d.probe_of_tex);
-    }
-    gl::BindBuffer(GL_TEXTURE_BUFFER, d.probe_of_buf);
-    gl::BufferData(GL_TEXTURE_BUFFER, GLsizeiptr(all.size() * 4), all.data(), GL_STATIC_DRAW);
-    glBindTexture(GL_TEXTURE_BUFFER, d.probe_of_tex);
-    gl::TexBuffer(GL_TEXTURE_BUFFER, GL_R32I, d.probe_of_buf);
     const auto smooth = [](GLenum target, GLint how) {
         glTexParameteri(target, GL_TEXTURE_MIN_FILTER, how);
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, how);
@@ -7672,7 +7681,14 @@ void GlScene::store_probe(int i, const std::array<float, 6>& at) {
     }
     gl::BindVertexArray(0);
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
-    d.probe_n = std::max(d.probe_n, i + 1);
+    d.probe_n = d.probe_made = std::max(d.probe_n, i + 1);
+}
+
+void GlScene::keep_probes(const std::vector<int>& of) {
+    Impl& d = *d_;
+    if (!d.probe_made) return;
+    d.upload_probe_of(of, d.probe_made);
+    d.probe_n = d.probe_made;
 }
 
 void GlScene::end_probes() { d_->probing = false; }
