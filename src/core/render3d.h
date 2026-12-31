@@ -24,6 +24,7 @@
 #include <map>
 #include <unordered_map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace scr {
@@ -278,6 +279,7 @@ struct SceneFrame {
     // (SceneSink::takes_mesh) the track's placements, before the batches: the parts of the mesh in view
     const TrackMesh* mesh;
     const std::vector<std::array<int, 2>>* mesh_ranges;  // first triangle, count
+    const std::vector<int>* mesh_panes;  // (ours) the panes of glass in view (TrackMesh::panes), far to near
     int32_t anim_counter;
     // (SceneSink::takes_objects) moving objects, drawn after the opaque batches. Per part, kObjectTexels
     // texels of four floats:
@@ -324,6 +326,8 @@ public:
     // store_probe draw one.
     static constexpr int kGlassProbes = 128;
     virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
+    // How many of those, the last ones, are of panes one looks through (TrackMesh::panes).
+    virtual size_t glass_panes() const { return 0; }
     virtual void begin_probes(int) {}
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
@@ -735,6 +739,10 @@ private:
     int flood_w_ = 0, flood_h_ = 0;
     uint64_t floods_version_ = 0, mesh_floods_ = 0;
     std::vector<std::array<int, 2>> mesh_ranges_;
+    std::vector<int> mesh_panes_;
+    std::vector<std::pair<float, int>> pane_order_;
+    void add_panes(uint32_t first, uint32_t count);
+    void sort_panes();
     std::map<const Model*, std::shared_ptr<ObjectMesh>> object_meshes_;
     std::map<const Model*, std::shared_ptr<ObjectMesh>> animated_meshes_;  // (animated_only)
     struct LeftPlacement {

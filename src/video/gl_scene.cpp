@@ -286,28 +286,32 @@ void main() {
         if ((flags & 4) != 0 && mode < 2 && (glossed || m2.w > 0.0)) {
             flags |= 128;
             flat_color = glossed ? m2.y + float(f) : -1.0;  // (-1: matte, no gloss map: a car with them elsewhere)
-            // (the nearest that looks the same way, the same for the whole triangle)
-            float best = 1.6e9;  // (none within 40000: as painted)
-            // (of the whole face: the two triangles of a pane take the same one)
-            vec3 mid = t7.w != 0.0 ? (world_a + world_b + world_c + t7.xyz + (world_a - t0.xyz)) / 4.0 : (world_a + world_b + world_c) / 3.0;
-            for (int i = 0; i < u_probe_n; ++i) {
-                vec3 q = mid - texelFetch(u_probe_data, ivec2(i * 2, 0), 0).xyz;
-                float e = dot(texelFetch(u_probe_data, ivec2(i * 2 + 1, 0), 0).xyz, -t4.xyz) > 0.6 ? dot(q, q) : 1e30;
-                if (e < best) {
-                    best = e;
-                    v_shadow = -10 - i;
-                }
-            }
         }
     } else if (mode < 2) {
         mode = 2;
+    }
+    if ((flags & 128) != 0 || mode == 3) {  // (glass: a texture's, or a pane one looks through)
+        // (the nearest that looks the same way, the same for the whole triangle)
+        float best = 1.6e9;  // (none within 40000: as painted)
+        // (of the whole face: the two triangles of a pane take the same one)
+        vec3 mid = t7.w != 0.0 ? (world_a + world_b + world_c + t7.xyz + (world_a - t0.xyz)) / 4.0 : (world_a + world_b + world_c) / 3.0;
+        for (int i = 0; i < u_probe_n; ++i) {
+            vec3 q = mid - texelFetch(u_probe_data, ivec2(i * 2, 0), 0).xyz;
+            float e = dot(texelFetch(u_probe_data, ivec2(i * 2 + 1, 0), 0).xyz, -t4.xyz) > 0.6 ? dot(q, q) : 1e30;
+            if (e < best) {
+                best = e;
+                v_shadow = -10 - i;
+            }
+        }
     }
     float bias = t6.x;
     if (t6.y < u_cam.y) bias = min(bias, -4096.0);  // (flat ground below the eye: kFlatGroundBias)
 
     vec2 ta = vec2(t0.w, t1.w), tb = vec2(t2.w, t3.x), tc = t3.yz;
     bool seal_behind = (bits & 16) != 0;
-    if (-a.z >= kNear && -b.z >= kNear && -c.z >= kNear) {
+    // (a pane of glass always the second way: there a corner's place is worked out from itself alone, the
+    // same in every triangle it is of, so that no hairline is left between them)
+    if (mode != 3 && -a.z >= kNear && -b.z >= kNear && -c.z >= kNear) {
         vec3 iz = 1.0 / (128.0 - vec3(a.z, b.z, c.z));
         vec2 sa = u_lens.xy - a.xy * u_lens.zw * iz.x, sb = u_lens.xy - b.xy * u_lens.zw * iz.y, sc = u_lens.xy - c.xy * u_lens.zw * iz.z;
         float area = (sb.x - sa.x) * (sc.y - sa.y) - (sb.y - sa.y) * (sc.x - sa.x);
@@ -374,6 +378,9 @@ void main() {
     v_fill2 = vec4(max(m1.zw, vec2(1.0)), bias, flat_color);
     // (the way out, for the glass, the road's sheen and the lighting)
     v_nz = u_view * out_n * ((flags & (128 | 256)) == 0 && u_lighting <= 0.0 ? 0.0 : v_plain != 0 ? 1.0 : v_iz);
+    // (a pane's one normal, in v_izs, which it has no other use for: v_nz, straight across the screen, is no
+    // number where some of a triangle is behind the eye, with Mesa's software driver at least)
+    if (mode == 3) v_izs = u_view * out_n;
     v_layer = group >= 0 ? m1.xy : vec2(1.0);
 }
 )";
@@ -1768,16 +1775,20 @@ vec3 probe_uv(int probe, vec3 h) {
 // The scenery's glass: the probe in front of it, looked up where the ray from here would get to: as far as
 // what the probe shows there, the distances smoothed, so that the picture bends where near and far
 // meet and does not break.
-vec3 glass(vec3 col, float gloss, float iz, int probe) {
+// facing: how squarely it is looked at (0: edge on); r: the way the ray goes; far: how far what it
+// shows is (log2; the sky: 17). to_us: the pane's normal, in the camera's axes. False: none.
+bool glass_ray(vec3 to_us, float iz, int probe, out vec3 env, out float facing, out vec3 r, out float far) {
+    env = r = vec3(0.0);
+    facing = far = 0.0;
     float d = 1.0 / iz;
     vec3 p = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
     vec3 eye = u_cam_to_world * vec3(0.0, 0.0, 128.0);
     vec3 v = normalize(p - eye);
-    vec3 n = u_cam_to_world * v_nz;
-    if (dot(n, n) < 1e-12) return col;
+    vec3 n = u_cam_to_world * to_us;
+    if (dot(n, n) < 1e-12) return false;
     n = normalize(n);
     if (dot(n, v) > 0.0) n = -n;
-    vec3 r = reflect(v, n);
+    r = reflect(v, n);
     vec3 x = p - texelFetch(u_probe_data, ivec2(probe * 2, 0), 0).xyz;
     float b = dot(x, r), xx = dot(x, x);
     // (a pane as far from its probe as what the probe sees beyond it, or nearly: one probe for a whole
@@ -1794,13 +1805,33 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
         }
         h = mix(r * length(h), h, by_distance);
     }
-    vec3 env = textureLod(u_probes, probe_uv(probe, h), 0.0).rgb;
-    float facing = clamp(dot(-v, n), 0.0, 1.0);
+    vec3 at = probe_uv(probe, h);
+    env = textureLod(u_probes, at, 0.0).rgb;
+    far = textureLod(u_probe_dist, at, 0.0).r;
+    facing = clamp(dot(-v, n), 0.0, 1.0);
+    return true;
+}
+vec3 glass(vec3 col, float gloss, float iz, int probe) {
+    vec3 env, r;
+    float facing, far;
+    if (!glass_ray(v_nz, iz, probe, env, facing, r, far)) return col;
     // (its texture is mostly a painted reflection: what is left of that under the real one)
     float amount = 0.6 + 0.4 * pow(1.0 - facing, 5.0);
     vec3 o = mix(col, mix(col * 0.45, env, amount), gloss);
     if (u_spec > 0.0) o += sun_glint(r, 0.0) * u_spec * gloss * smoothstep(0.6, 1.0, g_lit);
     return o;
+}
+// A pane of glass one looks through (Mode::Darken): what it reflects, and how much of what is behind it
+// that takes away (a). Clear glass reflects little head on and much at a glancing angle.
+vec4 pane(float iz, int probe) {
+    vec3 env, r;
+    float facing, far;
+    if (!glass_ray(v_izs, iz, probe, env, facing, r, far)) return vec4(0.0);
+    float amount = 0.14 + 0.86 * pow(1.0 - facing, 5.0);
+    vec3 o = env * amount;
+    // (the sun in it, where the probe sees the sky that way)
+    if (u_spec > 0.0) o += sun_glint(r, 0.0) * u_spec * smoothstep(15.5, 16.5, far);
+    return vec4(o, amount);
 }
 #endif
 
@@ -1837,7 +1868,7 @@ void main() {
         }
     }
     float diz = iz;
-    if (v_izs.x > 0.0 && any(lessThan(v_w, vec3(0.0)))) {
+    if (mode != 3 && v_izs.x > 0.0 && any(lessThan(v_w, vec3(0.0)))) {
         // (past an edge: no nearer than the edge there)
         vec3 k = max(v_w, vec3(0.0));
         diz = min(iz, dot(k, v_izs) / (k.x + k.y + k.z));
@@ -1845,6 +1876,8 @@ void main() {
     float tz = bias != 0.0 ? diz / max(1e-3, 1.0 - bias * diz) : diz;
     // pixels past the polygon's own edges (sealing): as if a little further away
     if ((flags & 2) != 0 && any(lessThan(v_w, vec3(0.0)))) tz *= 0.995;
+    // a pane of glass lies in the plane of its frame (MAP5's box by the start), and goes over it
+    if (mode == 3) tz *= 1.001;
     // below the ground: on it (a little of the distance kept, so that nearer faces still win)
     // (no further than it takes: seen at a low angle the ground is a long way nearer, and what is between
     // must still hide the car)
@@ -1905,7 +1938,6 @@ void main() {
     if (u_depth_only != 0) {  // (covering the samples that all of what follows would, by its alpha)
         o_mul = vec4(0.0);
         if (mode >= 3) {
-            if (mode == 3 && u_lighting > 0.0) discard;
             o_add = vec4(0.0);
             return;
         }
@@ -1937,12 +1969,11 @@ void main() {
     }
 #endif
     g_light = vec3(g_lit);
-    if (u_lighting > 0.0) {
+    if (u_lighting > 0.0 && mode != 3) {  // (a pane of glass: what is behind it is lit already)
         float ld = 1.0 / iz;
         mat3 c2w = u_sky_dir != 0 ? u_sky_face[v_face] : u_cam_to_world;
         vec3 lp = c2w * vec3((u_proj.x - gl_FragCoord.x) * ld / u_proj.z, (u_proj.y - gl_FragCoord.y) * ld / u_proj.w, 128.0 - ld);
         vec3 dn = cross(dFdx(lp), dFdy(lp));
-        if (mode == 3) discard;  // (the original's painted shadows: the sun's own now)
         vec3 ln = v_plain != 0 ? v_nz : v_nz / iz;
         ln = dot(ln, ln) > 1e-12 ? c2w * ln : dn;
         ln = dot(ln, ln) > 1e-12 ? normalize(ln) : vec3(0.0, 1.0, 0.0);
@@ -1963,9 +1994,13 @@ void main() {
     }
 
     o_mul = vec4(0.0);
-    if (mode == 3) {  // darken (fading out with the fog)
-        o_add = vec4(u_darken_add * (1.0 - fog), 0.0);
-        o_mul = vec4(mix(u_darken_mul, vec3(1.0), fog), 1.0);
+    if (mode == 3) {  // darken: a pane of glass (fading out with the fog)
+        vec4 shine = vec4(0.0);
+#ifdef GLASS
+        if (u_probe_n > 0 && v_shadow <= -10) shine = pane(iz, -10 - v_shadow);
+#endif
+        o_add = vec4((u_darken_add * (1.0 - shine.a) + shine.rgb) * (1.0 - fog), 0.0);
+        o_mul = vec4(mix(u_darken_mul * (1.0 - shine.a), vec3(1.0), fog), 1.0);
         return;
     }
     float far_alpha = 1.0;
@@ -2640,6 +2675,7 @@ struct GlScene::Impl {
     bool glass_stale = true;
     uint64_t glass_serial = 0;
     std::vector<std::array<float, 6>> glass_points;
+    size_t glass_panes = 0;  // the last ones: TrackMesh::panes
     const TrackMesh* glass_mesh = nullptr;
     const TrackMesh* glass_mesh_now = nullptr;  // the last picture's
     GLuint probe_tex = 0, probe_fbo = 0, probe_data_tex = 0;
@@ -2656,13 +2692,17 @@ struct GlScene::Impl {
         ++glass_serial;
         probe_n = 0;
         const size_t step = size_t(TrackMesh::kTriTexels) * 4;
+        const auto add = [&](const float* v) {
+            const float* o = mesh.parts.data() + size_t(v[19]) * size_t(TrackMesh::kPartTexels) * 4;
+            glass_points.push_back({o[0] + (v[0] + v[4] + v[8]) / 3, o[1] + (v[1] + v[5] + v[9]) / 3, o[2] + (v[2] + v[6] + v[10]) / 3, -v[16], -v[17], -v[18]});
+        };
         for (size_t t = 0; t + step <= mesh.tris.size(); t += step) {
             const float* v = mesh.tris.data() + t;
             const int mi = int(v[20]);
-            if (mi < 0 || size_t(mi) >= entries.size() || entries[size_t(mi)].gloss_layer < 0) continue;
-            const float* o = mesh.parts.data() + size_t(v[19]) * size_t(TrackMesh::kPartTexels) * 4;
-            glass_points.push_back({o[0] + (v[0] + v[4] + v[8]) / 3, o[1] + (v[1] + v[5] + v[9]) / 3, o[2] + (v[2] + v[6] + v[10]) / 3, -v[16], -v[17], -v[18]});
+            if (mi >= 0 && size_t(mi) < entries.size() && entries[size_t(mi)].gloss_layer >= 0) add(v);
         }
+        for (size_t t = 0; t + step <= mesh.panes.size(); t += step) add(mesh.panes.data() + t);
+        glass_panes = mesh.pane_count();
     }
     uint64_t glass_mesh_serial = 0;
     // (for the program in use; cube: a face of the cubes, which keeps distances in alpha; on: the glass)
@@ -4279,7 +4319,8 @@ struct GlScene::Impl {
     uint64_t mesh_serial = 0;
     bool mesh_mats = false;  // the materials' are there (ensure_textures makes them anew)
     bool mesh_ok = false;
-    std::vector<GLint> mesh_first;
+    std::vector<GLint> mesh_first, pane_first;
+    std::vector<GLsizei> pane_count;
     std::vector<GLsizei> mesh_count;
     float sun[3] = {0.45f, 0.75f, 0.48f};  // towards the sun (world; set_sun)
     float sun_strength = 1.0f;
@@ -4504,11 +4545,12 @@ struct GlScene::Impl {
     void ensure_mesh(const TrackMesh& mesh) {
         if (std::vector<int> cuts = cut_list(); mesh_serial != mesh.serial || cuts != mesh_cuts) {
             mesh_serial = mesh.serial;
-            if (cuts.empty()) {
+            if (cuts.empty() && mesh.panes.empty()) {
                 fill_buffer_texture(0, mesh.tris.data(), mesh.tris.size() * sizeof(float));
             } else {
                 std::vector<float> tris = mesh.tris;
-                cut_modes(tris, size_t(TrackMesh::kTriTexels));
+                if (!cuts.empty()) cut_modes(tris, size_t(TrackMesh::kTriTexels));
+                tris.insert(tris.end(), mesh.panes.begin(), mesh.panes.end());  // (the panes of glass after them: draw_panes)
                 fill_buffer_texture(0, tris.data(), tris.size() * sizeof(float));
             }
             mesh_cuts = std::move(cuts);
@@ -7353,6 +7395,7 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
     return out.empty() ? 0 : d.glass_serial;
 }
 
+size_t GlScene::glass_panes() const { return d_->glass_panes; }
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
 void GlScene::set_flood_frame(std::shared_ptr<const FloodFrame> frame) {
     if (frame == d_->flood_frame) return;
@@ -8061,11 +8104,12 @@ void GlScene::draw_picture(const SceneFrame& f) {
     d.bind_scene_textures();
     const bool mesh = f.mesh && d.mesh_ok && f.mesh_ranges && !f.mesh_ranges->empty();
     if (!cube) d.glass_mesh_now = mesh ? f.mesh : nullptr;
+    GLuint track_prog = 0;  // (the panes of glass too, later)
     if (mesh) {
         const prof::Zone z("mesh");
         d.ensure_mesh(*f.mesh);
         const bool all_baked = d.track_baked_prog && d.baked && d.lighting > 0;
-        const GLuint track_prog = all_baked ? d.track_baked_prog : d.track_prog;
+        track_prog = all_baked ? d.track_baked_prog : d.track_prog;
         uniforms(track_prog, all_baked ? d.track_baked_loc : d.track_loc, all_baked ? d.track_baked_sky_loc : d.track_sky_loc);
         for (int i = 0; i < 3; ++i) {
             gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
@@ -8275,8 +8319,35 @@ void GlScene::draw_picture(const SceneFrame& f) {
         depths(0.0f, GL_ZERO);
         glDisable(GL_STENCIL_TEST);
     };
+    // (ours) The panes of glass, far to near, over all that is solid: what is behind each darkened, what it
+    // reflects added. Not in the cube's faces.
+    bool panes_drawn = cube || !mesh || !f.mesh_panes || f.mesh_panes->empty();
+    const auto draw_panes = [&]() {
+        panes_drawn = true;
+        const gl::GpuZone z("glass panes");
+        d.pane_first.clear();
+        for (const int t : *f.mesh_panes) d.pane_first.push_back((int(f.mesh->tri_count()) + t) * 3);
+        d.pane_count.assign(d.pane_first.size(), 3);
+        prof::count("draw calls", 1);
+        gl::UseProgram(track_prog);
+        for (int i = 0; i < 3; ++i) {
+            gl::ActiveTexture(GLenum(GL_TEXTURE0 + kMeshUnit + i));
+            glBindTexture(GL_TEXTURE_BUFFER, d.mesh_tex[i]);
+        }
+        gl::ActiveTexture(GL_TEXTURE0);
+        gl::BindVertexArray(d.sky_vao);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);  // (as the deferred ones)
+        glDepthMask(GL_FALSE);
+        gl::MultiDrawArrays(GL_TRIANGLES, d.pane_first.data(), d.pane_count.data(), GLsizei(d.pane_first.size()));
+        glDepthMask(GL_TRUE);
+        if (samples) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        if (d.verts.empty()) return;
+        gl::UseProgram(d.scene_prog);
+        gl::BindVertexArray(d.vao);
+    };
     for (size_t bi = 0; bi < f.batches.size();) {
         if (!cars_drawn && f.batches[bi].kind == SceneBatch::Deferred) draw_cars();
+        if (!panes_drawn && f.batches[bi].kind == SceneBatch::Deferred) draw_panes();
         const SceneBatch::Kind kind = f.batches[bi].kind;
         const size_t first = ranges[bi].first;
         size_t count = ranges[bi].second;
@@ -8384,6 +8455,7 @@ void GlScene::draw_picture(const SceneFrame& f) {
         }
     }
     if (!cars_drawn) draw_cars();
+    if (!panes_drawn) draw_panes();
     // (ours) the glow maps' glow where they show, again, beside the picture (none of it without them)
     const bool bloom = !cube && !d.screen_pass && !f.backdrop && (d.bloom_any || (mesh && d.mesh_glow)) && d.bloom_strength > 0 && (mesh || objects) && d.ensure_bloom();
     if (bloom) {

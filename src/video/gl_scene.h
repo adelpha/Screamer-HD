@@ -34,6 +34,7 @@ public:
     bool takes_objects() const override;
     bool casts_shadows() const override;
     uint64_t glass_points(std::vector<std::array<float, 6>>& out) override;
+    size_t glass_panes() const override;
     void begin_probes(int n) override;
     void store_probe(int i, const std::array<float, 6>& at) override;
     void end_probes() override;

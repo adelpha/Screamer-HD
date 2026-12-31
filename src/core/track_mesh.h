@@ -3,7 +3,8 @@
 // it on the graphics card and does there what Renderer::draw_model_into and draw_polygon do on
 // the CPU: transforming, facing the eye, the edges moved out, the painted lines widened. Made
 // once (again when the track's edits change). What cannot be done that way stays with the
-// CPU: translucent and darkening faces (drawn far to near), animated parts, cars.
+// CPU: translucent faces (drawn far to near), animated parts, cars. Panes of glass (the darkening
+// faces) are kept apart, for the hardware renderer to blend over the finished picture.
 
 #include "core/track.h"
 
@@ -46,6 +47,10 @@ struct TrackMesh {
     struct Range {
         uint32_t first = 0, count = 0;  // triangles
     };
+    // (ours) The panes of glass (pane_face), as tris; not among them, so that nothing takes them for solid.
+    std::vector<float> panes;
+    std::vector<Range> pane_ranges;  // per placement
+    size_t pane_count() const { return panes.size() / (size_t(kTriTexels) * 4); }
     std::vector<Range> ranges;      // per placement
     std::vector<uint8_t> left;      // per placement: something of it is left to the CPU
     std::vector<uint32_t> left_list;  // those placements
@@ -64,7 +69,11 @@ struct TrackMesh {
     size_t tri_count() const { return tris.size() / (size_t(kTriTexels) * 4); }
 };
 
-// Whether the face is in the mesh (else the CPU draws it).
+// (ours) A pane of glass: a darkening face (material types 12 and 13) of a part that stays where it is
+// placed. They have no texture; the original darkens what is behind them to 60% (build_darken_tables).
+// Only MAP5 has any (the box by its start, the windows along its bridges), and nothing else uses the types.
+bool pane_face(const Model& m, const Part& part, const Face& f, const Material* mat);
+// Whether the face is in the mesh (else, unless it is a pane, the CPU draws it).
 bool mesh_face(const Model& m, const Part& part, const Face& f, const Material* mat);
 // (ours) A street lamp's light cone: a see-through light face (material type 14) of a part of the
 // track's placements that stays where it is placed (MAP4's lamps; not the smoke and the like, which

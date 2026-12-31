@@ -3728,27 +3728,39 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         };
                         std::vector<Group> groups;
                         float reach = 1600.0f;
-                        do {  // (as many as there is room for)
-                            reach *= 1.25f;
-                            groups.clear();
-                            for (size_t k = 0; k < glass.size(); ++k) {
-                                const auto& g = glass[k];
-                                Group* best = nullptr;
-                                float bd = reach * reach;
-                                for (Group& q : groups) {
-                                    const float dx = g[0] - q.mid[0], dy = g[1] - q.mid[1], dz = g[2] - q.mid[2], d = dx * dx + dy * dy + dz * dz;
-                                    if (d < bd && g[3] * q.out[0] + g[4] * q.out[1] + g[5] * q.out[2] > 0.8f) {
-                                        bd = d;
-                                        best = &q;
+                        // (the textures' windows first, then the panes one looks through (MAP5's), which get what
+                        // is left and at least kPaneProbes: so many panes do not make the windows' groups larger)
+                        const auto group = [&](size_t from, size_t to, size_t most) {
+                            const size_t before = groups.size();
+                            reach = 1600.0f;
+                            do {  // (as many as there is room for)
+                                reach *= 1.25f;
+                                groups.resize(before);
+                                for (size_t k = from; k < to; ++k) {
+                                    const auto& g = glass[k];
+                                    Group* best = nullptr;
+                                    float bd = reach * reach;
+                                    for (size_t gi = before; gi < groups.size(); ++gi) {
+                                        Group& q = groups[gi];
+                                        const float dx = g[0] - q.mid[0], dy = g[1] - q.mid[1], dz = g[2] - q.mid[2], d = dx * dx + dy * dy + dz * dz;
+                                        if (d < bd && g[3] * q.out[0] + g[4] * q.out[1] + g[5] * q.out[2] > 0.8f) {
+                                            bd = d;
+                                            best = &q;
+                                        }
                                     }
+                                    if (!best) {
+                                        groups.push_back({{g[0], g[1], g[2]}, {g[3], g[4], g[5]}, {}});
+                                        best = &groups.back();
+                                    }
+                                    best->members.push_back(k);
                                 }
-                                if (!best) {
-                                    groups.push_back({{g[0], g[1], g[2]}, {g[3], g[4], g[5]}, {}});
-                                    best = &groups.back();
-                                }
-                                best->members.push_back(k);
-                            }
-                        } while (groups.size() > size_t(scr::SceneSink::kGlassProbes) && reach < 200000.0f);
+                            } while (groups.size() - before > most && reach < 200000.0f);
+                        };
+                        constexpr size_t kPaneProbes = 24;
+                        const size_t panes = std::min(hw_sink->glass_panes(), glass.size()), windows = glass.size() - panes;
+                        group(0, windows, size_t(scr::SceneSink::kGlassProbes) - (panes ? kPaneProbes : 0));
+                        const float window_reach = reach;
+                        if (panes) group(windows, glass.size(), size_t(scr::SceneSink::kGlassProbes) - std::min(groups.size(), size_t(scr::SceneSink::kGlassProbes) - kPaneProbes));
                         probe_at.clear();
                         for (const Group& q : groups) {
                             std::array<float, 6> a{};
@@ -3773,7 +3785,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             hw_sink->store_probe(int(g), q);
                         }
                         hw_sink->end_probes();
-                        SDL_Log("glass: %zu triangles, %zu probes (reach %.0f), drawn in %.0f ms", glass.size(), probe_at.size(), double(reach),
+                        SDL_Log("glass: %zu triangles (%zu of panes), %zu probes (reach %.0f, panes %.0f), drawn in %.0f ms", glass.size(), panes, probe_at.size(), double(window_reach), double(panes ? reach : 0.0f),
                                 double(SDL_GetTicksNS() - t0) / 1e6);
                     }
                     // (half of it a picture while they come fast, so that the rest is never more than some

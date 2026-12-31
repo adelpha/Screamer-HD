@@ -48,6 +48,13 @@ bool mesh_face(const Model& m, const Part& part, const Face& f, const Material* 
     return true;
 }
 
+bool pane_face(const Model& m, const Part& part, const Face& f, const Material* mat) {
+    if (m.car || !part.frames.empty() || f.count < 3 || f.count > 6 || !mat || (mat->type >> 1) != 6) return false;
+    for (size_t i = 0; i < f.count; ++i)
+        if (f.vtx[i] >= part.vertices.size()) return false;
+    return true;
+}
+
 bool light_cone_face(const Model& m, const Part& part, const Face& f, const Material* mat) {
     return !m.car && part.frames.empty() && f.count >= 3 && mat && mat->type == 14;
 }
@@ -58,7 +65,9 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
     mesh.tris.clear();
     mesh.parts.clear();
     mesh.cones.clear();
+    mesh.panes.clear();
     mesh.ranges.assign(t.placements.size(), {});
+    mesh.pane_ranges.assign(t.placements.size(), {});
     mesh.left.assign(t.placements.size(), 0);
     static constexpr float kClassBias[5] = {0.0f, 6000.0f, 3200.0f, 24000.0f, 800.0f};  // (Renderer::draw_placement_range)
     const MaterialLibrary* lib = t.materials ? &*t.materials : nullptr;
@@ -68,6 +77,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
         const int instead = o.pure_depth && pl < t.depth_object.size() ? t.depth_object[pl] : -1;
         const Model& m = instead >= 0 ? t.depth_objects[size_t(instead)] : t.objects[size_t(p.object)];
         mesh.ranges[pl].first = uint32_t(mesh.tri_count());
+        mesh.pane_ranges[pl].first = uint32_t(mesh.pane_count());
         const bool seal_edges = p.slot == 0 || (m.has_strips && !o.seal_all);
         const bool road = p.slot == 0 || m.has_strips;  // (as Track's road: wherever it is listed)
         const bool sheet = o.pure_depth && ground_sheet(t, p);
@@ -83,7 +93,8 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
             bool any = false;
             for (const Face& f : part.faces) {
                 if (f.count < 3) continue;
-                if (mesh_face(m, part, f, lib ? lib->find(f.material) : nullptr)) any = true;
+                const Material* mat = lib ? lib->find(f.material) : nullptr;
+                if (mesh_face(m, part, f, mat) || pane_face(m, part, f, mat)) any = true;
                 else mesh.left[pl] = 1;
             }
             const bool placed = part.angles != std::array<int32_t, 3>{};
@@ -135,7 +146,9 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
             for (int c = 0; c < 3; ++c) mesh.parts.insert(mesh.parts.end(), {r.m[0][c], r.m[1][c], r.m[2][c], off[size_t(c)]});
             for (const Face& f : part.faces) {
                 const Material* mat = lib ? lib->find(f.material) : nullptr;
-                if (!mesh_face(m, part, f, mat)) continue;
+                const bool pane = pane_face(m, part, f, mat);
+                if (!pane && !mesh_face(m, part, f, mat)) continue;
+                std::vector<float>& into = pane ? mesh.panes : mesh.tris;
                 const bool has_texture = lib && mat && mat->width > 0 && mat->height > 0;
                 const detail::FillMode mode = mode_of(mat, has_texture);
                 const size_t n = f.count;
@@ -162,7 +175,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                     if (clamp) bits |= TrackMesh::kClampUv;
                     if (!o.seal_all) bits |= TrackMesh::kSealBehind;
                     if (o.textures) bits |= TrackMesh::kTexels;
-                    if (seal_edges) bits |= TrackMesh::kSealEdges;
+                    if (seal_edges && !pane) bits |= TrackMesh::kSealEdges;
                     if (strip) bits |= TrackMesh::kStrip;
                     if (f.folded && o.folded) bits |= TrackMesh::kFolded;
                     if (o.pure_depth) bits |= TrackMesh::kPureDepth;
@@ -171,7 +184,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
                     if (f.up_lit) bits |= TrackMesh::kUpLit;
                     // (a fourth corner: the one this triangle leaves out)
                     const auto& d = n == 4 ? pos[f.vtx[k == 1 ? 3 : 1]] : a;
-                    mesh.tris.insert(mesh.tris.end(),
+                    into.insert(into.end(),
                                      {a[0], a[1], a[2], u[0], b[0], b[1], b[2], v[0], c[0], c[1], c[2], u[k], v[k], u[k + 1], v[k + 1], float(bits), nw[0], nw[1], nw[2],
                                       part_number, mat && lib ? float(mat - lib->materials().data()) : -1.0f, o.face_lists ? float(f.lists) : 65535.0f, float(p.animation),
                                       float(mat ? mat->frames : 0), face_bias, flat_y, flat, frame, d[0], d[1], d[2], n == 4 ? (k == 1 ? 1.0f : 2.0f) : 0.0f});
@@ -179,6 +192,7 @@ void build_track_mesh(const Track& t, const TrackMeshOptions& o, TrackMesh& mesh
             }
         }
         mesh.ranges[pl].count = uint32_t(mesh.tri_count()) - mesh.ranges[pl].first;
+        mesh.pane_ranges[pl].count = uint32_t(mesh.pane_count()) - mesh.pane_ranges[pl].first;
     }
     mesh.left_list.clear();
     for (size_t pl = 0; pl < mesh.left.size(); ++pl)
