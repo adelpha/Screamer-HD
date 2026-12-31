@@ -1823,14 +1823,15 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
 }
 // A pane of glass one looks through (Mode::Darken): what it reflects, and how much of what is behind it
 // that takes away (a). Clear glass reflects little head on and much at a glancing angle.
+const float kPaneShine = 0.5;  // (all of it, times this: StOo's taste)
 vec4 pane(float iz, int probe) {
     vec3 env, r;
     float facing, far;
     if (!glass_ray(v_izs, iz, probe, env, facing, r, far)) return vec4(0.0);
-    float amount = 0.14 + 0.86 * pow(1.0 - facing, 5.0);
+    float amount = kPaneShine * (0.14 + 0.86 * pow(1.0 - facing, 5.0));
     vec3 o = env * amount;
     // (the sun in it, where the probe sees the sky that way)
-    if (u_spec > 0.0) o += sun_glint(r, 0.0) * u_spec * smoothstep(15.5, 16.5, far);
+    if (u_spec > 0.0) o += sun_glint(r, 0.0) * u_spec * kPaneShine * smoothstep(15.5, 16.5, far);
     return vec4(o, amount);
 }
 #endif
