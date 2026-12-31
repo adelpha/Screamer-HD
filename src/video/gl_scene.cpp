@@ -1835,6 +1835,8 @@ vec4 pane(float iz, int probe) {
 }
 #endif
 
+)"
+R"(
 // The filler lets a pixel be drawn over one up to 0.05% nearer (tz * 1.0005 >= the depth
 // there): of nearly coplanar faces the one drawn later shows. A depth test cannot compare one
 // value and write another, so the depths are written in steps of that size instead (1/z on a
