@@ -58,7 +58,6 @@
 #include <memory>
 #include <optional>
 #include <sstream>
-#include <span>
 #include <string>
 #include <thread>
 #include <array>
@@ -3715,76 +3714,24 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     cube_renderer.set_sink(hw_sink);
                     cube_renderer.share_mesh(renderer3d);
                     cube_renderer.set_anim_counter(clock.anim_counter());
-                    // the probes for the scenery's glass: one in front of each group of triangles that lie
-                    // near each other and look the same way, the groups as large as they must be for there to be
-                    // room for all, each drawn once (a window keeps its probe: none is drawn anew as the camera moves,
-                    // which made windows change picture).
+                    // the probes for the scenery's glass: one in front of each group of windows that lie near
+                    // each other and look the same way, each drawn once, and each window its own for good
+                    // (chosen anew as the camera moves, windows changed picture)
                     static uint64_t probes_of = 0;
-                    static std::vector<std::array<float, 6>> glass, probe_at;  // (probe_at: one per group)
-                    static scr::GlassStream stream;  // (the fine ones near the camera, where there are too many)
+                    static std::vector<std::array<float, 6>> glass;
                     hw_sink->set_glass(opt.glass);
-                    const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0;
-                    if (of && of != probes_of) {
+                    if (const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0; of && of != probes_of) {
                         probes_of = of;
-                        // (the textures' windows first, then the panes one looks through (MAP5's), which have
-                        // at least kPaneProbes: so many panes do not make the windows' groups larger)
-                        const auto group = [&](std::span<const std::array<float, 6>> some, size_t most, float& reach) {
-                            std::vector<std::array<float, 6>> found;
-                            reach = 1600.0f;
-                            do {  // (as many as there is room for)
-                                reach *= 1.25f;
-                                found = scr::group_glass_probes(some, reach);
-                            } while (found.size() > most && reach < 200000.0f);
-                            if (found.size() > most) found.resize(most);
-                            return found;
-                        };
-                        const size_t kProbes = size_t(hw_sink->probe_room()), kPaneProbes = std::min<size_t>(80, kProbes / 2);
-                        const size_t panes = std::min(hw_sink->glass_panes(), glass.size()), windows = glass.size() - panes;
-                        const auto in_walls = std::span<const std::array<float, 6>>(glass).first(windows);
-                        const size_t room = std::min(kProbes - (panes ? kPaneProbes : 0), size_t(scr::SceneSink::kWindowProbes));
-                        float window_reach = 0.0f, pane_reach = 0.0f;
-                        stream.stop();
-                        probe_at = scr::group_glass_probes(in_walls, scr::GlassStream::kReach);
-                        size_t coarse = probe_at.size();
-                        if (coarse > room) {
-                            // (too many windows for each to have one near by. Fine ones round the camera, and
-                            // coarse ones where they do the most good; beside panes there is only room for those)
-                            coarse = panes ? room : std::min<size_t>(48, kProbes / 3);
-                            if (!panes) stream.start(std::move(probe_at), std::min<size_t>(128, kProbes - coarse));
-                            probe_at = scr::place_glass_probes(in_walls, track->sections, coarse);
-                            coarse = probe_at.size();
-                        } else {
-                            window_reach = scr::GlassStream::kReach;
-                        }
-                        if (panes) {
-                            const auto more = group(std::span<const std::array<float, 6>>(glass).subspan(windows), std::max(kPaneProbes, kProbes - std::min(probe_at.size(), kProbes)), pane_reach);
-                            probe_at.insert(probe_at.end(), more.begin(), more.end());
-                        }
                         const uint64_t t0 = SDL_GetTicksNS();
-                        hw_sink->begin_probes(int(probe_at.size()) + (stream.on() ? 128 : 0));
-                        hw_sink->begin_probes(0);
-                        for (size_t g = 0; g < probe_at.size(); ++g) {
-                            const auto& q = probe_at[g];
+                        const scr::GlassProbes probes = scr::group_glass_probes(glass, size_t(hw_sink->probe_room()));
+                        hw_sink->begin_probes(int(probes.at.size()), probes.of);
+                        for (size_t g = 0; g < probes.at.size(); ++g) {
+                            const auto& q = probes.at[g];
                             if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) break;
                             hw_sink->store_probe(int(g), q);
                         }
                         hw_sink->end_probes();
-                        SDL_Log("glass: %zu triangles (%zu of panes), %zu probes (reach %.0f, 0: placed; panes %.0f) and %zu fine ones near the camera, drawn in %.0f ms", glass.size(), panes, probe_at.size(),
-                                double(window_reach), double(pane_reach), stream.fine(), double(SDL_GetTicksNS() - t0) / 1e6);
-                        if (!stream.on()) hw_sink->set_fine_probes(-1, 0, 0);
-                    }
-                    if (stream.on() && of) {
-                        const auto& loads = stream.update(view_cam.x, view_cam.y, view_cam.z);
-                        if (!loads.empty()) {
-                            hw_sink->begin_probes(0);
-                            for (const auto& l : loads) {
-                                const auto& q = stream.probe(l.probe);
-                                if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) break;
-                                hw_sink->store_probe(int(probe_at.size() + l.place), q);
-                            }
-                            hw_sink->end_probes();
-                        }
-                        hw_sink->set_fine_probes(int(probe_at.size()), stream.from(), stream.to());
+                        SDL_Log("glass: %zu triangles, %zu probes (reach %.0f), drawn in %.0f ms", glass.size(), probes.at.size(), double(probes.reach), double(SDL_GetTicksNS() - t0) / 1e6);
                     }
                     // (half of it a picture while they come fast, so that the rest is never more than some
                     // 10 ms old; only where the clock paces the run: a headless one is the same every time)

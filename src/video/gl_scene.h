@@ -34,12 +34,10 @@ public:
     bool takes_objects() const override;
     bool casts_shadows() const override;
     uint64_t glass_points(std::vector<std::array<float, 6>>& out) override;
-    size_t glass_panes() const override;
-    void begin_probes(int n) override;
+    int probe_room() const override;
+    void begin_probes(int n, const std::vector<int>& of) override;
     void store_probe(int i, const std::array<float, 6>& at) override;
     void end_probes() override;
-    int probe_room() const override;
-    void set_fine_probes(int first, float from, float to) override;
     void set_glass(bool on) override;
     void set_headlight_reach(float reach) override;
     void set_headlight_shadows(int whose, int quality) override;

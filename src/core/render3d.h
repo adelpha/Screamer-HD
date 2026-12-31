@@ -319,23 +319,16 @@ public:
     virtual void set_cube_face(int) {}
     // (ours) The sun for the cars' highlights: towards it (world, y up), and how strong (0: none).
     virtual void set_sun(float, float, float, float, const float[3]) {}  // (towards it, how strong, its colour 0-255)
-    // (ours, an experiment) Reflections in the scenery's glass (the textures' gloss maps), from probes:
-    // cubes of the track, drawn once. glass_points: the middles of the triangles with glass and their
-    // ways out, and a number that changes when those do (0: none, or not possible here). Then
-    // begin_probes(n) makes room for n, and between begin_probes(0) and end_probes a draw_cube and a
-    // store_probe draw one.
-    // (kWindowProbes: the most the textures' windows may take; the rest are only for panes one looks through)
-    static constexpr int kGlassProbes = 184, kWindowProbes = 128;
+    // (ours) Reflections in the scenery's glass (the textures' gloss maps, the panes one looks through), from
+    // probes: cubes of the track, drawn once. glass_points: the middles of the triangles with glass (of the whole
+    // face, for the two of one) and their ways out, and a number that changes when those do (0: none, or not
+    // possible here). Then begin_probes makes room for `n` (at most probe_room), each triangle's probe in `of`,
+    // and between that and end_probes a draw_cube and a store_probe draw one.
     virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
-    // How many of those, the last ones, are of panes one looks through (TrackMesh::panes).
-    virtual size_t glass_panes() const { return 0; }
-    virtual void begin_probes(int) {}
+    virtual int probe_room() const { return 0; }
+    virtual void begin_probes(int /* n */, const std::vector<int>& /* of */) {}
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
-    // How many probes there is room for on this card (at most kGlassProbes), and from which on they are the
-    // fine ones near the camera (GlassStream; first < 0: none), for windows up to `to` away.
-    virtual int probe_room() const { return kGlassProbes; }
-    virtual void set_fine_probes(int /* first */, float /* from */, float /* to */) {}
     virtual void set_glass(bool) {}
     // (ours) how far the cars' headlights reach (--headlight-reach)
     virtual void set_headlight_reach(float) {}

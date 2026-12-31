@@ -56,6 +56,7 @@ namespace scr::gl {
     X(PFNGLVERTEXATTRIBIPOINTERPROC, VertexAttribIPointer)                     \
     X(PFNGLTEXIMAGE3DPROC, TexImage3D)                                         \
     X(PFNGLTEXSUBIMAGE3DPROC, TexSubImage3D)                                   \
+    X(PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC, CompressedTexSubImage3D)               \
     X(PFNGLGENERATEMIPMAPPROC, GenerateMipmap)                                 \
     X(PFNGLGENRENDERBUFFERSPROC, GenRenderbuffers)                             \
     X(PFNGLBINDRENDERBUFFERPROC, BindRenderbuffer)                             \
