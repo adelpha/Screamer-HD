@@ -1879,7 +1879,7 @@ void main() {
     // pixels past the polygon's own edges (sealing): as if a little further away
     if ((flags & 2) != 0 && any(lessThan(v_w, vec3(0.0)))) tz *= 0.995;
     // a pane of glass lies in the plane of its frame (MAP5's box by the start), and goes over it
-    if (mode == 3) tz *= 1.001;
+    if (mode == 3) tz *= 1.004;
     // below the ground: on it (a little of the distance kept, so that nearer faces still win)
     // (no further than it takes: seen at a low angle the ground is a long way nearer, and what is between
     // must still hide the car)
