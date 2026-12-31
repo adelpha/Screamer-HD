@@ -326,6 +326,8 @@ public:
     // and between that and end_probes a draw_cube and a store_probe draw one.
     virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
     virtual int probe_room() const { return 0; }
+    // How far it is from there, that way, to the track's nearest face (at most `most`).
+    virtual float room_in_front(const std::array<float, 6>&, float most) const { return most; }
     virtual void begin_probes(int /* n */, const std::vector<int>& /* of */) {}
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}

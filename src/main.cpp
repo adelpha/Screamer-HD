@@ -3726,7 +3726,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         const scr::GlassProbes probes = scr::group_glass_probes(glass, size_t(hw_sink->probe_room()));
                         hw_sink->begin_probes(int(probes.at.size()), probes.of);
                         for (size_t g = 0; g < probes.at.size(); ++g) {
-                            const auto& q = probes.at[g];
+                            // (half way to what stands in front of it, if that is near: not in a tree or against a wall)
+                            auto q = probes.at[g];
+                            constexpr float kOut = scr::GlassProbes::kInFront, kOff = 10.0f;
+                            for (size_t c = 0; c < 3; ++c) q[c] -= q[c + 3] * (kOut - kOff);
+                            const float out = std::clamp(hw_sink->room_in_front(q, kOut * 2) * 0.5f, kOff * 4, kOut);
+                            for (size_t c = 0; c < 3; ++c) q[c] += q[c + 3] * (out - kOff);
                             if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) break;
                             hw_sink->store_probe(int(g), q);
                         }
