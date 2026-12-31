@@ -16,6 +16,7 @@ add_executable(unit_tests
   unit/test_track.cpp
   unit/test_track_edit.cpp
   unit/test_flood_lights.cpp
+  unit/test_glass_probes.cpp
   unit/test_panes.cpp
   unit/test_light_bake.cpp
   unit/test_render_fill.cpp

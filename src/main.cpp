@@ -23,6 +23,7 @@
 #include "core/flood_lights.h"
 #include "core/framebuffer.h"
 #include "core/gamedata.h"
+#include "core/glass_probes.h"
 #include "core/hud.h"
 #include "core/menu.h"
 #include "core/image.h"
@@ -57,6 +58,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <span>
 #include <string>
 #include <thread>
 #include <array>
@@ -3759,9 +3761,17 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         constexpr size_t kPaneProbes = 80, kProbes = size_t(scr::SceneSink::kGlassProbes);
                         const size_t panes = std::min(hw_sink->glass_panes(), glass.size()), windows = glass.size() - panes;
                         group(0, windows, std::min(kProbes - (panes ? kPaneProbes : 0), size_t(scr::SceneSink::kWindowProbes)));
-                        const float window_reach = reach;
-                        if (panes) group(windows, glass.size(), std::max(kPaneProbes, kProbes - std::min(groups.size(), kProbes)));
-                        probe_at.clear();
+                        float window_reach = reach;
+                        // (too many windows for each to have one near by: where they do the most good instead)
+                        std::vector<std::array<float, 6>> placed;
+                        if (reach > 2000.0f) {
+                            const size_t room = std::min(kProbes - (panes ? kPaneProbes : 0), size_t(scr::SceneSink::kWindowProbes));
+                            placed = scr::place_glass_probes(std::span(glass).first(windows), track->sections, room);
+                            groups.clear();
+                            window_reach = 0.0f;
+                        }
+                        if (panes) group(windows, glass.size(), std::max(kPaneProbes, kProbes - std::min(groups.size() + placed.size(), kProbes)));
+                        probe_at = std::move(placed);
                         for (const Group& q : groups) {
                             std::array<float, 6> a{};
                             for (const size_t k : q.members)
@@ -3785,7 +3795,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                             hw_sink->store_probe(int(g), q);
                         }
                         hw_sink->end_probes();
-                        SDL_Log("glass: %zu triangles (%zu of panes), %zu probes (reach %.0f, panes %.0f), drawn in %.0f ms", glass.size(), panes, probe_at.size(), double(window_reach), double(panes ? reach : 0.0f),
+                        SDL_Log("glass: %zu triangles (%zu of panes), %zu probes (reach %.0f, 0: placed; panes %.0f), drawn in %.0f ms", glass.size(), panes, probe_at.size(), double(window_reach), double(panes ? reach : 0.0f),
                                 double(SDL_GetTicksNS() - t0) / 1e6);
                     }
                     // (half of it a picture while they come fast, so that the rest is never more than some
