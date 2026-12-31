@@ -44,16 +44,3 @@ TEST_CASE("glass probes: no more than there is room for") {
     CHECK(group_glass_probes({}, 10).at.empty());
     CHECK(group_glass_probes(glass, 0).at.empty());
 }
-
-TEST_CASE("glass probes: while windows are moved about, each keeps the nearest that looks its way") {
-    std::vector<std::array<float, 6>> glass;
-    for (int i = 0; i < 60; ++i) glass.push_back({float(i / 2) * 9000.0f, 500, 0, 0, 0, i % 2 ? 1.0f : -1.0f});
-    const GlassProbes p = group_glass_probes(glass, 2048);
-    CHECK(nearest_glass_probes(glass, p.at) == p.of);
-    for (auto& g : glass) g[0] += 300.0f, g[1] -= 100.0f;
-    CHECK(nearest_glass_probes(glass, p.at) == p.of);
-    glass.push_back({0, 0, 0, 0, 1, 0});  // (a new one that looks another way: one all the same)
-    const auto more = nearest_glass_probes(glass, p.at);
-    REQUIRE(more.size() == glass.size());
-    CHECK(size_t(more.back()) < p.at.size());
-}

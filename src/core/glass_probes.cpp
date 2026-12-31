@@ -58,24 +58,4 @@ GlassProbes group_glass_probes(std::span<const std::array<float, 6>> glass, size
     return out;
 }
 
-std::vector<int> nearest_glass_probes(std::span<const std::array<float, 6>> glass, std::span<const std::array<float, 6>> at) {
-    std::vector<int> of;
-    of.reserve(glass.size());
-    for (const auto& g : glass) {
-        int best = 0;
-        float bd = 1e30f;
-        for (size_t i = 0; i < at.size(); ++i) {
-            const auto& q = at[i];
-            const float dx = g[0] - q[0], dy = g[1] - q[1], dz = g[2] - q[2];
-            const float d = (dx * dx + dy * dy + dz * dz) * (g[3] * q[3] + g[4] * q[4] + g[5] * q[5] > 0.8f ? 1.0f : 1e6f);
-            if (d < bd) {
-                bd = d;
-                best = int(i);
-            }
-        }
-        of.push_back(best);
-    }
-    return of;
-}
-
 }  // namespace scr

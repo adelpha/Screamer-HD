@@ -3724,26 +3724,16 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     static uint64_t probes_of = 0;
                     static std::vector<std::array<float, 6>> glass;
                     hw_sink->set_glass(opt.glass);
-                    // (while the track is edited the ones there are stay, each window with the nearest: drawing
-                    // all of them takes too long for every move of a corner. All anew when the editor is left)
-                    static scr::GlassProbes probes;
-                    static bool probes_old = false;
                     const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0;
-                    if (of && of != probes_of && editing && !probes.at.empty()) {
+                    if (of && of != probes_of) {
                         probes_of = of;
-                        probes_old = true;
-                        probes.of = scr::nearest_glass_probes(glass, probes.at);
-                        hw_sink->keep_probes(probes.of);
-                    } else if (of && (of != probes_of || (probes_old && !editing))) {
-                        probes_of = of;
-                        probes_old = false;
                         const uint64_t t0 = SDL_GetTicksNS();
-                        probes = scr::group_glass_probes(glass, size_t(hw_sink->probe_room()));
+                        const scr::GlassProbes probes = scr::group_glass_probes(glass, size_t(hw_sink->probe_room()));
                         hw_sink->begin_probes(int(probes.at.size()), probes.of);
                         for (size_t g = 0; g < probes.at.size(); ++g) {
                             const auto& q = probes.at[g];
                             if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) {
-                                probes_old = true;  // (again next time)
+                                probes_of = 0;  // (again next time)
                                 break;
                             }
                             hw_sink->store_probe(int(g), q);

@@ -2735,7 +2735,6 @@ struct GlScene::Impl {
         gl::TexBuffer(GL_TEXTURE_BUFFER, GL_R32I, probe_of_buf);
     }
     uint64_t glass_mesh_serial = 0;
-    int probe_made = 0;  // how many are drawn, whatever became of the mesh
     // (for the program in use; cube: a face of the cubes, which keeps distances in alpha; on: the glass)
     void glass_uniforms(const SceneLoc& l, const SceneFrame& f, bool cube, bool on) {
         gl::Uniform1i(l.u_dist, cube ? 1 : 0);
@@ -7511,7 +7510,6 @@ void GlScene::begin_probes(int n, const std::vector<int>& of) {
     d.probing = true;
     d.probe_n = 0;
     n = std::clamp(n, 1, probe_room());
-    d.probe_made = 0;
     const int had_w = d.probe_w, had = d.probe_layers;
     d.probe_layers = n;
     // (all of them for good: no larger than leaves room for them in some 230 MB, compressed)
@@ -7682,14 +7680,7 @@ void GlScene::store_probe(int i, const std::array<float, 6>& at) {
     }
     gl::BindVertexArray(0);
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
-    d.probe_n = d.probe_made = std::max(d.probe_n, i + 1);
-}
-
-void GlScene::keep_probes(const std::vector<int>& of) {
-    Impl& d = *d_;
-    if (!d.probe_made) return;
-    d.upload_probe_of(of, d.probe_made);
-    d.probe_n = d.probe_made;
+    d.probe_n = std::max(d.probe_n, i + 1);
 }
 
 void GlScene::end_probes() { d_->probing = false; }

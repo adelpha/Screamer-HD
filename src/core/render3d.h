@@ -327,8 +327,6 @@ public:
     virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
     virtual int probe_room() const { return 0; }
     virtual void begin_probes(int /* n */, const std::vector<int>& /* of */) {}
-    // Those there are, for triangles that changed (as in glass_points since).
-    virtual void keep_probes(const std::vector<int>& /* of */) {}
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
     virtual void set_glass(bool) {}
