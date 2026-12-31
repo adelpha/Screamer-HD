@@ -3756,11 +3756,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                                 }
                             } while (groups.size() - before > most && reach < 200000.0f);
                         };
-                        constexpr size_t kPaneProbes = 24;
+                        constexpr size_t kPaneProbes = 80, kProbes = size_t(scr::SceneSink::kGlassProbes);
                         const size_t panes = std::min(hw_sink->glass_panes(), glass.size()), windows = glass.size() - panes;
-                        group(0, windows, size_t(scr::SceneSink::kGlassProbes) - (panes ? kPaneProbes : 0));
+                        group(0, windows, std::min(kProbes - (panes ? kPaneProbes : 0), size_t(scr::SceneSink::kWindowProbes)));
                         const float window_reach = reach;
-                        if (panes) group(windows, glass.size(), size_t(scr::SceneSink::kGlassProbes) - std::min(groups.size(), size_t(scr::SceneSink::kGlassProbes) - kPaneProbes));
+                        if (panes) group(windows, glass.size(), std::max(kPaneProbes, kProbes - std::min(groups.size(), kProbes)));
                         probe_at.clear();
                         for (const Group& q : groups) {
                             std::array<float, 6> a{};

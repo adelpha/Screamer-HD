@@ -324,7 +324,8 @@ public:
     // ways out, and a number that changes when those do (0: none, or not possible here). Then
     // begin_probes(n) makes room for n, and between begin_probes(0) and end_probes a draw_cube and a
     // store_probe draw one.
-    static constexpr int kGlassProbes = 128;
+    // (kWindowProbes: the most the textures' windows may take; the rest are only for panes one looks through)
+    static constexpr int kGlassProbes = 184, kWindowProbes = 128;
     virtual uint64_t glass_points(std::vector<std::array<float, 6>>&) { return 0; }
     // How many of those, the last ones, are of panes one looks through (TrackMesh::panes).
     virtual size_t glass_panes() const { return 0; }
