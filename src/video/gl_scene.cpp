@@ -3144,6 +3144,7 @@ struct GlScene::Impl {
         bake_finished = false;
         bake_progress = -1;
         if (bake_result) upload_bake(*bake_result);
+        ++glass_serial;  // (the glass reflects the track with this light: its probes anew)
         bake_result.reset();
     }
     // The lamps: where the emission maps' texels glow on the track mesh's faces (sampled across each
