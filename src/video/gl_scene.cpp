@@ -171,6 +171,7 @@ uniform float u_slack;     // pixels the road's edges are moved out
 uniform int u_anim;        // the animation counter
 uniform vec2 u_size;
 uniform int u_probe_n;
+uniform vec3 u_probe_fine;  // the first of the fine ones (1e9: none), and the distances they fade out between
 uniform sampler2D u_probe_data;  // the glass's probes: where (from the camera), the way they look; two texels each
 uniform int u_mask;              // the motion blur's mask: the road's 1 / z where it shows (2: (ours) all of the track's, the SSAO's)
 uniform float u_lighting;        // (ours) lit by the sun and the lamps: the normal for every face
@@ -293,16 +294,27 @@ void main() {
     if ((flags & 128) != 0 || mode == 3) {  // (glass: a texture's, or a pane one looks through)
         // (the nearest that looks the same way, the same for the whole triangle)
         float best = 1.6e9;  // (none within 40000: as painted)
+        // (the fine ones near the camera, from u_probe_fine.x on: GlassStream. Over the other by the distance)
+        float fine_best = 3500.0 * 3500.0;  // GlassStream::kOwn
+        int coarse = -1, fine = 0;
         // (of the whole face: the two triangles of a pane take the same one)
         vec3 mid = t7.w != 0.0 ? (world_a + world_b + world_c + t7.xyz + (world_a - t0.xyz)) / 4.0 : (world_a + world_b + world_c) / 3.0;
         for (int i = 0; i < u_probe_n; ++i) {
             vec3 q = mid - texelFetch(u_probe_data, ivec2(i * 2, 0), 0).xyz;
             float e = dot(texelFetch(u_probe_data, ivec2(i * 2 + 1, 0), 0).xyz, -t4.xyz) > 0.6 ? dot(q, q) : 1e30;
-            if (e < best) {
+            if (float(i) >= u_probe_fine.x) {
+                if (e < fine_best) {
+                    fine_best = e;
+                    fine = i;
+                }
+            } else if (e < best) {
                 best = e;
-                v_shadow = -10 - i;
+                coarse = i;
             }
         }
+        float much = fine > 0 ? 1.0 - smoothstep(u_probe_fine.y, max(u_probe_fine.z, u_probe_fine.y + 1.0), length(mid)) : 0.0;
+        if (coarse < 0 && much > 0.0) coarse = fine;
+        if (coarse >= 0) v_shadow = -10 - (coarse + 256 * (fine + 256 * int(much * 255.0 + 0.5)));
     }
     float bias = t6.x;
     if (t6.y < u_cam.y) bias = min(bias, -4096.0);  // (flat ground below the eye: kFlatGroundBias)
@@ -1777,18 +1789,7 @@ vec3 probe_uv(int probe, vec3 h) {
 // meet and does not break.
 // facing: how squarely it is looked at (0: edge on); r: the way the ray goes; far: how far what it
 // shows is (log2; the sky: 17). to_us: the pane's normal, in the camera's axes. False: none.
-bool glass_ray(vec3 to_us, float iz, int probe, out vec3 env, out float facing, out vec3 r, out float far) {
-    env = r = vec3(0.0);
-    facing = far = 0.0;
-    float d = 1.0 / iz;
-    vec3 p = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
-    vec3 eye = u_cam_to_world * vec3(0.0, 0.0, 128.0);
-    vec3 v = normalize(p - eye);
-    vec3 n = u_cam_to_world * to_us;
-    if (dot(n, n) < 1e-12) return false;
-    n = normalize(n);
-    if (dot(n, v) > 0.0) n = -n;
-    r = reflect(v, n);
+void probe_look(int probe, vec3 p, vec3 r, out vec3 env, out float far) {
     vec3 x = p - texelFetch(u_probe_data, ivec2(probe * 2, 0), 0).xyz;
     float b = dot(x, r), xx = dot(x, x);
     // (a pane as far from its probe as what the probe sees beyond it, or nearly: one probe for a whole
@@ -1808,6 +1809,29 @@ bool glass_ray(vec3 to_us, float iz, int probe, out vec3 env, out float facing, 
     vec3 at = probe_uv(probe, h);
     env = textureLod(u_probes, at, 0.0).rgb;
     far = textureLod(u_probe_dist, at, 0.0).r;
+}
+// (probes: the coarse one, 256 times the fine one and 65536 times how much of that, of 255)
+bool glass_ray(vec3 to_us, float iz, int probes, out vec3 env, out float facing, out vec3 r, out float far) {
+    env = r = vec3(0.0);
+    facing = far = 0.0;
+    float d = 1.0 / iz;
+    vec3 p = u_cam_to_world * vec3((u_proj.x - gl_FragCoord.x) * d / u_proj.z, (u_proj.y - gl_FragCoord.y) * d / u_proj.w, 128.0 - d);
+    vec3 eye = u_cam_to_world * vec3(0.0, 0.0, 128.0);
+    vec3 v = normalize(p - eye);
+    vec3 n = u_cam_to_world * to_us;
+    if (dot(n, n) < 1e-12) return false;
+    n = normalize(n);
+    if (dot(n, v) > 0.0) n = -n;
+    r = reflect(v, n);
+    float much = float(probes >> 16) / 255.0;
+    if (much < 1.0) probe_look(probes & 255, p, r, env, far);
+    if (much > 0.0) {
+        vec3 fine_env;
+        float fine_far;
+        probe_look((probes >> 8) & 255, p, r, fine_env, fine_far);
+        env = mix(env, fine_env, much);
+        far = mix(far, fine_far, much);
+    }
     facing = clamp(dot(-v, n), 0.0, 1.0);
     return true;
 }
@@ -2486,7 +2510,7 @@ struct GlScene::Impl {
     struct SceneLoc {
         GLint u_size = -1, u_darken_mul = -1, u_darken_add = -1, u_fade = -1, u_true_depth = -1, u_grad_scale = -1, u_bias_add = -1, u_back_off = -1, u_depth_only = -1;
         GLint u_linear = -1, u_fog = -1, u_a2c = -1;
-        GLint u_dist = -1, u_probe_n = -1, u_screen = -1;
+        GLint u_dist = -1, u_probe_n = -1, u_probe_fine = -1, u_screen = -1;
         GLint u_shadows = -1, u_shadow_c = -1, u_shadow_x = -1, u_shadow_y = -1, u_shadow_l = -1, u_shadow_pixel = -1, u_self_shadow = -1;
         GLint u_refl = -1, u_refl_amount = -1, u_fresnel = -1, u_proj = -1, u_cam_to_world = -1, u_face = -1, u_sun = -1, u_spec = -1, u_wet = -1, u_wet_time = -1, u_wet_down = -1, u_wet_n = -1, u_wet_at = -1, u_wet_car = -1, u_sheen = -1, u_sun_shift = -1;
         GLint u_lamps_only = -1, u_lamp_dim = -1, u_lighting = -1, u_light_sun = -1, u_light_sky = -1, u_light_ground = -1, u_cam_world = -1, u_lgrid = -1, u_lgrid_n = -1, u_baked = -1, u_pdata_at = -1, u_floods = -1, u_flood_mask = -1, u_ft = -1, u_ft_of = -1, u_ft_n = -1;
@@ -2549,6 +2573,7 @@ struct GlScene::Impl {
             u_refl = gl::GetUniformLocation(p, "u_refl");
             u_dist = gl::GetUniformLocation(p, "u_dist");
             u_probe_n = gl::GetUniformLocation(p, "u_probe_n");
+            u_probe_fine = gl::GetUniformLocation(p, "u_probe_fine");
             u_screen = gl::GetUniformLocation(p, "u_screen");
             gl::Uniform1i(gl::GetUniformLocation(p, "u_screen_pic"), kScreenUnit);
             gl::Uniform1i(gl::GetUniformLocation(p, "u_probe_data"), kProbeDataUnit);
@@ -2683,6 +2708,7 @@ struct GlScene::Impl {
     const TrackMesh* glass_mesh_now = nullptr;  // the last picture's
     GLuint probe_tex = 0, probe_fbo = 0, probe_data_tex = 0;
     int probe_n = 0, probe_w = 0, probe_h = 0;
+    float probe_fine[3] = {1e9f, 0, 0};  // (set_fine_probes)
     std::vector<std::array<float, 6>> probe_at;
     GLuint probe_dist_tex = 0, probe_dist_prog = 0;
     GLint probe_dist_layer = -1;
@@ -2715,6 +2741,7 @@ struct GlScene::Impl {
         const int n = on && glass_on && probe_tex ? probe_n : 0;
         gl::Uniform1i(l.u_probe_n, n);
         if (!n) return;
+        gl::Uniform3f(l.u_probe_fine, probe_fine[0], probe_fine[1], probe_fine[2]);
         std::vector<float> at;
         for (int i = 0; i < n; ++i) {
             const auto& q = probe_at[size_t(i)];
@@ -7567,6 +7594,18 @@ void GlScene::store_probe(int i, const std::array<float, 6>& at) {
 }
 
 void GlScene::end_probes() { d_->probing = false; }
+
+int GlScene::probe_room() const {
+    GLint layers = 0;
+    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
+    return std::clamp(int(layers) / 6, 1, kMaxProbes);
+}
+
+void GlScene::set_fine_probes(int first, float from, float to) {
+    d_->probe_fine[0] = first < 0 ? 1e9f : float(first);
+    d_->probe_fine[1] = from;
+    d_->probe_fine[2] = to;
+}
 
 void GlScene::prepare(const Track& track) {
     d_->ensure_textures(track);

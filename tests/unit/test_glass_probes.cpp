@@ -54,3 +54,48 @@ TEST_CASE("glass probes: one is in front of its window, and none is wasted") {
     CHECK(place_glass_probes({}, road, 10).empty());
     CHECK(place_glass_probes(two, road, 0).empty());
 }
+
+TEST_CASE("glass probes: driving by, a window's own fine probe is there before it shows") {
+    std::vector<std::array<float, 6>> glass;
+    for (int i = 0; i < 400; ++i) {
+        glass.push_back({float(i) * 700.0f, 500, 2500, 0, 0, -1});
+        glass.push_back({float(i) * 700.0f, 500, -2500, 0, 0, 1});
+    }
+    GlassStream stream;
+    CHECK(!stream.on());
+    stream.start(group_glass_probes(glass, GlassStream::kReach), 40);
+    REQUIRE(stream.on());
+    REQUIRE(stream.fine() > 100);
+    std::vector<int> at(40, -1);  // (what is drawn in each place)
+    size_t most = 0;
+    bool own = true, once = true;
+    for (int frame = 0; frame < 600; ++frame) {
+        const float x = float(frame) * 300.0f;  // (some 300 km/h at 60 pictures a second)
+        const auto& loads = stream.update(x, 1500, 0);
+        if (frame > 5) most = std::max(most, loads.size());
+        for (const auto& l : loads) {
+            REQUIRE(l.place < at.size());
+            at[l.place] = int(l.probe);
+        }
+        if (frame <= 5) continue;
+        for (const auto& g : glass) {
+            if (std::hypot(g[0] - x, g[1] - 1500.0f, g[2]) > stream.to()) continue;
+            size_t nearest = 0, held = 0;
+            float bn = 1e9f, bh = 1e9f;
+            for (size_t i = 0; i < stream.fine(); ++i) {
+                const float d = to_probe(g, {stream.probe(i)});
+                if (d < bn) bn = d, nearest = i;
+                if (d < bh && std::find(at.begin(), at.end(), int(i)) != at.end()) bh = d, held = i;
+            }
+            own = own && nearest == held;
+            once = once && bn < GlassStream::kOwn;
+        }
+    }
+    CHECK(own);
+    CHECK(once);
+    CHECK(most <= 2);
+    CHECK(stream.to() > 5000.0f);
+    stream.stop();
+    CHECK(!stream.on());
+    CHECK(stream.update(0, 0, 0).empty());
+}

@@ -332,6 +332,10 @@ public:
     virtual void begin_probes(int) {}
     virtual void store_probe(int, const std::array<float, 6>& /* where, the way it looks out */) {}
     virtual void end_probes() {}
+    // How many probes there is room for on this card (at most kGlassProbes), and from which on they are the
+    // fine ones near the camera (GlassStream; first < 0: none), for windows up to `to` away.
+    virtual int probe_room() const { return kGlassProbes; }
+    virtual void set_fine_probes(int /* first */, float /* from */, float /* to */) {}
     virtual void set_glass(bool) {}
     // (ours) how far the cars' headlights reach (--headlight-reach)
     virtual void set_headlight_reach(float) {}
