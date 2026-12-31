@@ -5,8 +5,6 @@
 
 namespace scr {
 
-constexpr float kInFront = GlassProbes::kInFront;
-
 GlassProbes group_glass_probes(std::span<const std::array<float, 6>> glass, size_t most) {
     GlassProbes out;
     if (glass.empty() || most == 0) return out;
@@ -56,7 +54,7 @@ GlassProbes group_glass_probes(std::span<const std::array<float, 6>> glass, size
         f = std::max(f, (glass[k][0] - a[0]) * a[3] + (glass[k][1] - a[1]) * a[4] + (glass[k][2] - a[2]) * a[5]);
     }
     for (size_t i = 0; i < n; ++i)
-        for (size_t c = 0; c < 3; ++c) out.at[i][c] += out.at[i][c + 3] * (front[i] + kInFront);
+        for (size_t c = 0; c < 3; ++c) out.at[i][c] += out.at[i][c + 3] * (front[i] + 700.0f);
     return out;
 }
 

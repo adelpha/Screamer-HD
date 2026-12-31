@@ -1765,48 +1765,9 @@ vec3 probe_uv(int probe, vec3 h, vec2 half_texel) {
     vec2 at = clamp(vec2(0.5) - 0.5 * cf.xy / (128.0 - cf.z), half_texel, 1.0 - half_texel);
     return vec3((at + vec2(face % 3, face / 3)) / vec2(3.0, 2.0), float(probe));
 }
-// The scenery's glass: the ray it reflects, followed from here through what the probe in front of it sees
-// (its distances) to what it meets, so that windows with different probes show the same thing at the same place.
-float probe_far(int probe, vec3 h) {
-    float a = textureLod(u_probe_dist, probe_uv(probe, h, 0.5 / (vec2(textureSize(u_probe_dist, 0).xy) / vec2(3.0, 2.0))), 0.0).r;
-    return a > 0.998 ? 17.0 : a * 12.0 + 5.0;
-}
-// (hit: the clearest place it meets something, sure: how clear that is. Where the distance jumps there, the ray
-// may only go by behind something nearer to the probe: that fades into what is far away that way)
-// rise: how fast the ray leaves the pane (what lies in its plane, its own frame, is not met)
-void probe_ray(int probe, vec3 x, vec3 r, float rise, out vec3 hit, out float sure) {
-    hit = x + r * 60000.0;
-    sure = 0.0;
-    float before = 0.0, t = 100.0;
-    bool in_front = true;
-    for (int k = 0; k < 36 && sure < 0.95; ++k) {
-        vec3 h = x + r * t;
-        bool front = length(h) < exp2(probe_far(probe, h));
-        if (in_front && !front) {
-            float a = before, b = t;
-            for (int i = 0; i < 5; ++i) {
-                float m = (a + b) * 0.5;
-                vec3 q = x + r * m;
-                if (length(q) < exp2(probe_far(probe, q))) a = m;
-                else b = m;
-            }
-            h = x + r * b;
-            float d = length(h) * 0.02;
-            float s = 1.0 - smoothstep(0.3, 1.5, abs(probe_far(probe, h - r * d) - probe_far(probe, h + r * d)));
-            s *= smoothstep(0.02, 0.05, (b * rise - 10.0) / length(h));
-            if (s > sure) {
-                sure = s;
-                hit = h;
-            }
-        }
-        in_front = front;
-        before = t;
-        t *= 1.18;
-    }
-}
-vec4 probe_at(int probe, vec3 h) {
-    return vec4(textureLod(u_probes, probe_uv(probe, h, vec2(1.5, 1.0) / vec2(textureSize(u_probes, 0).xy)), 0.0).rgb, probe_far(probe, h));
-}
+// The scenery's glass: the probe in front of it, looked up where the ray from here would get to: as far as
+// what the probe shows there, the distances smoothed, so that the picture bends where near and far
+// meet and does not break.
 // facing: how squarely it is looked at (0: edge on); r: the way the ray goes; far: how far what it
 // shows is (log2; the sky: 17). to_us: the pane's normal, in the camera's axes. False: none.
 bool glass_ray(vec3 to_us, float iz, int probe, out vec3 env, out float facing, out vec3 r, out float far) {
@@ -1821,12 +1782,25 @@ bool glass_ray(vec3 to_us, float iz, int probe, out vec3 env, out float facing, 
     n = normalize(n);
     if (dot(n, v) > 0.0) n = -n;
     r = reflect(v, n);
-    vec3 x = p + u_probe_cam - texelFetch(u_probe_data, ivec2(probe, 0), 0).xyz, h;
-    float sure;
-    probe_ray(probe, x, r, dot(r, n), h, sure);
-    vec4 seen = mix(probe_at(probe, x + r * 60000.0), probe_at(probe, h), sure);
-    env = seen.rgb;
-    far = seen.a;
+    const vec2 kDist = 0.5 / vec2(20.0, 24.0);
+    vec3 x = p + u_probe_cam - texelFetch(u_probe_data, ivec2(probe, 0), 0).xyz;
+    float b = dot(x, r), xx = dot(x, x);
+    // (a pane as far from its probe as what the probe sees beyond it, or nearly: one probe for a whole
+    // street of windows, as in MAP4's city. Going by the distances there bends the picture round on
+    // itself, as on a ball about the pane: the way the reflection goes is all that is used there.)
+    float seen = exp2(textureLod(u_probe_dist, probe_uv(probe, r, kDist), 0.0).r);
+    float by_distance = 1.0 - smoothstep(0.3, 0.7, sqrt(xx) / max(seen, 1.0));
+    vec3 h = r * max(seen, 1000.0);  // (far enough that the faces' 128 does not count)
+    if (by_distance > 0.0) {
+        for (int k = 0; k < 2; ++k) {
+            float dist = exp2(textureLod(u_probe_dist, probe_uv(probe, h, kDist), 0.0).r);
+            dist = max(dist, length(x) * 1.2);
+            h = x + r * (-b + sqrt(max(b * b - xx + dist * dist, 0.0)));
+        }
+        h = mix(r * length(h), h, by_distance);
+    }
+    env = textureLod(u_probes, probe_uv(probe, h, vec2(1.5, 1.0) / vec2(textureSize(u_probes, 0).xy)), 0.0).rgb;
+    far = textureLod(u_probe_dist, probe_uv(probe, h, kDist), 0.0).r;
     facing = clamp(dot(-v, n), 0.0, 1.0);
     return true;
 }
@@ -7439,33 +7413,6 @@ uint64_t GlScene::glass_points(std::vector<std::array<float, 6>>& out) {
     return out.empty() ? 0 : d.glass_serial;
 }
 
-float GlScene::room_in_front(const std::array<float, 6>& at, float most) const {
-    const TrackMesh* mesh = d_->glass_mesh;
-    if (!mesh) return most;
-    const float *o = at.data(), *n = at.data() + 3;
-    const size_t step = size_t(TrackMesh::kTriTexels) * 4;
-    for (size_t t = 0; t < mesh->tri_count(); ++t) {
-        const float* v = mesh->tris.data() + t * step;
-        const float* q = mesh->parts.data() + size_t(v[19]) * size_t(TrackMesh::kPartTexels) * 4;
-        // (its plane, then its three sides)
-        const float ax = q[0] + v[0] - o[0], ay = q[1] + v[1] - o[1], az = q[2] + v[2] - o[2];
-        const float across = n[0] * v[16] + n[1] * v[17] + n[2] * v[18];
-        if (std::fabs(across) < 1e-4f) continue;
-        const float d = (ax * v[16] + ay * v[17] + az * v[18]) / across;
-        if (d <= 0.0f || d >= most) continue;
-        const float p[3] = {o[0] + n[0] * d - q[0], o[1] + n[1] * d - q[1], o[2] + n[2] * d - q[2]};
-        int plus = 0, minus = 0;
-        for (int k = 0; k < 3; ++k) {
-            const float *a = v + k * 4, *b = v + (k + 1) % 3 * 4;
-            const float e[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, c[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
-            const float s = (e[1] * c[2] - e[2] * c[1]) * v[16] + (e[2] * c[0] - e[0] * c[2]) * v[17] + (e[0] * c[1] - e[1] * c[0]) * v[18];
-            plus += s > 0;
-            minus += s < 0;
-        }
-        if (!plus || !minus) most = d;
-    }
-    return most;
-}
 void GlScene::set_glass(bool on) { d_->glass_on = on; }
 void GlScene::set_flood_frame(std::shared_ptr<const FloodFrame> frame) {
     if (frame == d_->flood_frame) return;
@@ -7585,10 +7532,10 @@ void GlScene::begin_probes(int n, const std::vector<int>& of) {
     gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, d.probe_small ? 0x83F0 /* GL_COMPRESSED_RGB_S3TC_DXT1_EXT */ : GL_RGBA8, d.probe_w * 3, d.probe_h * 2, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     smooth(GL_TEXTURE_2D_ARRAY, GL_LINEAR);
     if (!d.probe_fbo) gl::GenFramebuffers(1, &d.probe_fbo);
-    // (the distances, as the cube has them: half as fine)
+    // (the distances: 20 x 24 cells a face)
     glGenTextures(1, &d.probe_dist_tex);
     glBindTexture(GL_TEXTURE_2D_ARRAY, d.probe_dist_tex);
-    gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R8, kCubeFaceW / 2 * 3, kCubeFaceH / 2 * 2, n, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    gl::TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R16F, 20 * 3, 24 * 2, n, 0, GL_RED, GL_FLOAT, nullptr);
     smooth(GL_TEXTURE_2D_ARRAY, GL_LINEAR);
     if (d.probe_small) {
         // (a texel for each block of 4 x 4)
@@ -7660,8 +7607,17 @@ flat in int v_face;
 uniform sampler2DArray u_cube;
 out vec4 o_color;
 void main() {
-    ivec2 b = ivec2(gl_FragCoord.xy), per = ivec2(80, 96), f = b / per, size = textureSize(u_cube, 0).xy;
-    o_color = vec4(texelFetch(u_cube, ivec3((b - f * per) * size / per + size / per / 2, f.x + 3 * f.y), 0).a);
+    // (20 x 24 cells, each with what is half a cell round it)
+    ivec2 size = textureSize(u_cube, 0).xy, cell = size / ivec2(20, 24);
+    ivec2 b = ivec2(gl_FragCoord.xy), f = b / ivec2(20, 24);
+    ivec2 at = (b - f * ivec2(20, 24)) * cell - cell / 2;
+    float sum = 0.0;
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            float a = texelFetch(u_cube, ivec3(clamp(at + ivec2(x, y) * cell / 16, ivec2(0), size - 1), f.x + 3 * f.y), 0).a;
+            sum += (a > 0.998 ? 1.0 : a) * 12.0 + 5.0;
+        }
+    o_color = vec4(sum / 1024.0);
 }
 )");
         if (d.probe_dist_prog) {
@@ -7693,7 +7649,7 @@ void GlScene::store_probe(int i, const std::array<float, 6>& at) {
     glDisable(GL_DEPTH_TEST);
     if (d.probe_dist_prog) {
         gl::UseProgram(d.probe_dist_prog);
-        glViewport(0, 0, kCubeFaceW / 2 * 3, kCubeFaceH / 2 * 2);
+        glViewport(0, 0, 20 * 3, 24 * 2);
         gl::FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, d.probe_dist_tex, 0, i);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }

@@ -12,7 +12,6 @@
 namespace scr {
 
 struct GlassProbes {
-    static constexpr float kInFront = 700.0f;  // how far in front of the foremost of its windows one is
     std::vector<std::array<float, 6>> at;  // where, and the way it looks out
     std::vector<int> of;                   // per triangle of glass: its probe
     float reach = 0;                       // how near each other the windows of one are
