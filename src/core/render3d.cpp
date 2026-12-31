@@ -238,6 +238,7 @@ SceneFrame Renderer::scene_frame() const {
     f.backdrop = backdrop_;
     f.mesh = use_mesh_ ? mesh_.get() : nullptr;
     f.mesh_ranges = &mesh_ranges_;
+    f.mesh_panes = &mesh_panes_;
     f.anim_counter = anim_counter_;
     return f;
 }
@@ -258,8 +259,9 @@ bool Renderer::draw_cube(const Track& track, float x, float y, float z, float fa
     begin(track, cams[0], fb, 0, true);
     find_mesh();
     if (!use_mesh_) return false;
-    // (every way: whatever is near enough)
+    // (every way: whatever is near enough; no panes of glass)
     mesh_ranges_.clear();
+    mesh_panes_.clear();
     const auto& all = track.placements;
     for (size_t i = 0; i < all.size() && i < mesh_->ranges.size(); ++i) {
         const TrackMesh::Range& r = mesh_->ranges[i];
@@ -324,13 +326,31 @@ void Renderer::find_mesh() {
     mesh_options_ = o;
 }
 
+// The panes of glass of a placement in view, and all of those far to near (as finish() sorts what the CPU
+// draws): what one reflects is under the next one's tint.
+void Renderer::add_panes(uint32_t first, uint32_t count) {
+    for (uint32_t t = first; t < first + count; ++t) {
+        const float* v = mesh_->panes.data() + size_t(t) * size_t(TrackMesh::kTriTexels) * 4;
+        const float* o = mesh_->parts.data() + size_t(v[19]) * size_t(TrackMesh::kPartTexels) * 4;
+        const float x = o[0] + (v[0] + v[4] + v[8]) / 3 - cam_->x, y = o[1] + (v[1] + v[5] + v[9]) / 3 - cam_->y, z = o[2] + (v[2] + v[6] + v[10]) / 3 - cam_->z;
+        pane_order_.push_back({x * x + y * y + z * z, int(t)});
+    }
+}
+void Renderer::sort_panes() {
+    std::stable_sort(pane_order_.begin(), pane_order_.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    mesh_panes_.clear();
+    for (const auto& p : pane_order_) mesh_panes_.push_back(p.second);
+}
+
 // The parts of it that may be in view.
 void Renderer::mesh_visible() {
     mesh_ranges_.clear();
+    pane_order_.clear();
     const auto& all = track_->placements;
     for (size_t i = 0; i < all.size() && i < mesh_->ranges.size(); ++i) {
         const TrackMesh::Range& r = mesh_->ranges[i];
-        if (!r.count) continue;
+        const TrackMesh::Range& panes = mesh_->pane_ranges[i];
+        if (!r.count && !panes.count) continue;
         const Placement& p = all[i];
         const float dx = float(p.x) - cam_->x, dz = float(p.z) - cam_->z;
         if (std::fabs(dx) > cam_->far_distance || std::fabs(dz) > cam_->far_distance) continue;
@@ -341,10 +361,13 @@ void Renderer::mesh_visible() {
             apply(view_, dx, float(p.y) - cam_->y, dz, cx, cy, cz);
             if (!sphere_visible(cx, cy, cz, m.radius)) continue;
         }
+        add_panes(panes.first, panes.count);
+        if (!r.count) continue;
         // (a few triangles out of view in between cost less than another range)
         if (!mesh_ranges_.empty() && int(r.first) - (mesh_ranges_.back()[0] + mesh_ranges_.back()[1]) <= 256) mesh_ranges_.back()[1] = int(r.first + r.count) - mesh_ranges_.back()[0];
         else mesh_ranges_.push_back({int(r.first), int(r.count)});
     }
+    sort_panes();
     if (mesh_->rig.count) mesh_ranges_.push_back({int(mesh_->rig.first), int(mesh_->rig.count)});  // (the floodlights' rig)
 }
 
@@ -1174,7 +1197,7 @@ void Renderer::draw_model_into(Geo& g, const Model& model, const Pose& pose, con
             // and they cover each other by depth too)
             if (si >= card_start && si > 0) g.part = uint8_t(part_count++ % 15 + 1 + 16);
             const Face& f = part.faces[seq[si]];
-            if (g.meshed && mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
+            if (g.meshed && (mesh_face(model, part, f, lib ? lib->find(f.material) : nullptr) || pane_face(model, part, f, lib ? lib->find(f.material) : nullptr))) continue;
             if ((headlights_on_ || pose.headlights == Pose::Headlights::Off) && model.car && lib && lib->find(f.material) && lib->find(f.material)->type == 14) continue;  // (their headlights instead)
             if (g.meshed && !light_cones_ && light_cone_face(model, part, f, lib ? lib->find(f.material) : nullptr)) continue;
             if (g.animated && !part.frames.empty() && object_face(part, f, lib ? lib->find(f.material) : nullptr)) continue;

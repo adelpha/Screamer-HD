@@ -973,7 +973,7 @@ Those with a line in OPTIONS > VIDEO > ADVANCED start as that says. *S* is a str
 | `--shadows soft\|original`, `--self-shadow on\|off` | The sun's shadows of what moves; the cars in their own shadows. |
 | `--reflections off\|low\|high`, `--specular on\|off` | The cars' reflections; the sun's highlights that come with them. |
 | `--fresnel HEAD_ON[,GLANCING]\|off` | How much the paint reflects head on and at a glancing angle (0.4,0.7). |
-| `--glass off` | No reflections in the scenery's windows. |
+| `--glass off` | No reflections in the scenery's windows, nor in the glass one looks through (MAP5's box by the start and its bridges' windows; it still darkens what is behind it). |
 | `--rain on\|off\|S` | Rain on any track, up to 2. |
 | `--bloom on\|off\|S`, `--brake-glow on\|off\|S`, `--headlight-flares on\|off\|S` | The glow about signs and lamps, brake lights (default 0.5), and the headlights' flares. |
 | `--sun on\|off\|S`, `--road-sheen on\|off\|S`, `--motion-blur on\|off\|S` | The sun in the sky with its flare, its sheen on the road, and the road's motion blur. |
