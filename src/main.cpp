@@ -3740,18 +3740,18 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         };
                         const size_t kProbes = size_t(hw_sink->probe_room()), kPaneProbes = std::min<size_t>(80, kProbes / 2);
                         const size_t panes = std::min(hw_sink->glass_panes(), glass.size()), windows = glass.size() - panes;
-                        const auto window = std::span<const std::array<float, 6>>(glass).first(windows);
+                        const auto in_walls = std::span<const std::array<float, 6>>(glass).first(windows);
                         const size_t room = std::min(kProbes - (panes ? kPaneProbes : 0), size_t(scr::SceneSink::kWindowProbes));
                         float window_reach = 0.0f, pane_reach = 0.0f;
                         stream.stop();
-                        probe_at = scr::group_glass_probes(window, scr::GlassStream::kReach);
+                        probe_at = scr::group_glass_probes(in_walls, scr::GlassStream::kReach);
                         size_t coarse = probe_at.size();
                         if (coarse > room) {
                             // (too many windows for each to have one near by. Fine ones round the camera, and
                             // coarse ones where they do the most good; beside panes there is only room for those)
                             coarse = panes ? room : std::min<size_t>(48, kProbes / 3);
                             if (!panes) stream.start(std::move(probe_at), std::min<size_t>(128, kProbes - coarse));
-                            probe_at = scr::place_glass_probes(window, track->sections, coarse);
+                            probe_at = scr::place_glass_probes(in_walls, track->sections, coarse);
                             coarse = probe_at.size();
                         } else {
                             window_reach = scr::GlassStream::kReach;
