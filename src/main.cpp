@@ -23,6 +23,7 @@
 #include "core/flood_lights.h"
 #include "core/framebuffer.h"
 #include "core/gamedata.h"
+#include "core/glass_probes.h"
 #include "core/hud.h"
 #include "core/menu.h"
 #include "core/image.h"
@@ -81,7 +82,7 @@ struct Options {
     bool car_depth = true;          // --car-depth on|off|UNITS: with the hardware renderer, the cars by plain depth (UNITS: their wheels that much nearer); V in photo mode
     float car_wheel_bias = 0.0f, car_lining_bias = 100.0f;  // (UNITS,UNITS: and the black linings of the wheel arches so much further)
     float body_lean = 0;            // --body-lean DEGREES: the most a car's body leans sideways (18: the original; 0: that, or 14 with --car-depth)
-    bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); L in photo mode
+    bool glass = true;              // --glass off: no reflections in the scenery's glass (an experiment); Shift+L in photo mode
     bool live_screen = true;        // --live-screen off: the trackside screens show their animation, not the race (hardware renderer)
     float motion_blur = 1.0f;       // --motion-blur <strength>|off: the road blurred as the camera moves (hardware renderer)
     float road_sheen = 1.0f;        // --road-sheen <strength>|off: the sun's soft sheen on the road (hardware renderer)
@@ -1992,6 +1993,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     uint64_t frame = 0;
     float end_timer = 0;
     float view_note_timer = 0;  // F9: "VIEW DISTANCE 2X" shown for a moment
+    float glass_note_timer = 0;  // Shift+L in photo mode: "REFLECTIONS OFF" likewise
     bool note_mipmaps = false;  // (F10: "MIPMAPS ON" instead)
     // Drawing between steps (interactive races): the state of the step before the last one.
     bool have_prev = false;
@@ -2684,8 +2686,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     opt.car_depth = !opt.car_depth;
                     break;
                 }
-                if (freecam && !editing && ev.key.key == SDLK_L && !ev.key.repeat && track) {
-                    opt.glass = !opt.glass;  // photo mode: the scenery's glass
+                if (freecam && !editing && ev.key.key == SDLK_L && (ev.key.mod & SDL_KMOD_SHIFT) && !ev.key.repeat && track) {
+                    // photo mode: the scenery's glass (Shift: L alone is the editor's ball, and was easily
+                    // pressed with the editor off)
+                    opt.glass = !opt.glass;
+                    glass_note_timer = 3.0f;
                     break;
                 }
                 if (freecam && !editing && ev.key.key == SDLK_X && !ev.key.repeat && track) {
@@ -3713,80 +3718,28 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                     cube_renderer.set_sink(hw_sink);
                     cube_renderer.share_mesh(renderer3d);
                     cube_renderer.set_anim_counter(clock.anim_counter());
-                    // the probes for the scenery's glass: one in front of each group of triangles that lie
-                    // near each other and look the same way, the groups as large as they must be for there to be
-                    // room for all, each drawn once (a window keeps its probe: none is drawn anew as the camera moves,
-                    // which made windows change picture).
+                    // the probes for the scenery's glass: one in front of each group of windows that lie near
+                    // each other and look the same way, each drawn once, and each window its own for good
+                    // (chosen anew as the camera moves, windows changed picture)
                     static uint64_t probes_of = 0;
-                    static std::vector<std::array<float, 6>> glass, probe_at;  // (probe_at: one per group)
+                    static std::vector<std::array<float, 6>> glass;
                     hw_sink->set_glass(opt.glass);
-                    if (const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0; of && of != probes_of) {
+                    const uint64_t of = opt.glass && opt.cube_at_once ? hw_sink->glass_points(glass) : 0;
+                    if (of && of != probes_of) {
                         probes_of = of;
-                        struct Group {
-                            std::array<float, 3> mid{}, out{};
-                            std::vector<size_t> members;
-                        };
-                        std::vector<Group> groups;
-                        float reach = 1600.0f;
-                        // (the textures' windows first, then the panes one looks through (MAP5's), which get what
-                        // is left and at least kPaneProbes: so many panes do not make the windows' groups larger)
-                        const auto group = [&](size_t from, size_t to, size_t most) {
-                            const size_t before = groups.size();
-                            reach = 1600.0f;
-                            do {  // (as many as there is room for)
-                                reach *= 1.25f;
-                                groups.resize(before);
-                                for (size_t k = from; k < to; ++k) {
-                                    const auto& g = glass[k];
-                                    Group* best = nullptr;
-                                    float bd = reach * reach;
-                                    for (size_t gi = before; gi < groups.size(); ++gi) {
-                                        Group& q = groups[gi];
-                                        const float dx = g[0] - q.mid[0], dy = g[1] - q.mid[1], dz = g[2] - q.mid[2], d = dx * dx + dy * dy + dz * dz;
-                                        if (d < bd && g[3] * q.out[0] + g[4] * q.out[1] + g[5] * q.out[2] > 0.8f) {
-                                            bd = d;
-                                            best = &q;
-                                        }
-                                    }
-                                    if (!best) {
-                                        groups.push_back({{g[0], g[1], g[2]}, {g[3], g[4], g[5]}, {}});
-                                        best = &groups.back();
-                                    }
-                                    best->members.push_back(k);
-                                }
-                            } while (groups.size() - before > most && reach < 200000.0f);
-                        };
-                        constexpr size_t kPaneProbes = 80, kProbes = size_t(scr::SceneSink::kGlassProbes);
-                        const size_t panes = std::min(hw_sink->glass_panes(), glass.size()), windows = glass.size() - panes;
-                        group(0, windows, std::min(kProbes - (panes ? kPaneProbes : 0), size_t(scr::SceneSink::kWindowProbes)));
-                        const float window_reach = reach;
-                        if (panes) group(windows, glass.size(), std::max(kPaneProbes, kProbes - std::min(groups.size(), kProbes)));
-                        probe_at.clear();
-                        for (const Group& q : groups) {
-                            std::array<float, 6> a{};
-                            for (const size_t k : q.members)
-                                for (size_t c = 0; c < 6; ++c) a[c] += glass[k][c] / float(q.members.size());
-                            const float len = std::max(1e-3f, std::sqrt(a[3] * a[3] + a[4] * a[4] + a[5] * a[5]));
-                            for (size_t c = 3; c < 6; ++c) a[c] /= len;
-                            // (in front of all of it, and of what stands out between the panes)
-                            float front = 0;
-                            for (const size_t k : q.members)
-                                front = std::max(front, (glass[k][0] - a[0]) * a[3] + (glass[k][1] - a[1]) * a[4] + (glass[k][2] - a[2]) * a[5]);
-                            for (size_t c = 0; c < 3; ++c) a[c] += a[c + 3] * (front + 700.0f);
-                            probe_at.push_back(a);
-                        }
-                        if (probe_at.size() > size_t(scr::SceneSink::kGlassProbes)) probe_at.resize(size_t(scr::SceneSink::kGlassProbes));
                         const uint64_t t0 = SDL_GetTicksNS();
-                        hw_sink->begin_probes(int(probe_at.size()));
-                        hw_sink->begin_probes(0);
-                        for (size_t g = 0; g < probe_at.size(); ++g) {
-                            const auto& q = probe_at[g];
-                            if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) break;
+                        const scr::GlassProbes probes = scr::group_glass_probes(glass, size_t(hw_sink->probe_room()));
+                        hw_sink->begin_probes(int(probes.at.size()), probes.of);
+                        for (size_t g = 0; g < probes.at.size(); ++g) {
+                            const auto& q = probes.at[g];
+                            if (!cube_renderer.draw_cube(*track, q[0], q[1], q[2], 60000.0f, cube_fb)) {
+                                probes_of = 0;  // (again next time)
+                                break;
+                            }
                             hw_sink->store_probe(int(g), q);
                         }
                         hw_sink->end_probes();
-                        SDL_Log("glass: %zu triangles (%zu of panes), %zu probes (reach %.0f, panes %.0f), drawn in %.0f ms", glass.size(), panes, probe_at.size(), double(window_reach), double(panes ? reach : 0.0f),
-                                double(SDL_GetTicksNS() - t0) / 1e6);
+                        SDL_Log("glass: %zu triangles, %zu probes (reach %.0f), drawn in %.0f ms", glass.size(), probes.at.size(), double(probes.reach), double(SDL_GetTicksNS() - t0) / 1e6);
                     }
                     // (half of it a picture while they come fast, so that the rest is never more than some
                     // 10 ms old; only where the clock paces the run: a headless one is the same every time)
@@ -4045,6 +3998,12 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
                         scr::draw_overlay_text(fb, 4 * ts, ty + 10 * ts, buf, edit_colors.selected, edit_colors.shadow, ts);
                     }
                 }
+            if (glass_note_timer > 0.0f && track && !keep_layer) {
+                glass_note_timer -= clock.frame_time();
+                const scr::TrackEditor::Colors colors = scr::overlay_colors(track->palette);
+                const int ts = std::max(1, fb.height() / 300);
+                scr::draw_overlay_text(fb, 4 * ts, 4 * ts, opt.glass ? "WINDOW REFLECTIONS ON (SHIFT+L)" : "WINDOW REFLECTIONS OFF (SHIFT+L)", colors.hover, colors.shadow, ts);
+            }
             if (ssao_panel && track && !editing && !keep_layer) {
                 // F7's panel (ours): the SSAO's settings, the picked one marked
                 const scr::TrackEditor::Colors colors = scr::overlay_colors(track->palette);
