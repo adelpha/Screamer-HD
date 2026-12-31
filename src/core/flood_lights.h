@@ -36,6 +36,9 @@ struct FloodLight {
 std::vector<FloodLight> parse_flood_lights(std::istream& in, int* bad = nullptr);
 // A light as a line of the file (no newline).
 std::string format_flood_light(const FloodLight& l);
+// The file's text for these lights, from the text it has (for keep_comments): a line whose lights
+// are all still there stays as it is (a "to" line too), as does one it cannot read; then the rest.
+std::string flood_lights_text(const std::string& old_text, const std::vector<FloodLight>& lights);
 // Those of one track.
 std::vector<FloodLight> flood_lights_of(const std::vector<FloodLight>& all, const std::string& track);
 // A picture to draw the rig with in place of the bars and discs (TRACK_floodframe.png,

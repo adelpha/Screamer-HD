@@ -1,5 +1,6 @@
 #include "core/flood_lights.h"
 
+#include "core/config_text.h"
 #include "core/track_mesh.h"
 
 #include <algorithm>
@@ -31,7 +32,7 @@ std::vector<FloodLight> parse_flood_lights(std::istream& in, int* bad) {
     std::vector<FloodLight> out;
     int wrong = 0;
     for (std::string line; std::getline(in, line);) {
-        if (const size_t hash = line.find('#'); hash != std::string::npos) line.resize(hash);
+        line = strip_comment(line);
         std::istringstream words(line);
         FloodLight l;
         if (!(words >> l.track)) continue;  // (blank)
@@ -92,6 +93,36 @@ std::string format_flood_light(const FloodLight& l) {
         s += buf;
     }
     return s;
+}
+
+std::string flood_lights_text(const std::string& old_text, const std::vector<FloodLight>& lights) {
+    std::map<std::string, int> left;  // (as lines: how many of each are still to write)
+    for (const FloodLight& l : lights) ++left[format_flood_light(l)];
+    std::string out;
+    std::istringstream in(strip_comments(old_text));
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream one(line);
+        int bad = 0;
+        const std::vector<FloodLight> its = parse_flood_lights(one, &bad);
+        if (its.empty() && !bad) continue;  // (blank)
+        std::map<std::string, int> want;
+        for (const FloodLight& l : its) ++want[format_flood_light(l)];
+        if (!std::all_of(want.begin(), want.end(), [&](const auto& w) {
+                const auto it = left.find(w.first);
+                return it != left.end() && it->second >= w.second;
+            }))
+            continue;
+        for (const auto& [l, n] : want) left[l] -= n;
+        out += line + '\n';
+    }
+    // (the last of those alike are the ones left)
+    std::vector<std::string> rest;
+    for (size_t i = lights.size(); i-- > 0;) {
+        const std::string l = format_flood_light(lights[i]);
+        if (int& n = left[l]; n > 0) --n, rest.push_back(l);
+    }
+    for (size_t i = rest.size(); i-- > 0;) out += rest[i] + '\n';
+    return out;
 }
 
 std::vector<FloodLight> flood_lights_of(const std::vector<FloodLight>& all, const std::string& track) {

@@ -16,6 +16,7 @@
 #include "core/archive.h"
 #include "core/car.h"
 #include "core/cd_audio.h"
+#include "core/config_text.h"
 #include "core/dtr.h"
 #include "core/obstacles.h"
 #include "core/opponent.h"
@@ -56,6 +57,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1624,9 +1626,9 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     // (ours) the sun of each track for the cars' highlights: towards it (world, y up) and how
     // strong. No sky shows its sun, so these were set by eye against the painted shadows; photo
     // mode's N puts it where the camera looks, kept in SUNS.TXT beside CHOICE.DAT. A line of it:
-    // the track, towards the sun (x y z), how strong, then its colour (red green blue, 0-255) if wanted,
+    // the track, towards the sun (x y z), how strong, then its colour (red green blue, 255 as white; up to 1000) if wanted,
     // then "moon" or "sun" if wanted (what the sky shows there; the night track's is a moon), then
-    // "ambient" and a colour (red green blue, 1 1 1 as it is) for the light from all round if wanted,
+    // "ambient" and a colour (red green blue, 1 1 1 as it is, up to 4) for the light from all round if wanted,
     // then "rain" and how hard it rains there (0 none, 1 the usual, up to 2) if not as here below.
     struct Sun {
         float x = 0.45f, y = 0.75f, z = 0.48f, strength = 1.0f;
@@ -1634,6 +1636,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         bool moon = false;
         float ambient[3] = {1.0f, 1.0f, 1.0f};  // (the hardware renderer's lighting: sky and ground light times this)
         float rain = 0.0f;
+        bool operator==(const Sun&) const = default;
     };
     std::map<std::string, Sun> suns{{"MAP1", {0.247754f, 0.379668f, 0.89133f, 1.0f, {255.0f, 255.0f, 255.0f}}},
                                     {"MAP2", {-0.813916f, 0.54081f, 0.212287f, 1.0f, {255.0f, 190.0f, 170.0f}}},
@@ -1646,7 +1649,7 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     if (!suns_path.empty()) {
         std::ifstream in(suns_path);
         for (std::string line; std::getline(in, line);) {
-            std::istringstream words(line);
+            std::istringstream words(scr::strip_comment(line));
             std::string name;
             Sun s;
             if (!(words >> name >> s.x >> s.y >> s.z >> s.strength)) continue;
@@ -1674,14 +1677,23 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     mixer.set_ambience(rain_sound);
     const auto save_suns = [&]() {
         if (suns_path.empty()) return;
-        std::ofstream out(suns_path);
+        const auto track_of = [](const std::string& line) { return scr::first_words(line, 1); };
+        // (a track the file leaves out, or has in a comment, stays out while its sun is the usual one)
+        std::set<std::string> there;
+        {
+            std::ifstream in(suns_path);
+            for (std::string line; std::getline(in, line);) there.insert(track_of(scr::strip_comment(line)));
+        }
+        std::ostringstream out;
         for (const auto& [name, s] : suns) {
+            if (const auto usual = usual_suns.find(name); usual != usual_suns.end() && usual->second == s && !there.count(name)) continue;
             out << name << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.strength << ' ' << s.rgb[0] << ' ' << s.rgb[1] << ' ' << s.rgb[2] << (s.moon ? " moon" : "");
             if (s.ambient[0] != 1.0f || s.ambient[1] != 1.0f || s.ambient[2] != 1.0f) out << " ambient " << s.ambient[0] << ' ' << s.ambient[1] << ' ' << s.ambient[2];
             const auto usual = usual_suns.find(name);
             if (s.rain != (usual != usual_suns.end() ? usual->second.rain : 0.0f)) out << " rain " << s.rain;
             out << '\n';
         }
+        if (!scr::save_config_text(suns_path, out.str(), track_of, scr::LineOrder::Any)) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "cannot write %s", suns_path.c_str());
     };
     // (ours) The floodlights (core/flood_lights.h): LIGHTS.TXT in the textures folder (it goes
     // with them) and beside SUNS.TXT (the player's own: where it has a track's, the pack's of that
@@ -1705,9 +1717,10 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     pick_floods();
     const auto save_lights = [&]() {
         if (lights_path.empty()) return;
-        std::ofstream out(lights_path);
-        out << "# floodlights: TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  (see the README)\n";
-        for (const scr::FloodLight& l : own_lights) out << scr::format_flood_light(l) << '\n';
+        std::string old;
+        if (std::ifstream in(lights_path); in) old.assign(std::istreambuf_iterator<char>(in), {});
+        const std::string text = "# floodlights: TRACK  X Y Z  aim AX AY AZ  R G B  STRENGTH  CONE  [row N]  (see the README)\n" + scr::flood_lights_text(old, own_lights);
+        if (!scr::save_config_text(lights_path, text, nullptr, scr::LineOrder::Any)) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "cannot write %s", lights_path.c_str());
     };
     const auto update_textures = [&]() {
         if (opt.textures && !texture_pack) {
@@ -2280,7 +2293,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
         static bool ssao_read = false;  // (once a run: then as F7 left it)
         if (!ssao_read) {
             ssao_read = true;
-            std::ifstream in(ssao_path);
+            std::ifstream file(ssao_path);
+            std::istringstream in(scr::strip_comments(std::string(std::istreambuf_iterator<char>(file), {})));
             std::string onoff;
             scr::SsaoSettings s;
             if (in >> onoff >> s.radius >> s.strength >> s.power >> s.bias >> s.reach >> s.keep_bright >> s.samples) {
@@ -2291,9 +2305,11 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
     }
     const auto save_ssao = [&]() {
         if (ssao_path.empty()) return;
-        std::ofstream out(ssao_path);
+        std::ostringstream out;
         const scr::SsaoSettings& s = opt.ssao;
         out << (s.on ? "on" : "off") << ' ' << s.radius << ' ' << s.strength << ' ' << s.power << ' ' << s.bias << ' ' << s.reach << ' ' << s.keep_bright << ' ' << s.samples << '\n';
+        const auto the_line = [](const std::string&) { return std::string("ssao"); };  // (there is only one)
+        if (!scr::save_config_text(ssao_path, out.str(), the_line, scr::LineOrder::Any)) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "cannot write %s", ssao_path.c_str());
     };
     if (opt.perf || show_perf || !opt.profile.empty()) scr::prof::enable(!opt.profile.empty());
     auto prof_report_at = prof_last + std::chrono::seconds(5);
