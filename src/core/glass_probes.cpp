@@ -38,7 +38,7 @@ std::vector<std::array<float, 6>> place_glass_probes(std::span<const std::array<
     std::vector<float> now(n, kFarthest);  // each window's distance to its probe
     const auto distance = [&](const Site& at, const Site& s) {
         if (at.nx * s.nx + at.ny * s.ny + at.nz * s.nz <= 0.6f) return kFarthest;
-        const float dx = at.x + at.nx * kInFront - s.x, dy = at.y + at.ny * kInFront - s.y, dz = at.z + at.nz * kInFront - s.z;
+        const float dx = at.x + at.nx * kInFront - s.x, dy = (at.y + at.ny * kInFront - s.y) * GlassStream::kHeight, dz = at.z + at.nz * kInFront - s.z;
         const float q = dx * dx + dy * dy + dz * dz;
         return q >= kFarthest * kFarthest ? kFarthest : std::max(std::sqrt(q), kNearEnough);
     };
@@ -132,13 +132,13 @@ const std::vector<GlassStream::Load>& GlassStream::update(float x, float y, floa
     const size_t keep = std::min(near_.size(), held_.size());
     std::vector<uint8_t> wanted(fine_.size(), 0);
     for (size_t k = 0; k < keep; ++k) wanted[size_t(near_[k].second)] = 1;
-    // (up to 2 a picture ahead of the car, up to 24 when some are missing that would show)
+    // (up to 2 a picture ahead of the car, up to 12 when some are missing that would show)
     size_t place = 0;
     for (size_t k = 0; k < keep; ++k) {
         const size_t i = size_t(near_[k].second);
         if (place_[i] >= 0) continue;
         const float d = std::sqrt(near_[k].first);
-        if (loads_.size() >= (d < to_ + kOwn ? size_t(24) : size_t(2))) break;
+        if (loads_.size() >= (d < to_ + kOwn ? size_t(12) : size_t(2))) break;
         while (place < held_.size() && held_[place] >= 0 && wanted[size_t(held_[place])]) ++place;
         if (place >= held_.size()) break;
         if (held_[place] >= 0) place_[size_t(held_[place])] = -1;

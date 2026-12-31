@@ -32,6 +32,9 @@ public:
     static constexpr float kReach = 2000.0f, kFarthest = 14000.0f;
     // No window is farther than this from the fine probe it takes (as in kTrackVs in video/gl_scene.cpp).
     static constexpr float kOwn = 3500.0f;
+    // Height counts this many times for the coarse ones: from the street, a tower's upper windows would show
+    // the street. One with none near its height is as painted.
+    static constexpr float kHeight = 4.0f;
     void start(std::vector<std::array<float, 6>> fine, size_t places);
     void stop() { start({}, 0); }
     bool on() const { return !fine_.empty() && !held_.empty(); }

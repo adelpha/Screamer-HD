@@ -307,13 +307,15 @@ void main() {
                     fine_best = e;
                     fine = i;
                 }
+            } else if (u_probe_fine.x < 1e8 && e < 1e30 && (e += 15.0 * q.y * q.y) >= best) {  // (GlassStream::kHeight, squared)
+                continue;
             } else if (e < best) {
                 best = e;
                 coarse = i;
             }
         }
         float much = fine > 0 ? 1.0 - smoothstep(u_probe_fine.y, max(u_probe_fine.z, u_probe_fine.y + 1.0), length(mid)) : 0.0;
-        if (coarse < 0 && much > 0.0) coarse = fine;
+        if (coarse < 0 && much > 0.0) coarse = 255;  // (none: the fine one over what is painted)
         if (coarse >= 0) v_shadow = -10 - (coarse + 256 * (fine + 256 * int(much * 255.0 + 0.5)));
     }
     float bias = t6.x;
@@ -1823,7 +1825,7 @@ bool glass_ray(vec3 to_us, float iz, int probes, out vec3 env, out float facing,
     n = normalize(n);
     if (dot(n, v) > 0.0) n = -n;
     r = reflect(v, n);
-    float much = float(probes >> 16) / 255.0;
+    float much = (probes & 255) == 255 ? 1.0 : float(probes >> 16) / 255.0;
     if (much < 1.0) probe_look(probes & 255, p, r, env, far);
     if (much > 0.0) {
         vec3 fine_env;
@@ -1839,6 +1841,7 @@ vec3 glass(vec3 col, float gloss, float iz, int probe) {
     vec3 env, r;
     float facing, far;
     if (!glass_ray(v_nz, iz, probe, env, facing, r, far)) return col;
+    if ((probe & 255) == 255) gloss *= float(probe >> 16) / 255.0;
     // (its texture is mostly a painted reflection: what is left of that under the real one)
     float amount = 0.6 + 0.4 * pow(1.0 - facing, 5.0);
     vec3 o = mix(col, mix(col * 0.45, env, amount), gloss);
