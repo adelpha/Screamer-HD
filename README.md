@@ -672,6 +672,14 @@ Everything is kept in `%APPDATA%\ScreamerHD\`:
 `SUNS.TXT`, `LIGHTS.TXT`, `SSAO.TXT` and the files of `TRACKS` are written at the start where they
 are missing, and never touched where they are there: delete one to have the original back.
 
+In all of these text files, and `tints.txt` in the textures folder, `#` starts a comment, on a line of
+its own or after what a line says; a `#` before a line switches it off. The game keeps your comments
+when it saves a file. One at the end of a line goes when that line does, as when you take a
+floodlight away:
+
+    # MAP3 in the evening
+    MAP3 0.9 0.2 0.3 0.6 255 200 150   # was 0.35
+
 Screenshots (F12) go to `Pictures\Screamer\`. Command-line options override the saved settings
 for that run only.
 
@@ -840,10 +848,11 @@ if wanted, its colour, `moon` or `sun`, the light from all round and the rain:
 
     MAP4 -0.928 0.369 -0.053 0.25 200 200 255 moon ambient 0.2 0.25 0.4 rain 0.5
 
-Colours are 0-255; `ambient` multiplies the sky's light (1 1 1: as it is); `rain` is how hard (0 none, 1
-the usual, up to 2). Two pictures straight in the textures folder change what is seen: `moon.png`, and
-`studio.png`, what the cars reflect on the car select (all round in one picture twice as wide as high,
-straight up along its top edge).
+Colours are on a 0-255 scale, but may go higher, up to 1000, for a brighter sun; `ambient` multiplies
+the sky's light (1 1 1: as it is, up to 4); `rain` is how hard (0 none, 1 the usual, up to 2). Two
+pictures straight in the textures folder change what is seen: `moon.png`, and `studio.png`, what the
+cars reflect on the car select (all round in one picture twice as wide as high, straight up along its
+top edge).
 
 ### Floodlights
 

@@ -1,5 +1,7 @@
 #include "core/track_edit.h"
 
+#include "core/config_text.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -76,7 +78,7 @@ bool TrackEdits::parse(const std::string& text, std::string* error) {
     };
     while (std::getline(in, line)) {
         ++number;
-        if (const size_t hash = line.find('#'); hash != std::string::npos) line.resize(hash);
+        line = strip_comment(line);
         std::istringstream ls(line);
         std::string word;
         if (!(ls >> word)) continue;
@@ -235,18 +237,13 @@ bool TrackEdits::load(const std::string& path, std::string* error) {
 }
 
 bool TrackEdits::save(const std::string& path) const {
-    std::error_code ec;
-    const std::filesystem::path p(path);
-    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
-    const std::string tmp = path + ".new";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f << serialize();
-        if (!f) return false;
-    }
-    std::filesystem::rename(tmp, p, ec);
-    return !ec;
+    // (what a line is about, for its comment: the placement, with the corner or face if it says one)
+    const auto about = [](const std::string& line) {
+        const std::string word = first_words(line, 1);
+        const int n = word == "track" ? 1 : word == "corner" ? 5 : word == "slide" ? 7 : word == "turn" || word == "copy" || word == "flat" ? 2 : 0;
+        return first_words(line, n);
+    };
+    return save_config_text(path, serialize(), about, LineOrder::Fixed);
 }
 
 namespace {

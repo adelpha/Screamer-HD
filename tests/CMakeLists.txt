@@ -15,6 +15,7 @@ add_executable(unit_tests
   unit/test_sim_clock.cpp
   unit/test_track.cpp
   unit/test_track_edit.cpp
+  unit/test_config_text.cpp
   unit/test_flood_lights.cpp
   unit/test_glass_probes.cpp
   unit/test_panes.cpp

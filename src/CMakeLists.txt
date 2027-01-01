@@ -47,6 +47,7 @@ add_library(screamer_core STATIC
   core/glass_probes.cpp
   core/track_mesh.cpp
   core/ui_art.cpp
+  core/config_text.cpp
   core/flood_lights.cpp
   core/light_bake.cpp
 )

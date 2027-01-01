@@ -12,6 +12,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 
@@ -407,6 +408,23 @@ TEST_CASE("input: bindings - defaults, rebinding, CONTROLS.CFG keys, save and lo
     Bindings l;
     REQUIRE(l.load(path));
     CHECK(l == b);
+    // comments: read past, and kept when it is saved
+    std::ofstream(path) << "# mine\n  # rumble=1\nrumble = 0   # shakes the desk\nbrake.key1=key 7 0 0 0 # the D key\n";
+    Bindings c = Bindings::defaults();
+    REQUIRE(c.load(path));
+    CHECK(!c.rumble);
+    CHECK(c.keys[kBrake][0].code == 7);
+    c.rumble = true;
+    REQUIRE(c.save(path));
+    std::string text;
+    {
+        std::ifstream in(path);
+        text.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    CHECK(text.rfind("# mine\n  # rumble=1\nrumble=1  # shakes the desk\nbrake.key1=key 7 0 0 0 # the D key\n", 0) == 0);
+    Bindings again;
+    REQUIRE(again.load(path));
+    CHECK(again == c);
     std::filesystem::remove(path);
     CHECK(wheel.name() == "JOY AXIS 3-");
     CHECK(Bindings::defaults().pad[kSteerLeft][0].name() == "PAD LX-");

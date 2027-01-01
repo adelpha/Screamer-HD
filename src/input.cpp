@@ -1,5 +1,7 @@
 #include "input.h"
 
+#include "core/config_text.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -184,16 +186,22 @@ void Bindings::import_original(const ControlsFile& f) {
     }
 }
 
+// Without the spaces (and '\r') round it.
+static std::string trimmed(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t\r");
+    return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r") - a + 1);
+}
+
 bool Bindings::load(const std::string& path) {
     std::ifstream f(path);
     if (!f) return false;
     bool lights = false;
     std::string line;
     while (std::getline(f, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+        line = scr::strip_comment(line);
         const size_t eq = line.find('=');
-        if (eq == std::string::npos || line[0] == '#') continue;
-        const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        if (eq == std::string::npos) continue;
+        const std::string k = trimmed(line.substr(0, eq)), v = trimmed(line.substr(eq + 1));
         if (k == "rumble") {
             rumble = v != "0";
             continue;
@@ -236,8 +244,7 @@ bool Bindings::load(const std::string& path) {
 }
 
 bool Bindings::save(const std::string& path) const {
-    std::ofstream f(path, std::ios::trunc);
-    if (!f) return false;
+    std::ostringstream f;
     f << "# Screamer controls (ours): action.slot=kind code direction full digital [joystick guid]\n";
     f << "rumble=" << (rumble ? 1 : 0) << "\n";
     f << "pad=" << pad_guid << "\n";
@@ -253,7 +260,8 @@ bool Bindings::save(const std::string& path) const {
         put(a, "pad1", pad[size_t(a)][0]);
         put(a, "pad2", pad[size_t(a)][1]);
     }
-    return bool(f);
+    const auto name = [](const std::string& line) { return trimmed(line.substr(0, line.find('='))); };
+    return scr::save_config_text(path, f.str(), name, scr::LineOrder::Any);
 }
 
 SDL_Scancode scancode_from_dos(int code) {
