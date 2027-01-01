@@ -138,6 +138,8 @@ struct Model {
     // a matrix and position per frame (Part::frames), the frame following the global
     // animation counter (frames * counter >> 16).
     int frames = 0;
+    // (ours) object_key of it as the file has it, where settle_still_parts changed it (0: it did not).
+    uint64_t key = 0;
     // Bounding sphere around the object's origin that holds every part however it is placed;
     // radius < 0: unknown.
     float radius = -1;

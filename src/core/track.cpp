@@ -2,6 +2,7 @@
 
 #include "core/archive.h"
 #include "core/mipmaps.h"
+#include "core/model_replace.h"
 
 #include <algorithm>
 #include <atomic>
@@ -530,6 +531,54 @@ void weld_road_joints(Track& t, double reach) {
             for (const auto& [part, vertex] : a.vertices) t.welds[size_t(a.placement)].push_back({part, vertex, dx, dy, dz});
         }
     }
+}
+
+int settle_still_parts(Track& t) {
+    std::vector<char> met(t.objects.size(), 0);
+    for (const Placement& p : t.placements)
+        if (p.slot == 0 && p.object >= 0 && size_t(p.object) < met.size()) met[size_t(p.object)] = 1;
+    // the matrix of a part that is not turned: y and z swapped (Part::frames)
+    static constexpr std::array<int16_t, 9> kStill{16383, 0, 0, 0, 0, 16383, 0, 16383, 0};
+    int settled = 0;
+    for (size_t oi = 0; oi < t.objects.size(); ++oi) {
+        Model& m = t.objects[oi];
+        if (met[oi] || m.car) continue;
+        std::vector<size_t> still;
+        for (size_t pi = 0; pi < m.parts.size(); ++pi) {
+            const Part& p = m.parts[pi];
+            if (p.frames.empty() || (p.flags & 0x2000)) continue;
+            if (!std::equal(kStill.begin(), kStill.end(), p.frames[0].begin())) continue;
+            if (std::any_of(p.frames.begin(), p.frames.end(), [&](const auto& f) { return f != p.frames[0]; })) continue;
+            // (a face left out of some draw orders: those go by the part's own axes)
+            if (std::any_of(p.faces.begin(), p.faces.end(), [](const Face& f) { return f.lists != 0xffff; })) continue;
+            still.push_back(pi);
+        }
+        if (still.empty()) continue;
+        m.key = object_key(m);
+        const auto settle = [](Part& p, const std::array<int16_t, 12>& frame) {
+            for (Vec3i16& v : p.vertices) std::swap(v.y, v.z);
+            // (the animated parts' faces are seen from the other side of their normals)
+            for (Face& f : p.faces) f.normal = {-f.normal[0], -f.normal[2], -f.normal[1]};
+            std::swap(p.bound_y, p.bound_z);
+            p.offset = {frame[9], frame[10], frame[11]};
+            p.angles = {};
+            p.frames.clear();
+        };
+        for (const size_t pi : still) {
+            const auto frame = m.parts[pi].frames[0];
+            settle(m.parts[pi], frame);
+            for (auto& lod : m.lods)
+                if (pi < lod.size() && lod[pi].present) settle(lod[pi].part, frame);
+        }
+        compute_bounds(m);
+        // (no road, however narrow its faces)
+        m.has_strips = false;
+        for (const size_t pi : still)
+            for (Face& f : m.parts[pi].faces) f.strip = false;
+        settled += int(still.size());
+    }
+    if (settled) ++t.geometry_version;
+    return settled;
 }
 
 std::optional<Track> load_track(const std::string& dat_path, const std::string& name) {
