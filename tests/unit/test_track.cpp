@@ -3,6 +3,7 @@
 #include "core/archive.h"
 #include "core/gamedata.h"
 #include "core/model3d.h"
+#include "core/model_replace.h"
 #include "core/render3d.h"
 #include "core/track.h"
 #include "core/worker_pool.h"
@@ -232,4 +233,39 @@ TEST_CASE("model: the mirror image of a model") {
     CHECK(back.parts[0].faces[0].vtx[0] == 0);
     CHECK(back.parts[0].faces[0].open_edges == 0x1);
     CHECK(back.parts[0].faces[0].lists == (1u << 1));
+}
+
+TEST_CASE("track: the animated objects' parts that never move made still ones") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto path = scr::resolve_game_file(*dir, "GFX/MAP5H.DAT");
+    REQUIRE(path.has_value());
+    const auto was = scr::load_track(*path, "MAP5");
+    REQUIRE(was.has_value());
+    scr::Track t = *was;
+    REQUIRE(t.objects.size() > 327);
+    CHECK(scr::settle_still_parts(t) == 3);
+    // the TexxONE tower: its two parts still, its sign not; its key (in file names) the same
+    const scr::Model &a = was->objects[327], &b = t.objects[327];
+    REQUIRE(b.parts.size() == 3);
+    CHECK(b.parts[0].frames.empty());
+    CHECK(b.parts[1].frames.empty());
+    CHECK(!b.parts[2].frames.empty());
+    CHECK(scr::object_key(a) == scr::object_key(b));
+    // where the corners were (the matrix swaps y and z), the faces' sides seen turned round
+    for (size_t pi = 0; pi < 2; ++pi) {
+        const scr::Part &p = a.parts[pi], &q = b.parts[pi];
+        REQUIRE(p.vertices.size() == q.vertices.size());
+        bool same = true;
+        for (size_t i = 0; i < p.vertices.size(); ++i) {
+            const auto &v = p.vertices[i], &w = q.vertices[i];
+            same &= v.x + p.frames[0][9] == w.x + q.offset[0] && v.z + p.frames[0][10] == w.y + q.offset[1] && v.y + p.frames[0][11] == w.z + q.offset[2];
+        }
+        for (size_t i = 0; i < p.faces.size(); ++i) {
+            const auto &n = p.faces[i].normal, &o = q.faces[i].normal;
+            same &= o[0] == -n[0] && o[1] == -n[2] && o[2] == -n[1];
+        }
+        CHECK(same);
+    }
+    CHECK(scr::settle_still_parts(t) == 0);
 }

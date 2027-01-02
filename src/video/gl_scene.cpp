@@ -1127,8 +1127,10 @@ float sun_light(vec3 p, vec3 n, float d) {
         bool own = i == v_shadow;
         if (own && u_self_shadow <= 0.0) continue;
         // (its own: from a little off the surface, towards the sun, so that it does not shade itself where it is lit)
-        vec3 q = p + (own ? (n + u_shadow_l[i].xyz) * u_self_shadow : vec3(0.0)) - u_shadow_c[i].xyz;
+        // (something big, a turning sign: a few of its square's texels off, which are some 40 units each there)
         float r = u_shadow_c[i].w;
+        float off = r > 1500.0 ? max(u_self_shadow, r * 0.012) : u_self_shadow;
+        vec3 q = p + (own ? (n + u_shadow_l[i].xyz) * off : vec3(0.0)) - u_shadow_c[i].xyz;
         float along = -dot(q, u_shadow_l[i].xyz);
         if (along < -r || along > u_shadow_x[i].w) continue;
         vec2 uv = vec2(dot(q, u_shadow_x[i].xyz), dot(q, u_shadow_y[i].xyz)) / r;

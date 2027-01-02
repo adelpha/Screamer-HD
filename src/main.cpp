@@ -1238,6 +1238,8 @@ int run_scene(Options& opt, Display& display, const std::optional<std::string>& 
             return 1;
         }
         SDL_Log("track %s: %zu objects, %zu placements", opt.track.c_str(), track->objects.size(), track->placements.size());
+        // (not in the original's drawing order, which goes by the parts as they are)
+        if (opt.hardware || opt.pure_depth) scr::settle_still_parts(*track);
         // The corners moved by hand in photo mode's edit mode (core/track_edit.h): drawing only.
         weld_base = track->welds;
         track_edits.track = opt.track + opt.detail;

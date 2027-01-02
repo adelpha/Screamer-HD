@@ -165,6 +165,12 @@ std::array<uint8_t, 256> build_darken_table(const uint8_t* rgb6, float factor);
 void weld_road_joints(Track& track, double reach = 48.0);
 
 // Loads MAPn.UNR/.MMP/.MLB/.COL from the given graphics archive (e.g. GFX/MAP2L.DAT).
+// (ours) The animated objects' parts that never move (MAP5's TexxONE tower under its turning sign, the
+// mills' walls) made still ones, as the rest of the scenery's: lit, shaded and reflecting with the
+// track's mesh, and there for the track editor. They look the same. Not where the cars meet
+// the object (MMP slot 0). For drawing by depth alone. Returns how many parts.
+int settle_still_parts(Track& t);
+
 std::optional<Track> load_track(const std::string& dat_path, const std::string& name);
 
 // Loads one .3DX object (e.g. "AUTO00.3DX", "SHADOW.3DX") from an archive.

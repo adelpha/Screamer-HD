@@ -154,6 +154,7 @@ int16_t to_i16(double x) { return int16_t(std::clamp(std::lround(x), -32767l, 32
 } // namespace
 
 uint64_t object_key(const Model& m) {
+    if (m.key) return m.key;
     Fnv f;
     f.i32(int64_t(m.parts.size()));
     for (const Part& p : m.parts) {
