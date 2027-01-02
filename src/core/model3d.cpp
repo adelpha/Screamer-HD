@@ -18,6 +18,29 @@ bool rd(const uint8_t* d, size_t size, size_t off, T& out) {
 
 } // namespace
 
+// (ours) A face stored without a normal (0, 0, 0): worked out from all its corners. One wall of
+// MAP5's trade centre (acentro, face 18) has none, its first three corners being in one line,
+// and was lit as if it faced the sky. Normals point against the corners' turning sense.
+static void fill_empty_normals(Part& part) {
+    for (Face& f : part.faces) {
+        if (f.normal != std::array<int32_t, 3>{}) continue;
+        double nx = 0, ny = 0, nz = 0;
+        const Vec3i16& o = part.vertices[f.vtx[0]];
+        for (int i = 1; i + 1 < f.count; ++i) {
+            const Vec3i16& a = part.vertices[f.vtx[size_t(i)]];
+            const Vec3i16& b = part.vertices[f.vtx[size_t(i + 1)]];
+            const double ax = a.x - o.x, ay = a.y - o.y, az = a.z - o.z, bx = b.x - o.x, by = b.y - o.y, bz = b.z - o.z;
+            nx -= ay * bz - az * by;
+            ny -= az * bx - ax * bz;
+            nz -= ax * by - ay * bx;
+        }
+        const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (len <= 0) continue;  // (no area: nothing of it to see)
+        const double k = 16383.0 / len;
+        f.normal = {int32_t(std::lround(nx * k)), int32_t(std::lround(ny * k)), int32_t(std::lround(nz * k))};
+    }
+}
+
 std::optional<Model> parse_model(const uint8_t* d, size_t size) {
     int32_t nparts = 0;
     if (!rd(d, size, 0x14, nparts) || nparts < 0 || nparts > 64) return std::nullopt;
@@ -132,6 +155,7 @@ std::optional<Model> parse_model(const uint8_t* d, size_t size) {
                 part.faces.push_back(face);
             }
         }
+        if (part.frames.empty()) fill_empty_normals(part);
         for (size_t list = 0; list < 16; ++list) {
             int32_t order = 0;
             if (!rd(d, size, p + 0x28 + 4 * list, order)) break;
