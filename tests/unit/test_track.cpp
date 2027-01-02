@@ -269,3 +269,19 @@ TEST_CASE("track: the animated objects' parts that never move made still ones") 
     }
     CHECK(scr::settle_still_parts(t) == 0);
 }
+
+TEST_CASE("track: a face stored without a normal gets its corners' one") {
+    auto dir = scr::find_game_dir();
+    if (!dir) SKIP("original game data not present");
+    auto path = scr::resolve_game_file(*dir, "GFX/MAP5H.DAT");
+    REQUIRE(path.has_value());
+    const auto t = scr::load_track(*path, "MAP5");
+    REQUIRE(t.has_value());
+    REQUIRE(t->objects.size() > 291);
+    const scr::Part& p = t->objects[291].parts.at(0);
+    REQUIRE(p.faces.size() == 27);
+    // the wall beside it (22), in the same plane, has its own in the file
+    CHECK((p.faces[22].normal == std::array<int32_t, 3>{0, 0, 16383}));
+    CHECK(p.faces[18].normal == p.faces[22].normal);
+    CHECK(p.faces[18].smooth[0] == p.faces[22].smooth[0]);
+}
